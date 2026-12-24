@@ -32,3 +32,11 @@ frontend/build/
 *.log
 .DS_Store
 Thumbs.db
+
+
+# TypeScript build cache
+frontend/tsconfig.tsbuildinfo
+
+# Local Supabase schema previews and backups
+backend/supabase_schema_preview.sql
+backend/supabase_schema_preview_backup_*.sql
