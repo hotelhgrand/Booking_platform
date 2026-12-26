@@ -79,6 +79,7 @@ export interface BranchManagerRecord extends AuthUser {
   role: "branch_manager";
   branch_id: number;
   branch: AuthBranchSummary | null;
+  token_version?: number;
 }
 
 export interface BranchManagersListResponse {
@@ -275,6 +276,13 @@ export interface PublicAvailableRoom extends PublicRoom {
   duration_units?: number;
   unit_rate?: number;
   estimated_total?: number;
+  pricing_mode?: string;
+  base_package_price?: number | null;
+  extra_person_count?: number;
+  extra_person_fee_total?: number;
+  applied_offer?: string | null;
+  pricing_error?: string | null;
+  pricing_error_code?: string | null;
 }
 
 export interface PublicAvailabilityResponse {
@@ -284,6 +292,7 @@ export interface PublicAvailabilityResponse {
   booking_type: BookingType | null;
   available_count: number;
   available_rooms: PublicAvailableRoom[];
+  unavailable_reason?: string | null;
 }
 
 export interface GuestBookingContact {
@@ -337,6 +346,32 @@ export interface GuestBooking {
   cancellation_initiator?: CancellationInitiator | null;
   cancellation_source?: string | null;
   cancelled_by_user?: {
+    id: number;
+    full_name: string;
+    role: UserRole;
+  } | null;
+  no_show_reason?: string | null;
+  no_show_marked_by?: number | null;
+  no_show_marked_at?: string | null;
+  no_show_marked_at_ist?: string | null;
+  no_show_initiator?: "manager" | "owner" | "system" | null;
+  no_show_source?: string | null;
+  no_show_audit?: {
+    booking_id: number;
+    booking_reference: string;
+    no_show_reason: string | null;
+    initiated_by: "manager" | "owner" | "system" | null;
+    marked_by_user_id: number | null;
+    marked_by_user: {
+      id: number;
+      full_name: string;
+      role: UserRole;
+    } | null;
+    marked_at: string | null;
+    marked_at_ist: string | null;
+    no_show_source: string | null;
+  } | null;
+  no_show_marked_by_user?: {
     id: number;
     full_name: string;
     role: UserRole;
@@ -478,6 +513,19 @@ export interface VerifyGuestPaymentResponse {
   payment_id: number;
 }
 
+export interface VerifiedGuestPaymentReceipt {
+  receipt_reference: string;
+  payment_id: number;
+  booking_reference: string;
+  transaction_id: string;
+  payment_date: string | null;
+  payment_date_ist: string | null;
+  payment_method: string | null;
+  amount_paid: number;
+  currency: string;
+  payment_status: "paid" | string;
+}
+
 export interface GuestPaymentStatusResponse {
   booking_reference: string;
   booking_status: BookingStatus;
@@ -491,6 +539,7 @@ export interface GuestPaymentStatusResponse {
   reconciliation_pending: boolean;
   latest_attempt: GuestPaymentAttempt | null;
   attempts: GuestPaymentAttempt[];
+  verified_receipt?: VerifiedGuestPaymentReceipt | null;
   payments_enabled?: boolean;
   gateway_configured?: boolean;
   gateway_environment?: "test" | "live" | string;
@@ -607,6 +656,7 @@ export interface CustomerSummary {
   id: number;
   full_name: string;
   email: string;
+  has_real_email?: boolean;
   phone: string | null;
   is_active: boolean;
   created_at: string | null;
@@ -614,7 +664,7 @@ export interface CustomerSummary {
 
 export interface CreateCustomerPayload {
   full_name: string;
-  email: string;
+  email?: string | null;
   phone: string;
   phone_country?: string | null;
   password?: string | null;
@@ -707,6 +757,32 @@ export interface StaffBooking {
   cancellation_source?: string | null;
   cancellation_audit?: BookingCancellationAudit | null;
   cancelled_by_user?: {
+    id: number;
+    full_name: string;
+    role: UserRole;
+  } | null;
+  no_show_reason?: string | null;
+  no_show_marked_by?: number | null;
+  no_show_marked_at?: string | null;
+  no_show_marked_at_ist?: string | null;
+  no_show_initiator?: "manager" | "owner" | "system" | null;
+  no_show_source?: string | null;
+  no_show_audit?: {
+    booking_id: number;
+    booking_reference: string;
+    no_show_reason: string | null;
+    initiated_by: "manager" | "owner" | "system" | null;
+    marked_by_user_id: number | null;
+    marked_by_user: {
+      id: number;
+      full_name: string;
+      role: UserRole;
+    } | null;
+    marked_at: string | null;
+    marked_at_ist: string | null;
+    no_show_source: string | null;
+  } | null;
+  no_show_marked_by_user?: {
     id: number;
     full_name: string;
     role: UserRole;
@@ -1017,9 +1093,14 @@ export interface SmtpSettingsStatus {
   security_mode: "starttls" | "ssl" | "none";
   use_ssl: boolean;
   use_tls: boolean;
+  from_name?: string;
   from_email: string;
+  suggested_from_email?: string;
   username: string;
   password_configured: boolean;
+  last_tested_at?: string | null;
+  last_test_status?: "untested" | "verified" | "failed" | string;
+  last_test_error?: string | null;
   updated_at: string | null;
 }
 
@@ -1027,6 +1108,7 @@ export interface UpdateSmtpSettingsPayload {
   host: string;
   port: number;
   security_mode: "starttls" | "ssl" | "none";
+  from_name?: string;
   from_email: string;
   username?: string;
   password?: string;
@@ -1039,6 +1121,7 @@ export interface TestSmtpEmailResponse {
     recipient_email: string;
     transport: string;
   };
+  smtp?: SmtpSettingsStatus;
 }
 
 export interface OwnerSettingsData {
@@ -1072,11 +1155,14 @@ export interface HotelMediaAsset {
   updated_at?: string | null;
   branch_id?: number | null;
   category?: "ac" | "non_ac" | "interior";
+  is_cover?: boolean;
+  sort_order?: number;
   filename?: string;
   size_bytes?: number;
 }
 
 export interface PublicBranchMediaOverrides {
+  cover_photo?: HotelMediaAsset | null;
   branch_photo: HotelMediaAsset | null;
   ac_room: HotelMediaAsset | null;
   non_ac_room: HotelMediaAsset | null;
@@ -1096,6 +1182,7 @@ export interface StaffBranchMediaGroup {
     code: string;
     city: string;
   };
+  cover_photo?: HotelMediaAsset | null;
   branch_photo: HotelMediaAsset | null;
   ac_room: HotelMediaAsset | null;
   non_ac_room: HotelMediaAsset | null;
@@ -1728,8 +1815,14 @@ export interface TeamEmployee {
   joining_date: string;
   monthly_salary: number;
   currency: string;
-  employment_status: "active" | "inactive";
+  employment_status: "active" | "inactive" | "terminated";
   is_active: boolean;
+  status_reason?: string | null;
+  deactivated_at?: string | null;
+  deactivated_by?: number | null;
+  terminated_at?: string | null;
+  termination_date?: string | null;
+  terminated_by?: number | null;
   permissions: StaffPermissions;
   notes: string | null;
   paid_in_period: number;
@@ -1770,7 +1863,68 @@ export interface TeamSalaryPaymentRecord {
   notes: string | null;
   client_request_id: string | null;
   recorded_by: number;
+  entry_status?: "recorded" | "voided" | "corrected";
+  void_reason?: string | null;
+  voided_by?: number | null;
+  voided_at?: string | null;
+  corrected_from_payment_id?: number | null;
   created_at: string | null;
+}
+
+export interface OwnerAccountSummary {
+  id: number;
+  full_name: string;
+  email: string;
+  phone: string | null;
+  role: "owner";
+  is_active: boolean;
+  must_change_password: boolean;
+  token_version: number;
+  last_login_at: string | null;
+  password_changed_at: string | null;
+  created_at: string | null;
+  is_self: boolean;
+}
+
+export interface OwnerInvitationRecord {
+  id: number;
+  email: string;
+  full_name: string;
+  status: "pending" | "accepted" | "revoked" | "expired";
+  invited_by: number | null;
+  invited_by_user: {
+    id: number;
+    full_name: string;
+    email: string;
+  } | null;
+  accepted_user_id: number | null;
+  accepted_at: string | null;
+  revoked_at: string | null;
+  expires_at: string | null;
+  created_at: string | null;
+}
+
+export interface AdminAuditLogRecord {
+  id: number;
+  action: string;
+  action_type: string;
+  target_type: string;
+  target_id: string | null;
+  target_label: string | null;
+  branch_id: number | null;
+  reason: string | null;
+  summary: string;
+  details: Record<string, unknown> | null;
+  actor_user_id: number | null;
+  actor_email: string | null;
+  actor_user: {
+    id: number;
+    full_name: string;
+    email: string;
+    role: UserRole;
+  } | null;
+  created_at: string | null;
+  created_at_ist: string | null;
 }
 
 export interface TeamSummaryResponse {

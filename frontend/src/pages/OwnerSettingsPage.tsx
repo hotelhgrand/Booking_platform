@@ -12,7 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { Button } from "../components/common/Button.tsx";
 import { ErrorState, LoadingState } from "../components/common/StateFeedback.tsx";
 import { useAuth } from "../context/AuthContext.tsx";
@@ -70,6 +70,7 @@ export interface OwnerSettingsViewProps {
   smtpHost?: string;
   smtpPort?: string;
   smtpSecurityMode?: "starttls" | "ssl" | "none";
+  smtpFromName?: string;
   smtpFromEmail?: string;
   smtpUsername?: string;
   smtpPassword?: string;
@@ -83,6 +84,7 @@ export interface OwnerSettingsViewProps {
   onSmtpHostChange?: (value: string) => void;
   onSmtpPortChange?: (value: string) => void;
   onSmtpSecurityModeChange?: (value: "starttls" | "ssl" | "none") => void;
+  onSmtpFromNameChange?: (value: string) => void;
   onSmtpFromEmailChange?: (value: string) => void;
   onSmtpUsernameChange?: (value: string) => void;
   onSmtpPasswordChange?: (value: string) => void;
@@ -142,6 +144,7 @@ export function OwnerSettingsView({
   smtpHost = "",
   smtpPort = "587",
   smtpSecurityMode = "starttls",
+  smtpFromName = "HotelHGrand",
   smtpFromEmail = "",
   smtpUsername = "",
   smtpPassword = "",
@@ -155,6 +158,7 @@ export function OwnerSettingsView({
   onSmtpHostChange,
   onSmtpPortChange,
   onSmtpSecurityModeChange,
+  onSmtpFromNameChange,
   onSmtpFromEmailChange,
   onSmtpUsernameChange,
   onSmtpPasswordChange,
@@ -652,12 +656,34 @@ export function OwnerSettingsView({
                     alerts. Stored SMTP passwords are never displayed or returned by the API.
                   </p>
                 </div>
-                <span
-                  className={`badge ${emailProviderConfigured ? "badge-success" : "badge-warning"}`}
-                >
-                  {emailProviderConfigured ? "SMTP Active" : "Not Configured"}
-                </span>
+                <div className="ops-inline-badges">
+                  <span
+                    className={`badge ${emailProviderConfigured ? "badge-success" : "badge-warning"}`}
+                  >
+                    {emailProviderConfigured ? "SMTP Active" : "Not Configured"}
+                  </span>
+                  <span
+                    className={`badge ${
+                      settings?.smtp?.last_test_status === "verified"
+                        ? "badge-success"
+                        : settings?.smtp?.last_test_status === "failed"
+                          ? "badge-danger"
+                          : "badge-neutral"
+                    }`}
+                  >
+                    {settings?.smtp?.last_test_status === "verified"
+                      ? "Verified"
+                      : settings?.smtp?.last_test_status === "failed"
+                        ? "Verification Failed"
+                        : "Unverified"}
+                  </span>
+                </div>
               </div>
+              {settings?.smtp?.last_test_status === "failed" && settings.smtp.last_test_error ? (
+                <div className="avail-banner avail-banner-error" role="alert" style={{ marginBottom: "10px" }}>
+                  <span>Last SMTP test error: {settings.smtp.last_test_error}</span>
+                </div>
+              ) : null}
 
               {smtpFeedback ? (
                 <div
@@ -746,6 +772,21 @@ export function OwnerSettingsView({
                   </div>
 
                   <div className="field-group">
+                    <label htmlFor="owner-smtp-from-name" className="field-label">
+                      Sender Display Name
+                    </label>
+                    <input
+                      id="owner-smtp-from-name"
+                      type="text"
+                      className="input"
+                      placeholder="HotelHGrand"
+                      value={smtpFromName}
+                      onChange={(e) => onSmtpFromNameChange?.(e.target.value)}
+                      disabled={savingSmtp || testingSmtp}
+                    />
+                  </div>
+
+                  <div className="field-group">
                     <label htmlFor="owner-smtp-from" className="field-label">
                       Sender &ldquo;From&rdquo; Email
                     </label>
@@ -753,7 +794,7 @@ export function OwnerSettingsView({
                       id="owner-smtp-from"
                       type="email"
                       className={smtpErrors.fromEmail ? "input input-invalid" : "input"}
-                      placeholder="reservations@hotelhgrand.in"
+                      placeholder={settings?.smtp?.suggested_from_email || "contact@hotelhgrand.in"}
                       value={smtpFromEmail}
                       onChange={(e) => onSmtpFromEmailChange?.(e.target.value)}
                       disabled={savingSmtp || testingSmtp}
@@ -970,6 +1011,7 @@ export function OwnerSettingsView({
 export function OwnerSettingsPage() {
   const { user, updateUser, clearSession } = useAuth();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
 
   const settingsState = useAsyncData((signal) => fetchOwnerSettings(signal), []);
   const [localSettings, setLocalSettings] = useState<OwnerSettingsData | null>(null);
@@ -1012,7 +1054,8 @@ export function OwnerSettingsPage() {
   const [smtpHost, setSmtpHost] = useState("");
   const [smtpPort, setSmtpPort] = useState("587");
   const [smtpSecurityMode, setSmtpSecurityMode] = useState<"starttls" | "ssl" | "none">("starttls");
-  const [smtpFromEmail, setSmtpFromEmail] = useState("");
+  const [smtpFromName, setSmtpFromName] = useState("HotelHGrand");
+  const [smtpFromEmail, setSmtpFromEmail] = useState("contact@hotelhgrand.in");
   const [smtpUsername, setSmtpUsername] = useState("");
   const [smtpPassword, setSmtpPassword] = useState("");
   const [showSmtpPassword, setShowSmtpPassword] = useState(false);
@@ -1034,7 +1077,12 @@ export function OwnerSettingsPage() {
         setSmtpHost(settingsState.data.smtp.host ?? "");
         setSmtpPort(String(settingsState.data.smtp.port || 587));
         setSmtpSecurityMode(settingsState.data.smtp.security_mode ?? "starttls");
-        setSmtpFromEmail(settingsState.data.smtp.from_email ?? "");
+        setSmtpFromName(settingsState.data.smtp.from_name || "HotelHGrand");
+        setSmtpFromEmail(
+          settingsState.data.smtp.from_email ||
+            settingsState.data.smtp.suggested_from_email ||
+            "contact@hotelhgrand.in"
+        );
         setSmtpUsername(settingsState.data.smtp.username ?? "");
       }
       if (settingsState.data.user.email && !smtpTestRecipientEmail) {
@@ -1042,6 +1090,13 @@ export function OwnerSettingsPage() {
       }
     }
   }, [settingsState.data]);
+
+  useEffect(() => {
+    const tokenFromUrl = (searchParams.get("verify_email_token") || "").trim();
+    if (tokenFromUrl && !verificationTokenInput) {
+      setVerificationTokenInput(tokenFromUrl);
+    }
+  }, [searchParams, verificationTokenInput]);
 
   const handleSubmitProfile = useCallback(
     async (e: FormEvent<HTMLFormElement>) => {
@@ -1225,6 +1280,7 @@ export function OwnerSettingsPage() {
         host: smtpHost,
         port: smtpPort,
         securityMode: smtpSecurityMode,
+        fromName: smtpFromName,
         fromEmail: smtpFromEmail,
         username: smtpUsername,
         password: smtpPassword,
@@ -1273,15 +1329,17 @@ export function OwnerSettingsPage() {
         type: "success",
         message: res.message || `Verification test email sent to ${res.result.recipient_email}.`,
       });
+      settingsState.reload();
     } catch (err) {
       setSmtpFeedback({
         type: "error",
         message: err instanceof Error ? err.message : "Failed to send SMTP test email.",
       });
+      settingsState.reload();
     } finally {
       setTestingSmtp(false);
     }
-  }, [smtpTestRecipientEmail]);
+  }, [smtpTestRecipientEmail, settingsState]);
 
   return (
     <OwnerSettingsView
@@ -1314,6 +1372,7 @@ export function OwnerSettingsPage() {
       smtpHost={smtpHost}
       smtpPort={smtpPort}
       smtpSecurityMode={smtpSecurityMode}
+      smtpFromName={smtpFromName}
       smtpFromEmail={smtpFromEmail}
       smtpUsername={smtpUsername}
       smtpPassword={smtpPassword}
@@ -1338,6 +1397,10 @@ export function OwnerSettingsPage() {
         setSmtpSecurityMode(val);
         if (val === "ssl" && smtpPort === "587") setSmtpPort("465");
         if (val === "starttls" && smtpPort === "465") setSmtpPort("587");
+        setSmtpFeedback(null);
+      }}
+      onSmtpFromNameChange={(val) => {
+        setSmtpFromName(val);
         setSmtpFeedback(null);
       }}
       onSmtpFromEmailChange={(val) => {

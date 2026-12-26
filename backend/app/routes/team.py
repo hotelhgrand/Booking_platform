@@ -12,7 +12,6 @@ from app.auth.decorators import (
     authorize_branch_access,
     get_current_user,
     owner_required,
-    roles_required,
 )
 from app.extensions import db
 from app.models import (
@@ -37,6 +36,8 @@ from app.routes.helpers import (
     parse_positive_decimal,
     resolve_authorized_branch,
 )
+from app.models.base import utcnow
+from app.services.audit_service import record_admin_audit
 from app.services.availability import CENT, SUPPORTED_CURRENCY, ZERO_MONEY
 from app.services.booking_service import PROPERTY_TIMEZONE
 
@@ -111,6 +112,12 @@ def _serialize_staff(
         "currency": SUPPORTED_CURRENCY,
         "employment_status": member.employment_status,
         "is_active": bool(member.is_active),
+        "status_reason": member.status_reason,
+        "deactivated_at": member.deactivated_at.isoformat() if member.deactivated_at else None,
+        "deactivated_by": member.deactivated_by,
+        "terminated_at": member.terminated_at.isoformat() if member.terminated_at else None,
+        "termination_date": member.termination_date.isoformat() if member.termination_date else None,
+        "terminated_by": member.terminated_by,
         "permissions": {
             "can_manage_front_desk": bool(member.can_manage_front_desk),
             "can_manage_housekeeping": bool(member.can_manage_housekeeping),
@@ -160,12 +167,17 @@ def _serialize_salary_payment(pay: StaffSalaryPayment) -> dict:
         "notes": pay.notes,
         "client_request_id": pay.client_request_id,
         "recorded_by": pay.recorded_by,
+        "entry_status": pay.entry_status,
+        "void_reason": pay.void_reason,
+        "voided_by": pay.voided_by,
+        "voided_at": pay.voided_at.isoformat() if pay.voided_at else None,
+        "corrected_from_payment_id": pay.corrected_from_payment_id,
         "created_at": pay.created_at.isoformat() if pay.created_at else None,
     }
 
 
 @team_bp.route("/meta", methods=["GET"])
-@roles_required("owner", "branch_manager")
+@owner_required
 def get_team_metadata():
     """Return allowed job roles, attendance statuses, and salary payment methods."""
     return (
@@ -182,7 +194,7 @@ def get_team_metadata():
 
 
 @team_bp.route("/employees", methods=["GET"])
-@roles_required("owner", "branch_manager")
+@owner_required
 def list_employees():
     """List branch property staff scoped strictly by caller role and branch isolation."""
     user = get_current_user()
@@ -209,7 +221,7 @@ def list_employees():
         if raw_status.strip() not in STAFF_EMPLOYMENT_STATUSES:
             return json_error(
                 "validation_error",
-                "employment_status must be 'active' or 'inactive'.",
+                "employment_status must be 'active', 'inactive', or 'terminated'.",
                 400,
             )
         status_filter = raw_status.strip()
@@ -260,6 +272,7 @@ def list_employees():
             db.select(StaffSalaryPayment).where(
                 StaffSalaryPayment.staff_id.in_(staff_ids),
                 StaffSalaryPayment.pay_period == pay_period,
+                StaffSalaryPayment.entry_status == "recorded",
             )
         ).scalars().all()
         for sp in sal_rows:
@@ -294,7 +307,7 @@ def list_employees():
 
 
 @team_bp.route("/employees", methods=["POST"])
-@roles_required("owner", "branch_manager")
+@owner_required
 def create_employee():
     """Create a branch property staff record strictly inside authorized branch scope."""
     user = get_current_user()
@@ -396,7 +409,7 @@ def create_employee():
 
 
 @team_bp.route("/employees/<int:staff_id>", methods=["GET"])
-@roles_required("owner", "branch_manager")
+@owner_required
 def get_employee(staff_id: int):
     """Fetch a single staff record with attendance & salary payment history."""
     user = get_current_user()
@@ -419,7 +432,11 @@ def get_employee(staff_id: int):
         .limit(50)
     ).scalars().all()
     paid_period = sum(
-        (_to_money(p.amount) for p in payments if p.pay_period == pay_period),
+        (
+            _to_money(p.amount)
+            for p in payments
+            if p.pay_period == pay_period and p.entry_status == "recorded"
+        ),
         ZERO_MONEY,
     )
 
@@ -445,7 +462,7 @@ def get_employee(staff_id: int):
 
 
 @team_bp.route("/employees/<int:staff_id>", methods=["PATCH", "PUT"])
-@roles_required("owner", "branch_manager")
+@owner_required
 def update_employee(staff_id: int):
     """Update a property staff profile or employment status (non-destructive; never deletes records)."""
     user = get_current_user()
@@ -520,7 +537,11 @@ def update_employee(staff_id: int):
     if "employment_status" in payload:
         st_val = str(payload.get("employment_status") or "").strip()
         if st_val not in STAFF_EMPLOYMENT_STATUSES:
-            return json_error("validation_error", "employment_status must be 'active' or 'inactive'.", 400)
+            return json_error(
+                "validation_error",
+                "employment_status must be 'active', 'inactive', or 'terminated'.",
+                400,
+            )
         member.employment_status = st_val
         member.is_active = st_val == "active"
     if "is_active" in payload:
@@ -604,7 +625,7 @@ def update_employee_permissions(staff_id: int):
 
 
 @team_bp.route("/attendance", methods=["GET"])
-@roles_required("owner", "branch_manager")
+@owner_required
 def list_attendance():
     """List branch-scoped daily attendance records."""
     user = get_current_user()
@@ -648,7 +669,7 @@ def list_attendance():
 
 
 @team_bp.route("/attendance", methods=["POST"])
-@roles_required("owner", "branch_manager")
+@owner_required
 def record_attendance():
     """Record or update daily attendance for a staff member within branch isolation."""
     user = get_current_user()
@@ -739,7 +760,7 @@ def record_attendance():
 
 
 @team_bp.route("/salary-payments", methods=["GET"])
-@roles_required("owner", "branch_manager")
+@owner_required
 def list_salary_payments():
     """List salary payments scoped strictly by branch authorization."""
     user = get_current_user()
@@ -772,6 +793,18 @@ def list_salary_payments():
         stmt = stmt.where(StaffSalaryPayment.branch_id == branch.id)
     if pay_period is not None:
         stmt = stmt.where(StaffSalaryPayment.pay_period == pay_period)
+    raw_staff_id = request.args.get("staff_id")
+    if raw_staff_id is not None and raw_staff_id.strip():
+        try:
+            parsed_sid = int(raw_staff_id.strip())
+            if parsed_sid < 1:
+                raise ValueError
+        except ValueError:
+            return json_error("validation_error", "staff_id must be a positive integer.", 400)
+        stmt = stmt.where(StaffSalaryPayment.staff_id == parsed_sid)
+    raw_entry_status = request.args.get("entry_status")
+    if raw_entry_status is not None and raw_entry_status.strip():
+        stmt = stmt.where(StaffSalaryPayment.entry_status == raw_entry_status.strip())
 
     items, pagination = paginate_select(stmt, page, limit)
     return (
@@ -786,7 +819,7 @@ def list_salary_payments():
 
 
 @team_bp.route("/salary-payments", methods=["POST"])
-@roles_required("owner", "branch_manager")
+@owner_required
 def create_salary_payment():
     """Record an append-only salary disbursement for a branch staff member."""
     user = get_current_user()
@@ -905,7 +938,7 @@ def create_salary_payment():
 
 
 @team_bp.route("/summary", methods=["GET"])
-@roles_required("owner", "branch_manager")
+@owner_required
 def get_team_summary():
     """Return branch-scoped or company-wide headcount, attendance, and payroll expenditure summary."""
     user = get_current_user()
@@ -926,7 +959,10 @@ def get_team_summary():
     today_d = _current_ist_date()
 
     staff_stmt = db.select(BranchStaff).options(selectinload(BranchStaff.branch))
-    pay_stmt = db.select(StaffSalaryPayment).where(StaffSalaryPayment.pay_period == pay_period)
+    pay_stmt = db.select(StaffSalaryPayment).where(
+        StaffSalaryPayment.pay_period == pay_period,
+        StaffSalaryPayment.entry_status == "recorded",
+    )
     att_stmt = db.select(StaffAttendance).where(StaffAttendance.attendance_date == today_d)
 
     if scoped_branch_id is not None:
@@ -1006,4 +1042,376 @@ def get_team_summary():
             }
         ),
         200,
+    )
+
+
+def _compute_staff_period_totals(member: BranchStaff, pay_period: str) -> tuple[Decimal, Decimal]:
+    """Return (paid_in_period, salary_outstanding) considering recorded salary entries only."""
+    recorded_rows = db.session.execute(
+        db.select(StaffSalaryPayment).where(
+            StaffSalaryPayment.staff_id == member.id,
+            StaffSalaryPayment.pay_period == pay_period,
+            StaffSalaryPayment.entry_status == "recorded",
+        )
+    ).scalars().all()
+    paid_val = sum((_to_money(r.amount) for r in recorded_rows), ZERO_MONEY)
+    monthly_sal = _to_money(member.monthly_salary)
+    outstanding = max(ZERO_MONEY, (monthly_sal - paid_val).quantize(CENT))
+    return paid_val, outstanding
+
+
+@team_bp.route("/employees/<int:staff_id>/status", methods=["PATCH"])
+@owner_required
+def update_employee_status(staff_id: int):
+    """Non-destructively deactivate, terminate, or reactivate a property staff member."""
+    user = get_current_user()
+    member = db.session.execute(
+        db.select(BranchStaff)
+        .options(selectinload(BranchStaff.branch))
+        .where(BranchStaff.id == staff_id)
+    ).scalar_one_or_none()
+    if member is None:
+        return json_error("not_found", "Staff member was not found.", 404)
+    if not authorize_branch_access(member.branch_id, user):
+        return json_error("forbidden", "You do not have access to this branch.", 403)
+
+    payload, err = get_json_body()
+    if err is not None:
+        return err
+
+    target_status = str(payload.get("employment_status") or "").strip()
+    if target_status not in STAFF_EMPLOYMENT_STATUSES:
+        return json_error(
+            "validation_error",
+            f"employment_status must be one of: {', '.join(STAFF_EMPLOYMENT_STATUSES)}.",
+            400,
+        )
+
+    raw_reason = payload.get("reason") if "reason" in payload else payload.get("status_reason")
+    reason_text = raw_reason.strip() if isinstance(raw_reason, str) else ""
+    if target_status in ("inactive", "terminated") and len(reason_text) < 3:
+        return json_error(
+            "validation_error",
+            "A clear reason (at least 3 characters) is required when deactivating or terminating staff.",
+            400,
+        )
+    if len(reason_text) > 500:
+        return json_error("validation_error", "reason cannot exceed 500 characters.", 400)
+
+    term_date = None
+    if target_status == "terminated":
+        if payload.get("termination_date") not in (None, ""):
+            term_date, td_err = _parse_date(payload.get("termination_date"), "termination_date", required=True)
+            if td_err is not None:
+                return td_err
+        else:
+            term_date = _current_ist_date()
+
+    now_utc = utcnow()
+    previous_status = member.employment_status
+    member.employment_status = target_status
+    member.is_active = target_status == "active"
+    member.status_reason = reason_text or None
+
+    if target_status == "inactive":
+        member.deactivated_at = now_utc
+        member.deactivated_by = user.id
+    elif target_status == "terminated":
+        member.terminated_at = now_utc
+        member.termination_date = term_date
+        member.terminated_by = user.id
+    else:
+        member.deactivated_at = None
+        member.deactivated_by = None
+        member.terminated_at = None
+        member.termination_date = None
+        member.terminated_by = None
+
+    action_type = (
+        "staff_terminated"
+        if target_status == "terminated"
+        else "staff_deactivated"
+        if target_status == "inactive"
+        else "staff_reactivated"
+    )
+    record_admin_audit(
+        actor_user_id=user.id,
+        action_type=action_type,
+        target_type="branch_staff",
+        target_id=member.id,
+        branch_id=member.branch_id,
+        reason=reason_text or "Reactivated by staff admin",
+        summary=f"Changed {member.full_name} ({member.job_role}) status from {previous_status} to {target_status}.",
+        details={
+            "previous_status": previous_status,
+            "new_status": target_status,
+            "termination_date": term_date.isoformat() if term_date else None,
+        },
+    )
+
+    try:
+        member.validate(session=db.session)
+        db.session.commit()
+    except ValueError as exc:
+        db.session.rollback()
+        return json_error("validation_error", str(exc), 400)
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.exception("Database error updating employee status")
+        return json_error("database_error", "Database error updating employee status.", 503)
+
+    pay_period = _current_ist_date().strftime("%Y-%m")
+    paid_val, _ = _compute_staff_period_totals(member, pay_period)
+    return (
+        jsonify(
+            {
+                "message": f"Employee status updated to {target_status}.",
+                "employee": _serialize_staff(member, paid_in_period=paid_val),
+            }
+        ),
+        200,
+    )
+
+
+@team_bp.route("/salary-payments/<int:payment_id>/void", methods=["POST"])
+@owner_required
+def void_salary_payment(payment_id: int):
+    """Owner-only non-destructive void of an erroneous salary payment entry with mandatory audit reason."""
+    user = get_current_user()
+    payment = db.session.execute(
+        db.select(StaffSalaryPayment)
+        .options(selectinload(StaffSalaryPayment.branch), selectinload(StaffSalaryPayment.staff))
+        .where(StaffSalaryPayment.id == payment_id)
+    ).scalar_one_or_none()
+    if payment is None:
+        return json_error("not_found", "Salary payment record was not found.", 404)
+
+    if payment.entry_status != "recorded":
+        return json_error(
+            "invalid_transition",
+            f"Salary payment #{payment.id} is already {payment.entry_status!r} and cannot be voided again.",
+            409,
+        )
+
+    payload, err = get_json_body()
+    if err is not None:
+        return err
+
+    raw_reason = payload.get("reason") if "reason" in payload else payload.get("void_reason")
+    reason_text = raw_reason.strip() if isinstance(raw_reason, str) else ""
+    if len(reason_text) < 3:
+        return json_error(
+            "validation_error",
+            "A void reason of at least 3 characters is required.",
+            400,
+        )
+    if len(reason_text) > 500:
+        return json_error("validation_error", "reason cannot exceed 500 characters.", 400)
+
+    payment.entry_status = "voided"
+    payment.void_reason = reason_text
+    payment.voided_by = user.id
+    payment.voided_at = utcnow()
+
+    member = payment.staff or db.session.get(BranchStaff, payment.staff_id)
+    staff_name = member.full_name if member is not None else f"Staff #{payment.staff_id}"
+    record_admin_audit(
+        actor_user_id=user.id,
+        action_type="salary_payment_voided",
+        target_type="salary_payment",
+        target_id=payment.id,
+        branch_id=payment.branch_id,
+        reason=reason_text,
+        summary=f"Voided INR {payment.amount} salary payment for {staff_name} ({payment.pay_period}).",
+        details={
+            "staff_id": payment.staff_id,
+            "pay_period": payment.pay_period,
+            "voided_amount": float(_to_money(payment.amount)),
+            "payment_method": payment.payment_method,
+        },
+    )
+
+    try:
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.exception("Database error voiding salary payment")
+        return json_error("database_error", "Database error voiding salary payment.", 503)
+
+    paid_val, outstanding_val = (
+        _compute_staff_period_totals(member, payment.pay_period)
+        if member is not None
+        else (ZERO_MONEY, ZERO_MONEY)
+    )
+    return (
+        jsonify(
+            {
+                "message": "Salary payment voided cleanly. Historical ledger preserved.",
+                "salary_payment": _serialize_salary_payment(payment),
+                "recalculated": {
+                    "staff_id": payment.staff_id,
+                    "pay_period": payment.pay_period,
+                    "paid_in_period": float(paid_val),
+                    "salary_outstanding": float(outstanding_val),
+                },
+            }
+        ),
+        200,
+    )
+
+
+@team_bp.route("/salary-payments/<int:payment_id>/correct", methods=["POST"])
+@owner_required
+def correct_salary_payment(payment_id: int):
+    """Owner-only atomic correction: marks erroneous entry corrected and appends replacement entry."""
+    user = get_current_user()
+    original = db.session.execute(
+        db.select(StaffSalaryPayment)
+        .options(selectinload(StaffSalaryPayment.branch), selectinload(StaffSalaryPayment.staff))
+        .where(StaffSalaryPayment.id == payment_id)
+    ).scalar_one_or_none()
+    if original is None:
+        return json_error("not_found", "Salary payment record was not found.", 404)
+
+    if original.entry_status != "recorded":
+        return json_error(
+            "invalid_transition",
+            f"Salary payment #{original.id} is already {original.entry_status!r} and cannot be corrected.",
+            409,
+        )
+
+    payload, err = get_json_body()
+    if err is not None:
+        return err
+
+    raw_reason = payload.get("reason") if "reason" in payload else payload.get("correction_reason")
+    reason_text = raw_reason.strip() if isinstance(raw_reason, str) else ""
+    if len(reason_text) < 3:
+        return json_error(
+            "validation_error",
+            "A correction reason of at least 3 characters is required.",
+            400,
+        )
+    if len(reason_text) > 500:
+        return json_error("validation_error", "reason cannot exceed 500 characters.", 400)
+
+    pay_period = original.pay_period
+    if "pay_period" in payload and payload.get("pay_period") not in (None, ""):
+        pay_period, pp_err = _parse_pay_period(payload.get("pay_period"), default_current=False)
+        if pp_err is not None:
+            return pp_err
+
+    new_amount, amt_err = parse_positive_decimal(
+        payload.get("amount", original.amount), "amount"
+    )
+    if amt_err is not None:
+        return amt_err
+
+    if "payment_date" in payload and payload.get("payment_date") not in (None, ""):
+        new_date, d_err = _parse_date(payload.get("payment_date"), "payment_date", required=True)
+        if d_err is not None:
+            return d_err
+    else:
+        new_date = original.payment_date
+
+    new_method = str(payload.get("payment_method") or original.payment_method).strip()
+    if new_method not in SALARY_PAYMENT_METHODS:
+        return json_error(
+            "validation_error",
+            f"payment_method must be one of: {', '.join(SALARY_PAYMENT_METHODS)}.",
+            400,
+        )
+
+    new_reference = (
+        str(payload.get("payment_reference")).strip()[:80]
+        if "payment_reference" in payload and payload.get("payment_reference")
+        else (None if "payment_reference" in payload else original.payment_reference)
+    )
+    new_notes = (
+        str(payload.get("notes")).strip()
+        if "notes" in payload and payload.get("notes")
+        else f"Correction of payment #{original.id}: {reason_text}"
+    )
+
+    original.entry_status = "corrected"
+    original.void_reason = reason_text
+    original.voided_by = user.id
+    original.voided_at = utcnow()
+
+    replacement = StaffSalaryPayment(
+        branch_id=original.branch_id,
+        staff_id=original.staff_id,
+        pay_period=pay_period,
+        amount=new_amount,
+        payment_date=new_date,
+        payment_method=new_method,
+        payment_reference=new_reference,
+        notes=new_notes,
+        entry_status="recorded",
+        corrected_from_payment_id=original.id,
+        recorded_by=user.id,
+    )
+    db.session.add(replacement)
+    db.session.flush()
+
+    member = original.staff or db.session.get(BranchStaff, original.staff_id)
+    staff_name = member.full_name if member is not None else f"Staff #{original.staff_id}"
+    record_admin_audit(
+        actor_user_id=user.id,
+        action_type="salary_payment_corrected",
+        target_type="salary_payment",
+        target_id=replacement.id,
+        branch_id=original.branch_id,
+        reason=reason_text,
+        summary=(
+            f"Corrected salary payment #{original.id} (INR {original.amount}) to "
+            f"#{replacement.id} (INR {replacement.amount}) for {staff_name}."
+        ),
+        details={
+            "original_payment_id": original.id,
+            "replacement_payment_id": replacement.id,
+            "staff_id": original.staff_id,
+            "original_amount": float(_to_money(original.amount)),
+            "corrected_amount": float(_to_money(replacement.amount)),
+            "pay_period": pay_period,
+        },
+    )
+
+    try:
+        replacement.validate(session=db.session)
+        db.session.commit()
+    except ValueError as exc:
+        db.session.rollback()
+        return json_error("validation_error", str(exc), 400)
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.exception("Database error correcting salary payment")
+        return json_error("database_error", "Database error correcting salary payment.", 503)
+
+    refreshed_replacement = db.session.execute(
+        db.select(StaffSalaryPayment)
+        .options(selectinload(StaffSalaryPayment.branch), selectinload(StaffSalaryPayment.staff))
+        .where(StaffSalaryPayment.id == replacement.id)
+    ).scalar_one()
+
+    paid_val, outstanding_val = (
+        _compute_staff_period_totals(member, pay_period)
+        if member is not None
+        else (ZERO_MONEY, ZERO_MONEY)
+    )
+    return (
+        jsonify(
+            {
+                "message": "Salary payment corrected cleanly with audit link.",
+                "original_payment": _serialize_salary_payment(original),
+                "salary_payment": _serialize_salary_payment(refreshed_replacement),
+                "recalculated": {
+                    "staff_id": original.staff_id,
+                    "pay_period": pay_period,
+                    "paid_in_period": float(paid_val),
+                    "salary_outstanding": float(outstanding_val),
+                },
+            }
+        ),
+        201,
     )

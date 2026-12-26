@@ -2,6 +2,7 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
 import secrets
+from urllib.parse import quote
 
 from flask import Blueprint, current_app, jsonify, request
 from flask_jwt_extended import (
@@ -17,6 +18,7 @@ from app.auth.decorators import get_current_user, owner_required
 from app.auth.validators import validate_email, validate_full_name, validate_password
 from app.extensions import db
 from app.models import User
+from app.models.base import utcnow
 from app.routes.auth import _blocklist_token, _build_token_claims
 from app.routes.helpers import (
     check_rate_limit_buckets,
@@ -27,12 +29,14 @@ from app.routes.helpers import (
     json_error,
     record_rate_limit_buckets,
 )
+from app.services.audit_service import record_admin_audit
 from app.services.email_service import (
     EmailDeliveryFailedError,
     EmailDeliveryNotConfiguredError,
     SmtpConfigurationValidationError,
     get_safe_smtp_status,
     is_email_delivery_configured,
+    send_owner_email_change_notice,
     send_owner_email_verification,
     send_smtp_test_email,
     validate_and_save_smtp_settings,
@@ -315,6 +319,13 @@ def request_owner_email_change():
             verification_token=raw_token,
             expires_minutes=EMAIL_VERIFICATION_TTL_MINUTES,
         )
+        record_admin_audit(
+            actor_user_id=user.id,
+            action_type="owner_email_change_requested",
+            target_type="user",
+            target_id=user.id,
+            summary=f"Requested login email change from {user.email} to {new_email}.",
+        )
         db.session.commit()
     except EmailDeliveryNotConfiguredError as exc:
         db.session.rollback()
@@ -431,11 +442,20 @@ def verify_owner_email_change():
             409,
         )
 
+    previous_email = user.email
     user.email = user.pending_email
     user.pending_email = None
     user.pending_email_token_hash = None
     user.pending_email_expires_at = None
     user.token_version = (user.token_version or 1) + 1
+
+    record_admin_audit(
+        actor_user_id=user.id,
+        action_type="owner_email_verified",
+        target_type="user",
+        target_id=user.id,
+        summary=f"Verified Owner login email change from {previous_email} to {user.email}.",
+    )
 
     try:
         user.validate()
@@ -447,6 +467,12 @@ def verify_owner_email_change():
             "An account with this email already exists.",
             409,
         )
+
+    send_owner_email_change_notice(
+        old_email=previous_email,
+        new_email=user.email,
+        owner_name=user.full_name,
+    )
 
     claims = _build_token_claims(user)
     identity = str(user.id)
@@ -542,7 +568,15 @@ def change_owner_password():
         )
 
     user.set_password(new_password)
+    user.password_changed_at = utcnow()
     user.token_version = (user.token_version or 1) + 1
+    record_admin_audit(
+        actor_user_id=user.id,
+        action_type="owner_password_changed",
+        target_type="user",
+        target_id=user.id,
+        summary="Updated Owner account password and revoked existing sessions.",
+    )
     db.session.commit()
 
     # Also record the current access (and optional refresh) token in TokenBlocklist
@@ -616,6 +650,15 @@ def update_owner_smtp_settings():
             503,
         )
 
+    record_admin_audit(
+        actor_user_id=user.id,
+        action_type="smtp_settings_updated",
+        target_type="smtp_settings",
+        target_id="primary",
+        summary=f"Saved SMTP configuration for host {smtp_status.get('host') or 'custom'} ({smtp_status.get('from_email')}).",
+    )
+    db.session.commit()
+
     return (
         jsonify(
             {
@@ -653,13 +696,32 @@ def test_owner_smtp_settings():
     except EmailDeliveryNotConfiguredError as exc:
         return json_error("email_delivery_not_configured", str(exc), 503)
     except EmailDeliveryFailedError as exc:
+        record_admin_audit(
+            actor_user_id=user.id,
+            action_type="smtp_test_failed",
+            target_type="smtp_settings",
+            target_id="primary",
+            reason=str(exc),
+            summary=f"SMTP test email to {recipient_email} failed.",
+        )
+        db.session.commit()
         return json_error("email_delivery_failed", str(exc), 502)
+
+    record_admin_audit(
+        actor_user_id=user.id,
+        action_type="smtp_test_passed",
+        target_type="smtp_settings",
+        target_id="primary",
+        summary=f"SMTP test email delivered to {result['recipient_email']}.",
+    )
+    db.session.commit()
 
     return (
         jsonify(
             {
                 "message": f"Test email sent successfully to {result['recipient_email']}.",
                 "result": result,
+                "smtp": get_safe_smtp_status(),
             }
         ),
         200,

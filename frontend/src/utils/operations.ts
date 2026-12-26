@@ -2510,6 +2510,27 @@ export function canMarkNoShowBooking(
 }
 
 /**
+ * Return a human-readable cutoff explanation if a confirmed booking's scheduled check-in
+ * window has not elapsed yet (staff UI enforces cutoff before calling no-show).
+ */
+export function getNoShowCutoffBlockReason(
+  booking: Partial<StaffBooking> | null | undefined,
+  referenceNow: Date = new Date()
+): string | null {
+  if (!booking?.check_in_at) {
+    return null;
+  }
+  const checkInMs = Date.parse(booking.check_in_at);
+  if (!Number.isFinite(checkInMs)) {
+    return null;
+  }
+  if (referenceNow.getTime() < checkInMs) {
+    return "No-show can only be marked after the scheduled check-in time has elapsed.";
+  }
+  return null;
+}
+
+/**
  * Validate customer search text matching backend /api/customers bounds (max 120 characters).
  */
 export function validateCustomerSearchQuery(
@@ -2551,13 +2572,29 @@ export interface WalkInCustomerValidationResult {
   payload: WalkInCustomerPayloadWithoutPassword | null;
 }
 
+const PLACEHOLDER_GUEST_EMAIL_SUFFIX = "@walkin.hotelhgrand.local";
+
+export function formatCustomerDisplayEmail(
+  email: string | null | undefined,
+  hasRealEmail?: boolean
+): string | null {
+  if (hasRealEmail === false) {
+    return null;
+  }
+  const cleaned = typeof email === "string" ? email.trim() : "";
+  if (!cleaned || cleaned.toLowerCase().endsWith(PLACEHOLDER_GUEST_EMAIL_SUFFIX)) {
+    return null;
+  }
+  return cleaned;
+}
+
 /**
- * Validate staff-entered walk-in customer fields (full name, email, phone) matching backend rules
- * without accepting, generating, or embedding any password field.
+ * Validate staff-entered walk-in/offline customer fields (required full name & mobile, optional email)
+ * matching backend rules without accepting, generating, or embedding any password field.
  */
 export function validateWalkInCustomerInput(input: {
   fullName: unknown;
-  email: unknown;
+  email?: unknown;
   phone: unknown;
   phoneCountry?: unknown;
 }): WalkInCustomerValidationResult {
@@ -2568,9 +2605,15 @@ export function validateWalkInCustomerInput(input: {
     errors.fullName = nameCheck.error;
   }
 
-  const emailCheck = validateContactEmail(typeof input.email === "string" ? input.email : "");
-  if (emailCheck.error) {
-    errors.email = emailCheck.error;
+  const rawEmail = typeof input.email === "string" ? input.email.trim() : "";
+  let validatedEmail: string | null = null;
+  if (rawEmail) {
+    const emailCheck = validateContactEmail(rawEmail);
+    if (emailCheck.error) {
+      errors.email = emailCheck.error;
+    } else {
+      validatedEmail = emailCheck.value;
+    }
   }
 
   const normalizedCountry = normalizePhoneCountryCode(input.phoneCountry);
@@ -2584,7 +2627,7 @@ export function validateWalkInCustomerInput(input: {
     errors.phone = phoneCheck.error;
   }
 
-  const firstError = errors.fullName ?? errors.email ?? errors.phone ?? null;
+  const firstError = errors.fullName ?? errors.phone ?? errors.email ?? null;
   if (firstError !== null) {
     return {
       valid: false,
@@ -2596,9 +2639,11 @@ export function validateWalkInCustomerInput(input: {
 
   const payload: WalkInCustomerPayloadWithoutPassword = {
     full_name: nameCheck.value,
-    email: emailCheck.value,
     phone: phoneCheck.value,
   };
+  if (validatedEmail) {
+    payload.email = validatedEmail;
+  }
   if (normalizedCountry) {
     payload.phone_country = normalizedCountry;
   }
@@ -2866,6 +2911,150 @@ export function validateStaffAvailabilitySearchInput(input: {
   };
 }
 
+export const STAFF_INITIAL_PAYMENT_METHODS: readonly PaymentMethod[] = [
+  "cash",
+  "upi",
+  "card",
+  "bank_transfer",
+];
+
+export interface StaffInitialPaymentEvaluation {
+  valid: boolean;
+  error: string | null;
+  methodError: string | null;
+  amountPaid: number;
+  balanceRemaining: number | null;
+  paymentStatus: "unpaid" | "partially_paid" | "paid";
+  paymentStatusLabel: "Unpaid" | "Partially Paid" | "Paid";
+  initialPayment: {
+    paymentMethod: PaymentMethod | "";
+    amountPaid: number;
+    transactionReference?: string;
+    notes?: string;
+  } | null;
+}
+
+/**
+ * Evaluate staff-entered Amount Received (0, partial, or full) and Payment Method against the
+ * calculated payable booking amount. Always enforces server-equivalent non-negative & max bounds.
+ */
+export function evaluateStaffInitialPaymentInput(input: {
+  rawAmount: unknown;
+  paymentMethod?: PaymentMethod | "" | null;
+  estimatedTotal: number | null;
+  transactionReference?: string | null;
+  notes?: string | null;
+}): StaffInitialPaymentEvaluation {
+  const rawStr =
+    typeof input.rawAmount === "string"
+      ? input.rawAmount.trim()
+      : String(input.rawAmount ?? "").trim();
+  const total =
+    typeof input.estimatedTotal === "number" &&
+    Number.isFinite(input.estimatedTotal) &&
+    input.estimatedTotal >= 0
+      ? Math.round(input.estimatedTotal * 100) / 100
+      : null;
+
+  let parsedAmount = 0;
+  if (rawStr !== "") {
+    if (!/^-?\d+(?:\.\d{1,2})?$/.test(rawStr)) {
+      const numericCheck = Number(rawStr);
+      const errMsg =
+        Number.isFinite(numericCheck) && numericCheck < 0
+          ? "Amount received cannot be negative."
+          : "Enter a valid amount received (up to 2 decimal places).";
+      return {
+        valid: false,
+        error: errMsg,
+        methodError: null,
+        amountPaid: 0,
+        balanceRemaining: total,
+        paymentStatus: "unpaid",
+        paymentStatusLabel: "Unpaid",
+        initialPayment: null,
+      };
+    }
+    parsedAmount = Math.round(Number(rawStr) * 100) / 100;
+  }
+
+  if (!Number.isFinite(parsedAmount) || parsedAmount < 0) {
+    return {
+      valid: false,
+      error: "Amount received cannot be negative.",
+      methodError: null,
+      amountPaid: 0,
+      balanceRemaining: total,
+      paymentStatus: "unpaid",
+      paymentStatusLabel: "Unpaid",
+      initialPayment: null,
+    };
+  }
+
+  if (parsedAmount === 0) {
+    return {
+      valid: true,
+      error: null,
+      methodError: null,
+      amountPaid: 0,
+      balanceRemaining: total,
+      paymentStatus: "unpaid",
+      paymentStatusLabel: "Unpaid",
+      initialPayment: null,
+    };
+  }
+
+  if (total !== null && parsedAmount > total) {
+    return {
+      valid: false,
+      error: `Amount received cannot exceed total booking amount (${formatInr(total)}).`,
+      methodError: null,
+      amountPaid: parsedAmount,
+      balanceRemaining: 0,
+      paymentStatus: "paid",
+      paymentStatusLabel: "Paid",
+      initialPayment: null,
+    };
+  }
+
+  const method = input.paymentMethod ?? "";
+  if (!method || !STAFF_INITIAL_PAYMENT_METHODS.includes(method)) {
+    return {
+      valid: false,
+      error: null,
+      methodError: "Select a payment method (Cash, UPI, Card, or Bank Transfer).",
+      amountPaid: parsedAmount,
+      balanceRemaining:
+        total !== null ? Math.max(0, Math.round((total - parsedAmount) * 100) / 100) : null,
+      paymentStatus: total !== null && parsedAmount >= total ? "paid" : "partially_paid",
+      paymentStatusLabel: total !== null && parsedAmount >= total ? "Paid" : "Partially Paid",
+      initialPayment: null,
+    };
+  }
+
+  const txRef = typeof input.transactionReference === "string" ? input.transactionReference.trim() : "";
+  const cleanedNotes = typeof input.notes === "string" ? input.notes.trim() : "";
+  const isFull = total !== null && parsedAmount >= total;
+  const remaining =
+    total !== null ? Math.max(0, Math.round((total - parsedAmount) * 100) / 100) : null;
+
+  return {
+    valid: true,
+    error: null,
+    methodError: null,
+    amountPaid: parsedAmount,
+    balanceRemaining: remaining,
+    paymentStatus: isFull ? "paid" : "partially_paid",
+    paymentStatusLabel: isFull ? "Paid" : "Partially Paid",
+    initialPayment: {
+      paymentMethod: method,
+      amountPaid: parsedAmount,
+      ...(txRef ? { transactionReference: txRef } : {}),
+      ...(cleanedNotes ? { notes: cleanedNotes } : {}),
+    },
+  };
+}
+
 export interface CreateStaffBookingBuildResult {
   valid: boolean;
   error: string | null;
@@ -2981,6 +3170,14 @@ export function buildCreateStaffBookingPayload(input: {
     };
   }
 
+  const hasInitialPayment = Boolean(
+    input.initialPayment &&
+      input.initialPayment.amountPaid > 0 &&
+      input.initialPayment.paymentMethod &&
+      isSupportedPaymentMethod(input.initialPayment.paymentMethod)
+  );
+  const shouldConfirm = Boolean(input.confirm || hasInitialPayment);
+
   const payload: CreateBookingPayload = {
     user_id: parsedUserId,
     branch_id: branchScope.branchId,
@@ -2996,11 +3193,11 @@ export function buildCreateStaffBookingPayload(input: {
     check_in_at: slotValidation.checkInIso,
     check_out_at: slotValidation.checkOutIso,
     guest_count: slotValidation.guestCount,
-    ...(input.confirm ? { confirm: true } : {}),
+    ...(shouldConfirm ? { confirm: true } : {}),
   };
 
   if (
-    input.confirm &&
+    hasInitialPayment &&
     input.initialPayment &&
     input.initialPayment.amountPaid > 0 &&
     input.initialPayment.paymentMethod &&

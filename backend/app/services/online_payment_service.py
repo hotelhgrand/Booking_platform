@@ -44,6 +44,7 @@ from app.services.payment_gateway import (
 INELIGIBLE_ONLINE_PAYMENT_STATUSES = ("cancelled", "no_show", "checked_out", "checked_in")
 ACTIVE_ATTEMPT_STATUSES = ("initiating", "pending", "reconciling")
 SETTLED_ATTEMPT_STATUSES = ("succeeded", "late_after_cancellation")
+PROPERTY_TIMEZONE = timezone(timedelta(hours=5, minutes=30))
 
 
 def rupees_to_paise(amount: Decimal) -> int:
@@ -68,6 +69,90 @@ def _normalize_utc(dt: datetime | None) -> datetime | None:
 def _format_dt(dt: datetime | None) -> str | None:
     normalized = _normalize_utc(dt)
     return normalized.isoformat() if normalized is not None else None
+
+
+def _format_ist_timestamp(dt: datetime | None) -> str | None:
+    normalized = _normalize_utc(dt)
+    if normalized is None:
+        return None
+    ist_dt = normalized.astimezone(PROPERTY_TIMEZONE)
+    return ist_dt.strftime("%d %b %Y, %I:%M %p IST")
+
+
+def build_verified_payment_receipt(
+    *,
+    booking: Booking,
+    payments: list[Payment],
+    attempts: list[PaymentAttempt],
+    payment_status: str,
+    paid_amount: Decimal,
+    late_payment_review: bool,
+) -> dict | None:
+    """Build deterministic receipt metadata strictly from verified backend payment records."""
+    if (
+        payment_status != "paid"
+        or late_payment_review
+        or paid_amount <= ZERO_MONEY
+        or booking.status not in ("confirmed", "checked_in", "checked_out")
+    ):
+        return None
+
+    verified_payments = sorted(
+        [
+            p
+            for p in payments
+            if p.status in ("completed", "partially_refunded", "refunded")
+            and not bool(p.post_cancellation)
+        ],
+        key=lambda p: p.id,
+        reverse=True,
+    )
+    if not verified_payments:
+        return None
+    verified_payment = verified_payments[0]
+
+    matched_attempt = next(
+        (
+            a
+            for a in attempts
+            if a.payment_id == verified_payment.id and a.attempt_status == "succeeded"
+        ),
+        None,
+    )
+    if matched_attempt is None:
+        matched_attempt = next(
+            (a for a in attempts if a.attempt_status == "succeeded"),
+            None,
+        )
+
+    transaction_id = verified_payment.transaction_reference or (
+        matched_attempt.gateway_payment_id if matched_attempt is not None else None
+    )
+    if not transaction_id:
+        return None
+
+    payment_method = verified_payment.payment_method or (
+        matched_attempt.gateway_method if matched_attempt is not None else None
+    )
+    payment_dt = (
+        verified_payment.paid_at
+        or (matched_attempt.last_reconciled_at if matched_attempt is not None else None)
+        or verified_payment.created_at
+    )
+    receipt_reference = f"HGR-RCP-{booking.booking_reference}-{verified_payment.id:06d}"
+
+    return {
+        "receipt_reference": receipt_reference,
+        "payment_id": verified_payment.id,
+        "booking_reference": booking.booking_reference,
+        "transaction_id": transaction_id,
+        "payment_date": _format_dt(payment_dt),
+        "payment_date_ist": _format_ist_timestamp(payment_dt),
+        "payment_method": payment_method,
+        "amount_paid": float(paid_amount),
+        "currency": SUPPORTED_CURRENCY,
+        "payment_status": "paid",
+    }
 
 
 def _generate_attempt_reference() -> str:
@@ -1962,6 +2047,14 @@ def get_guest_payment_status(
         for p in payments
     )
     latest_attempt = attempts[0] if attempts else None
+    verified_receipt = build_verified_payment_receipt(
+        booking=booking,
+        payments=payments,
+        attempts=attempts,
+        payment_status=payment_status,
+        paid_amount=paid_amount,
+        late_payment_review=late_payment_review,
+    )
 
     return {
         "booking_reference": booking.booking_reference,
@@ -1977,6 +2070,7 @@ def get_guest_payment_status(
         or (latest_attempt is not None and latest_attempt.attempt_status == "reconciling"),
         "latest_attempt": serialize_payment_attempt(latest_attempt) if latest_attempt else None,
         "attempts": [serialize_payment_attempt(a) for a in attempts],
+        "verified_receipt": verified_receipt,
         "payments_enabled": is_online_payments_enabled(current_app.config),
         "gateway_configured": is_razorpay_gateway_configured(current_app.config),
         "gateway_environment": (

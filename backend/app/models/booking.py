@@ -21,6 +21,7 @@ BOOKING_STATUSES = (
     "no_show",
 )
 CANCELLATION_INITIATORS = ("customer", "manager", "owner", "system")
+NO_SHOW_INITIATORS = ("manager", "owner", "system")
 
 
 class Booking(TimestampMixin, db.Model):
@@ -71,6 +72,10 @@ class Booking(TimestampMixin, db.Model):
         CheckConstraint(
             "total_amount >= 0",
             name="ck_bookings_total_amount_non_negative",
+        ),
+        CheckConstraint(
+            "no_show_initiator IS NULL OR no_show_initiator IN ('manager', 'owner', 'system')",
+            name="ck_bookings_no_show_initiator_valid",
         ),
         Index("ix_bookings_room_schedule", "room_id", "check_in_at", "check_out_at"),
         Index("ix_bookings_branch_status", "branch_id", "status"),
@@ -166,6 +171,16 @@ class Booking(TimestampMixin, db.Model):
     cancelled_at = db.Column(db.DateTime(timezone=True), nullable=True)
     cancellation_initiator = db.Column(db.String(20), nullable=True, index=True)
     cancellation_source = db.Column(db.String(40), nullable=True, index=True)
+    no_show_reason = db.Column(db.Text, nullable=True)
+    no_show_marked_by = db.Column(
+        db.Integer,
+        db.ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    no_show_marked_at = db.Column(db.DateTime(timezone=True), nullable=True)
+    no_show_initiator = db.Column(db.String(30), nullable=True, index=True)
+    no_show_source = db.Column(db.String(40), nullable=True)
     guest_name = db.Column(db.String(120), nullable=True)
     guest_email = db.Column(db.String(255), nullable=True)
     guest_phone = db.Column(db.String(20), nullable=True)
@@ -191,6 +206,11 @@ class Booking(TimestampMixin, db.Model):
     cancelled_by_user = db.relationship(
         "User",
         foreign_keys=[cancelled_by],
+        lazy="select",
+    )
+    no_show_marked_by_user = db.relationship(
+        "User",
+        foreign_keys=[no_show_marked_by],
         lazy="select",
     )
     payments = db.relationship(

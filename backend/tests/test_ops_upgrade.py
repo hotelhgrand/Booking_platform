@@ -489,70 +489,87 @@ class TestBranchOperationsUpgrade(unittest.TestCase):
         db.session.add(comp_exp)
         db.session.commit()
 
-        # Manager records branch expense with duplicate protection
+        # Owner records branch expense with duplicate protection; Receptionist/branch_manager is denied finance access
         exp_payload = {
             "expense_name": "Housekeeping Supplies",
             "category": "Housekeeping",
             "expense_type": "branch",
+            "branch_id": self.b1.id,
             "amount": 300,
             "expense_date": datetime.now(timezone.utc).date().isoformat(),
             "payment_method": "UPI",
             "client_request_id": "req-hk-001",
         }
-        e1 = self.client.post("/api/finance/expenses", headers=self._auth(self.mgr1_tok), json=exp_payload)
+        self.assertEqual(
+            self.client.get("/api/finance/summary", headers=self._auth(self.mgr1_tok)).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.get("/api/finance/expenses", headers=self._auth(self.mgr1_tok)).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.post("/api/finance/expenses", headers=self._auth(self.mgr1_tok), json=exp_payload).status_code,
+            403,
+        )
+
+        e1 = self.client.post("/api/finance/expenses", headers=self._auth(self.owner_tok), json=exp_payload)
         self.assertEqual(e1.status_code, 201)
-        e_dup = self.client.post("/api/finance/expenses", headers=self._auth(self.mgr1_tok), json=exp_payload)
+        e_dup = self.client.post("/api/finance/expenses", headers=self._auth(self.owner_tok), json=exp_payload)
         self.assertEqual(e_dup.status_code, 200)
         self.assertTrue(e_dup.get_json()["idempotent_replay"])
 
-        # Manager blocked from company_wide or other branch
-        self.assertEqual(
-            self.client.post(
-                "/api/finance/expenses",
-                headers=self._auth(self.mgr1_tok),
-                json={**exp_payload, "expense_type": "company_wide", "client_request_id": "req-bad-1"},
-            ).status_code,
-            403,
-        )
-        self.assertEqual(
-            self.client.get(
-                f"/api/finance/summary?branch_id={self.b2.id}",
-                headers=self._auth(self.mgr1_tok),
-            ).status_code,
-            403,
-        )
-
-        mgr_sum = self.client.get("/api/finance/summary", headers=self._auth(self.mgr1_tok)).get_json()
-        self.assertEqual(mgr_sum["summary"]["company_wide_expenses"], 0.0)
-        self.assertEqual(mgr_sum["summary"]["branch_expenses"], 300.0)
-        self.assertEqual(mgr_sum["collections"]["cash"], 500.0)
-        self.assertEqual(mgr_sum["summary"]["net_profit_loss"], 200.0)
-        self.assertTrue(mgr_sum["pending_payments"]["total_amount"] > 0)
-
         owner_sum = self.client.get("/api/finance/summary", headers=self._auth(self.owner_tok)).get_json()
         self.assertEqual(owner_sum["summary"]["company_wide_expenses"], 25000.0)
+        self.assertEqual(owner_sum["summary"]["branch_expenses"], 300.0)
+        self.assertEqual(owner_sum["collections"]["cash"], 500.0)
+        self.assertTrue(owner_sum["pending_payments"]["total_amount"] > 0)
         self.assertEqual(len(owner_sum["branch_comparison"]), 4)
 
     def test_phase6_team_attendance_payroll_permissions_and_rbac(self):
-        # Manager adds employee in branch 1
+        # Receptionist (branch_manager) and Customer are denied team/payroll access
+        emp_payload = {
+            "branch_id": self.b1.id,
+            "full_name": "Ramesh Kumar",
+            "phone": "+919900011223",
+            "address": "Hastinapuram Phase 2",
+            "emergency_contact_name": "Sita Devi",
+            "emergency_contact_phone": "+919900011224",
+            "job_role": "Housekeeping",
+            "joining_date": "2026-12-01",
+            "monthly_salary": 18000,
+        }
+        self.assertEqual(
+            self.client.get("/api/team/employees", headers=self._auth(self.mgr1_tok)).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.post("/api/team/employees", headers=self._auth(self.mgr1_tok), json=emp_payload).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.get("/api/team/summary?pay_period=2026-12", headers=self._auth(self.mgr1_tok)).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.get("/api/team/employees", headers=self._auth(self.cust_tok)).status_code,
+            403,
+        )
+
+        # Owner adds employee in branch 1
         emp_res = self.client.post(
             "/api/team/employees",
-            headers=self._auth(self.mgr1_tok),
-            json={
-                "full_name": "Ramesh Kumar",
-                "phone": "+919900011223",
-                "address": "Hastinapuram Phase 2",
-                "emergency_contact_name": "Sita Devi",
-                "emergency_contact_phone": "+919900011224",
-                "job_role": "Housekeeping",
-                "joining_date": "2026-12-01",
-                "monthly_salary": 18000,
-            },
+            headers=self._auth(self.owner_tok),
+            json=emp_payload,
         )
         self.assertEqual(emp_res.status_code, 201, emp_res.get_json())
         emp_id = emp_res.get_json()["employee"]["id"]
 
-        # Manager cannot alter permission flags; Owner can
+        # Receptionist cannot view or modify employee/permissions/attendance/payroll; Owner can
+        self.assertEqual(
+            self.client.get(f"/api/team/employees/{emp_id}", headers=self._auth(self.mgr1_tok)).status_code,
+            403,
+        )
         self.assertEqual(
             self.client.patch(
                 f"/api/team/employees/{emp_id}",
@@ -569,20 +586,28 @@ class TestBranchOperationsUpgrade(unittest.TestCase):
         self.assertEqual(perm_ok.status_code, 200)
         self.assertTrue(perm_ok.get_json()["employee"]["permissions"]["can_manage_housekeeping"])
 
-        # Manager 2 and Customer denied access to branch 1 employee
+        # Manager 2 also denied
         self.assertEqual(
             self.client.get(f"/api/team/employees/{emp_id}", headers=self._auth(self.mgr2_tok)).status_code,
             403,
         )
+
+        # Owner records attendance & partial salary payment -> verify outstanding math
         self.assertEqual(
-            self.client.get("/api/team/employees", headers=self._auth(self.cust_tok)).status_code,
+            self.client.post(
+                "/api/team/attendance",
+                headers=self._auth(self.mgr1_tok),
+                json={
+                    "staff_id": emp_id,
+                    "attendance_date": "2026-12-16",
+                    "status": "present",
+                },
+            ).status_code,
             403,
         )
-
-        # Record attendance & partial salary payment -> verify outstanding math
         att = self.client.post(
             "/api/team/attendance",
-            headers=self._auth(self.mgr1_tok),
+            headers=self._auth(self.owner_tok),
             json={
                 "staff_id": emp_id,
                 "attendance_date": "2026-12-16",
@@ -591,9 +616,24 @@ class TestBranchOperationsUpgrade(unittest.TestCase):
         )
         self.assertEqual(att.status_code, 201)
 
+        self.assertEqual(
+            self.client.post(
+                "/api/team/salary-payments",
+                headers=self._auth(self.mgr1_tok),
+                json={
+                    "staff_id": emp_id,
+                    "pay_period": "2026-12",
+                    "amount": 10000,
+                    "payment_date": "2026-12-16",
+                    "payment_method": "Bank Transfer",
+                    "client_request_id": "sal-dec-01",
+                },
+            ).status_code,
+            403,
+        )
         sal = self.client.post(
             "/api/team/salary-payments",
-            headers=self._auth(self.mgr1_tok),
+            headers=self._auth(self.owner_tok),
             json={
                 "staff_id": emp_id,
                 "pay_period": "2026-12",
@@ -607,7 +647,7 @@ class TestBranchOperationsUpgrade(unittest.TestCase):
 
         team_sum = self.client.get(
             "/api/team/summary?pay_period=2026-12",
-            headers=self._auth(self.mgr1_tok),
+            headers=self._auth(self.owner_tok),
         ).get_json()
         self.assertEqual(team_sum["summary"]["salary_paid"], 10000.0)
         self.assertEqual(team_sum["summary"]["salary_outstanding"], 8000.0)
@@ -615,7 +655,7 @@ class TestBranchOperationsUpgrade(unittest.TestCase):
         # Deactivate staff non-destructively preserves record & salary payment history
         deact = self.client.patch(
             f"/api/team/employees/{emp_id}",
-            headers=self._auth(self.mgr1_tok),
+            headers=self._auth(self.owner_tok),
             json={"employment_status": "inactive"},
         )
         self.assertEqual(deact.status_code, 200)

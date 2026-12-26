@@ -1,8 +1,11 @@
 import {
   AlertTriangle,
+  ArrowLeft,
   BedDouble,
   CalendarPlus,
   CheckCircle2,
+  Footprints,
+  Phone,
   Printer,
   RefreshCw,
   Search,
@@ -44,11 +47,13 @@ import {
   MAX_SPECIAL_REQUESTS_LENGTH,
   PROPERTY_TIME_ZONE,
   STAFF_BOOKING_SOURCES,
-  SUPPORTED_PAYMENT_METHODS,
+  STAFF_INITIAL_PAYMENT_METHODS,
   buildCreateStaffBookingPayload,
+  evaluateStaffInitialPaymentInput,
   extractSelectableAvailableRooms,
   formatAvailableRoomEstimateSummary,
   formatBookingDateTime,
+  formatCustomerDisplayEmail,
   getBookingSourceLabel,
   getBookingTypeLabel,
   getPaymentMethodLabel,
@@ -64,6 +69,7 @@ import {
   type OperationsRoleScope,
   type StaffAvailabilitySearchValidationResult,
   type StaffBookingSource,
+  type StaffInitialPaymentEvaluation,
   type WalkInCustomerValidationResult,
 } from "../../utils/operations.ts";
 import { formatInr } from "../../utils/format.ts";
@@ -128,6 +134,7 @@ export interface StaffBookingCreateEvaluation {
   selectedRoom: PublicAvailableRoom | null;
   estimateSummary: AvailableRoomEstimateSummary | null;
   specialRequestsError: string | null;
+  initialPaymentEvaluation?: StaffInitialPaymentEvaluation;
   buildResult: CreateStaffBookingBuildResult;
   fieldErrors: StaffBookingCreateFieldErrors;
   isReadyToSubmit: boolean;
@@ -139,14 +146,19 @@ export interface StaffBookingCreateModalProps {
   user?: AuthUser | null;
   branches?: readonly PublicBranch[];
   categories?: readonly RoomCategory[];
+  initialBookingSource?: StaffBookingSource | null;
+  initialCustomer?: CustomerSummary | null;
+  lockBookingSource?: boolean;
   isSubmitting?: boolean;
   serverError?: string | null;
   createdBookingReceipt?: StaffBooking | null;
+  confirmingCreatedBooking?: boolean;
   availabilityInvalidationKey?: number;
   onDismissServerError?: () => void;
   onClose: () => void;
   onDoneReceipt?: () => void;
-  onSubmit: (payload: CreateBookingPayload) => void | Promise<void>;
+  onConfirmCreatedBooking?: (bookingId: number) => void | Promise<void>;
+  onSubmit: (payload: CreateBookingPayload, idempotencyKey?: string | null) => void | Promise<void>;
   onLookupCustomerByPhone?: (
     phone: string,
     phoneCountry?: string,
@@ -190,6 +202,9 @@ export interface StaffBookingCreateModalViewProps extends StaffBookingCreateModa
   showValidationErrors: boolean;
   localSubmitting?: boolean;
   phoneLookupNotice?: string | null;
+  bookingSourceChooserOpen?: boolean;
+  onSelectBookingMode?: (source: StaffBookingSource) => void;
+  onSwitchBookingMode?: () => void;
   onFieldChange: <K extends keyof StaffBookingCreateFormState>(
     field: K,
     value: StaffBookingCreateFormState[K]
@@ -265,6 +280,10 @@ export function createInitialStaffBookingCreateFormState(
     acFilter: "all",
     selectedRoomId: null,
     specialRequests: "",
+    offlineAmountPaid: "0",
+    offlinePaymentMethod: "cash",
+    offlinePaymentReference: "",
+    offlinePaymentNotes: "",
   };
 }
 
@@ -439,7 +458,8 @@ export function evaluateStaffBookingCreateForm(params: {
   const fieldErrors: StaffBookingCreateFieldErrors = {};
 
   if (!selectedCustomer) {
-    fieldErrors.customer = "Select an existing customer or create a walk-in guest profile.";
+    fieldErrors.customer =
+      "Please select an existing customer or register a new customer to continue.";
   }
 
   if (scope.missingAssignedBranch || (!scope.isOwner && !scope.isBranchManager)) {
@@ -528,9 +548,13 @@ export function evaluateStaffBookingCreateForm(params: {
       ? "Previous availability snapshot expired after a conflict — refresh availability and select a room."
       : effectiveAvailabilityStale
         ? "Availability criteria changed — wait for updated rooms and select a room."
-        : "Select an available room for the chosen stay window.";
+        : availabilityResult !== null && availableRooms.length === 0
+          ? availabilityResult.unavailable_reason ||
+            "No available rooms match the selected branch, filters, and dates."
+          : "Select an available room for the chosen stay window.";
   } else if (!isAvailableRoomPricedForBookingType(selectedRoom, form.bookingType)) {
     fieldErrors.roomId =
+      selectedRoom.pricing_error ||
       "Pricing is not configured for this room and stay option. Configure a room or category rate before creating a booking.";
   }
 
@@ -539,29 +563,18 @@ export function evaluateStaffBookingCreateForm(params: {
     fieldErrors.specialRequests = specialReqValidation.error;
   }
 
-  const confirmNow = Boolean(form.confirmImmediately);
-  const chosenMethod = (form.offlinePaymentMethod ?? "") as PaymentMethod | "";
-  const rawPaid = (form.offlineAmountPaid ?? "").trim();
-  let parsedAmountPaid = 0;
-  if (confirmNow && chosenMethod !== "") {
-    if (rawPaid === "") {
-      fieldErrors.offlinePayment = "Enter an amount paid (or select Pay Later).";
-    } else {
-      const n = Number(rawPaid);
-      if (!Number.isFinite(n) || n < 0) {
-        fieldErrors.offlinePayment = "Amount paid must be zero or a positive INR amount.";
-      } else if (
-        estimateSummary &&
-        estimateSummary.estimatedTotal !== null &&
-        n > estimateSummary.estimatedTotal
-      ) {
-        fieldErrors.offlinePayment = `Amount paid cannot exceed estimated booking total (${formatInr(
-          estimateSummary.estimatedTotal
-        )}).`;
-      } else {
-        parsedAmountPaid = Math.round(n * 100) / 100;
-      }
-    }
+  const initialPaymentEvaluation = evaluateStaffInitialPaymentInput({
+    rawAmount: form.offlineAmountPaid ?? "0",
+    paymentMethod: form.offlinePaymentMethod || "cash",
+    estimatedTotal: estimateSummary?.estimatedTotal ?? null,
+    transactionReference: form.offlinePaymentReference,
+    notes: form.offlinePaymentNotes,
+  });
+  if (!initialPaymentEvaluation.valid) {
+    fieldErrors.offlinePayment =
+      initialPaymentEvaluation.error ??
+      initialPaymentEvaluation.methodError ??
+      "Enter a valid Amount Received and Payment Method.";
   }
 
   const buildResult = buildCreateStaffBookingPayload({
@@ -579,16 +592,8 @@ export function evaluateStaffBookingCreateForm(params: {
     specialRequests: form.specialRequests,
     minBookingHours: effectiveMinHours,
     maxOccupancy: effectiveMaxOccupancy,
-    confirm: confirmNow,
-    initialPayment:
-      confirmNow && chosenMethod !== "" && parsedAmountPaid > 0
-        ? {
-            paymentMethod: chosenMethod,
-            amountPaid: parsedAmountPaid,
-            transactionReference: form.offlinePaymentReference,
-            notes: form.offlinePaymentNotes,
-          }
-        : null,
+    confirm: Boolean(initialPaymentEvaluation.initialPayment),
+    initialPayment: initialPaymentEvaluation.valid ? initialPaymentEvaluation.initialPayment : null,
   });
 
   const isReadyToSubmit = Boolean(
@@ -596,6 +601,8 @@ export function evaluateStaffBookingCreateForm(params: {
       buildResult.payload &&
       selectedCustomer &&
       selectedRoom &&
+      estimateSummary !== null &&
+      initialPaymentEvaluation.valid &&
       availabilityResult !== null &&
       !effectiveAvailabilityInvalidated &&
       !availabilityChecking &&
@@ -613,6 +620,7 @@ export function evaluateStaffBookingCreateForm(params: {
     selectedRoom,
     estimateSummary,
     specialRequestsError: specialReqValidation.valid ? null : specialReqValidation.error,
+    initialPaymentEvaluation,
     buildResult,
     fieldErrors,
     isReadyToSubmit,
@@ -628,9 +636,11 @@ export function StaffBookingCreateModalView({
   isSubmitting = false,
   serverError = null,
   createdBookingReceipt = null,
+  confirmingCreatedBooking = false,
   onDismissServerError,
   onClose,
   onDoneReceipt,
+  onConfirmCreatedBooking,
   form,
   evaluation,
   selectedCustomer,
@@ -654,6 +664,10 @@ export function StaffBookingCreateModalView({
   showValidationErrors,
   localSubmitting = false,
   phoneLookupNotice = null,
+  bookingSourceChooserOpen = false,
+  lockBookingSource = false,
+  onSelectBookingMode,
+  onSwitchBookingMode,
   onFieldChange,
   onCustomerSearchQueryChange,
   onSearchCustomersTrigger,
@@ -675,7 +689,6 @@ export function StaffBookingCreateModalView({
   const walkInEmailId = `${idPrefix}-walkin-email`;
   const walkInPhoneId = `${idPrefix}-walkin-phone`;
   const branchId = `${idPrefix}-branch`;
-  const sourceId = `${idPrefix}-source`;
   const typeId = `${idPrefix}-type`;
   const checkInId = `${idPrefix}-check-in`;
   const checkOutId = `${idPrefix}-check-out`;
@@ -683,6 +696,8 @@ export function StaffBookingCreateModalView({
   const categoryId = `${idPrefix}-category`;
   const acId = `${idPrefix}-ac`;
   const specialReqId = `${idPrefix}-special-requests`;
+  const amountReceivedId = `${idPrefix}-amount-received`;
+  const paymentRefId = `${idPrefix}-payment-ref`;
 
   const isBusy = Boolean(isSubmitting) || Boolean(localSubmitting);
   const disableClose = isBusy || walkInSubmitting;
@@ -769,6 +784,27 @@ export function StaffBookingCreateModalView({
           </div>
 
           <div className="modal-body">
+            {serverError ? (
+              <div className="avail-banner avail-banner-error" role="alert">
+                <div className="override-card-top">
+                  <span className="avail-banner-title">
+                    <AlertTriangle size={16} aria-hidden="true" />
+                    <span>{serverError}</span>
+                  </span>
+                  {onDismissServerError ? (
+                    <button
+                      type="button"
+                      className="inline-link-btn"
+                      onClick={onDismissServerError}
+                      aria-label="Dismiss confirmation error"
+                    >
+                      Dismiss
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            ) : null}
+
             <div className="avail-banner avail-banner-success" role="status">
               <div className="avail-banner-title">
                 <CheckCircle2 size={16} aria-hidden="true" />
@@ -778,6 +814,15 @@ export function StaffBookingCreateModalView({
                     : "Pending reservation created"}
                 </span>
               </div>
+              <span>
+                {createdBookingReceipt.status === "confirmed"
+                  ? receiptBalance > 0
+                    ? `This booking now reserves the room slot. Remaining balance of ${formatInr(
+                        receiptBalance
+                      )} can be collected anytime in the Payments panel.`
+                    : "This booking is confirmed and fully paid."
+                  : "Pending holds do not block room availability or collect payments. Confirm this reservation below (or from Operations) to recheck availability and lock the room slot."}
+              </span>
             </div>
 
             <div className="ops-mobile-meta-grid">
@@ -835,6 +880,16 @@ export function StaffBookingCreateModalView({
                 <div className="ops-cell-primary">
                   Paid: {formatInr(receiptPaid)} &middot; Due: {formatInr(receiptBalance)}
                 </div>
+                <div className="ops-cell-secondary">
+                  Status:{" "}
+                  <strong>
+                    {receiptPaid <= 0
+                      ? "Unpaid"
+                      : receiptBalance <= 0
+                        ? "Paid"
+                        : "Partially Paid"}
+                  </strong>
+                </div>
               </div>
             </div>
 
@@ -842,6 +897,7 @@ export function StaffBookingCreateModalView({
               <Button
                 type="button"
                 variant="secondary"
+                disabled={confirmingCreatedBooking}
                 onClick={() => {
                   if (typeof window !== "undefined" && typeof window.print === "function") {
                     window.print();
@@ -851,10 +907,127 @@ export function StaffBookingCreateModalView({
                 <Printer size={15} aria-hidden="true" />
                 Print Receipt
               </Button>
-              <Button type="button" variant="primary" onClick={onDoneReceipt ?? onClose}>
+              {createdBookingReceipt.status === "pending" && onConfirmCreatedBooking ? (
+                <Button
+                  type="button"
+                  variant="primary"
+                  disabled={confirmingCreatedBooking}
+                  onClick={() => onConfirmCreatedBooking(createdBookingReceipt.id)}
+                >
+                  <CheckCircle2 size={15} aria-hidden="true" />
+                  {confirmingCreatedBooking ? "Confirming..." : "Confirm Booking Now"}
+                </Button>
+              ) : null}
+              <Button
+                type="button"
+                variant={
+                  createdBookingReceipt.status === "pending" && onConfirmCreatedBooking
+                    ? "ghost"
+                    : "primary"
+                }
+                disabled={confirmingCreatedBooking}
+                onClick={onDoneReceipt ?? onClose}
+              >
                 Done
               </Button>
             </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const isWalkInSource = form.bookingSource === "walk_in";
+  const bookingModeTitle = isWalkInSource ? "Walk-In Booking" : "Offline Booking";
+  const bookingModeSubtitle = isWalkInSource
+    ? "Customer is physically present at the hotel desk"
+    : "Reservation via phone, WhatsApp, or direct contact";
+
+  if (bookingSourceChooserOpen && !createdBookingReceipt) {
+    return (
+      <div
+        className="modal-backdrop"
+        role="presentation"
+        onClick={(event) => {
+          if (event.target === event.currentTarget && !disableClose) {
+            onClose();
+          }
+        }}
+      >
+        <div
+          className="modal-dialog modal-dialog-md"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={headingId}
+        >
+          <div className="modal-header">
+            <div>
+              <span className="eyebrow">Receptionist Booking</span>
+              <h3 id={headingId} style={{ marginTop: "4px" }}>
+                Choose Booking Type
+              </h3>
+            </div>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={onClose}
+              disabled={disableClose}
+              aria-label="Close new booking dialog"
+            >
+              <X size={18} aria-hidden="true" />
+            </button>
+          </div>
+
+          <div className="modal-body" style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+            <p className="ops-cell-secondary" style={{ margin: 0 }}>
+              Select how the guest is booking their room. Each option opens a dedicated 4-step form.
+            </p>
+
+            <div className="ops-choice-list ops-choice-list-2">
+              <button
+                type="button"
+                className="ops-choice-card"
+                data-booking-mode="walk_in"
+                style={{ padding: "18px", textAlign: "left", gap: "10px" }}
+                onClick={() => onSelectBookingMode?.("walk_in")}
+              >
+                <div className="override-card-top">
+                  <span className="badge badge-gold">
+                    <Footprints size={15} aria-hidden="true" />
+                    <span>Walk-In</span>
+                  </span>
+                </div>
+                <strong style={{ fontSize: "1.05rem" }}>WALK-IN BOOKING</strong>
+                <span className="ops-cell-secondary">
+                  Customer is physically present at the hotel reception desk.
+                </span>
+              </button>
+
+              <button
+                type="button"
+                className="ops-choice-card"
+                data-booking-mode="offline"
+                style={{ padding: "18px", textAlign: "left", gap: "10px" }}
+                onClick={() => onSelectBookingMode?.("offline")}
+              >
+                <div className="override-card-top">
+                  <span className="badge badge-navy">
+                    <Phone size={15} aria-hidden="true" />
+                    <span>Offline</span>
+                  </span>
+                </div>
+                <strong style={{ fontSize: "1.05rem" }}>OFFLINE BOOKING</strong>
+                <span className="ops-cell-secondary">
+                  Reservation via phone, WhatsApp, or direct contact.
+                </span>
+              </button>
+            </div>
+          </div>
+
+          <div className="modal-footer">
+            <Button type="button" variant="ghost" onClick={onClose}>
+              Cancel
+            </Button>
           </div>
         </div>
       </div>
@@ -881,21 +1054,60 @@ export function StaffBookingCreateModalView({
           <div>
             <span className="eyebrow">Front-Desk Reservation</span>
             <h3 id={headingId} style={{ marginTop: "4px" }}>
-              New Walk-In / Offline Booking
+              {bookingModeTitle}
             </h3>
           </div>
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={onClose}
-            disabled={disableClose}
-            aria-label="Close new booking dialog"
-          >
-            <X size={18} aria-hidden="true" />
-          </button>
+          <div className="ops-inline-badges">
+            {!lockBookingSource && onSwitchBookingMode ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={onSwitchBookingMode}
+                disabled={disableClose}
+              >
+                <ArrowLeft size={14} aria-hidden="true" />
+                Switch Type
+              </Button>
+            ) : null}
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={onClose}
+              disabled={disableClose}
+              aria-label="Close new booking dialog"
+            >
+              <X size={18} aria-hidden="true" />
+            </button>
+          </div>
         </div>
 
         <form onSubmit={onFormSubmit} className="modal-body" noValidate>
+          <div
+            className="avail-banner"
+            style={{
+              border: "1px solid var(--color-border)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "8px",
+              flexWrap: "wrap",
+            }}
+          >
+            <span className="avail-banner-title">
+              {isWalkInSource ? (
+                <Footprints size={16} aria-hidden="true" />
+              ) : (
+                <Phone size={16} aria-hidden="true" />
+              )}
+              <span>
+                <strong>{bookingModeTitle}</strong> — {bookingModeSubtitle}
+              </span>
+            </span>
+            <span className={`badge ${isWalkInSource ? "badge-gold" : "badge-navy"}`}>
+              Locked Mode: {getBookingSourceLabel(form.bookingSource)}
+            </span>
+          </div>
           {serverError ? (
             <div className="avail-banner avail-banner-error" role="alert">
               <div className="override-card-top">
@@ -917,27 +1129,41 @@ export function StaffBookingCreateModalView({
             </div>
           ) : null}
 
-          {/* 1. Customer Selection & Walk-In Onboarding */}
-          <section className="override-card" style={{ padding: "14px" }} aria-label="Guest profile">
-            <div className="override-card-top" style={{ marginBottom: "10px" }}>
+          {/* Step 1. Customer Details & Onboarding */}
+          <section className="override-card" style={{ padding: "14px" }} aria-label="Customer details">
+            <div className="override-card-top" style={{ marginBottom: "10px", flexWrap: "wrap", gap: "8px" }}>
               <span className="field-label" style={{ margin: 0 }}>
-                1. Guest Profile
+                Step 1 · Customer Profile
               </span>
               {selectedCustomer ? (
                 <span className="badge badge-success">
-                  <UserCheck size={13} aria-hidden="true" /> Guest Selected
+                  <UserCheck size={13} aria-hidden="true" /> Customer Selected
                 </span>
               ) : (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  disabled={isBusy || walkInSubmitting}
-                  onClick={() => onToggleWalkIn(!walkInOpen)}
-                >
-                  <UserPlus size={14} aria-hidden="true" />
-                  {walkInOpen ? "Hide New Guest Form" : "New Walk-In Guest"}
-                </Button>
+                <div className="ops-inline-badges" role="group" aria-label="Customer profile options">
+                  <Button
+                    type="button"
+                    variant={!walkInOpen ? "primary" : "secondary"}
+                    size="sm"
+                    disabled={isBusy || walkInSubmitting}
+                    aria-pressed={!walkInOpen}
+                    onClick={() => onToggleWalkIn(false)}
+                  >
+                    <Search size={14} aria-hidden="true" />
+                    Search Existing Customer
+                  </Button>
+                  <Button
+                    type="button"
+                    variant={walkInOpen ? "gold" : "secondary"}
+                    size="sm"
+                    disabled={isBusy || walkInSubmitting}
+                    aria-pressed={walkInOpen}
+                    onClick={() => onToggleWalkIn(true)}
+                  >
+                    <UserPlus size={14} aria-hidden="true" />
+                    Register New Customer
+                  </Button>
+                </div>
               )}
             </div>
 
@@ -947,8 +1173,16 @@ export function StaffBookingCreateModalView({
                   <div>
                     <div className="ops-cell-primary">{selectedCustomer.full_name}</div>
                     <div className="ops-cell-secondary">
-                      {selectedCustomer.email}
-                      {selectedCustomer.phone ? ` · ${selectedCustomer.phone}` : ""}
+                      <strong>Mobile:</strong> {selectedCustomer.phone ?? "No mobile number"}
+                      {formatCustomerDisplayEmail(
+                        selectedCustomer.email,
+                        selectedCustomer.has_real_email
+                      )
+                        ? ` · ${formatCustomerDisplayEmail(
+                            selectedCustomer.email,
+                            selectedCustomer.has_real_email
+                          )}`
+                        : ""}
                       {` · Customer #${selectedCustomer.id}`}
                     </div>
                   </div>
@@ -971,118 +1205,154 @@ export function StaffBookingCreateModalView({
                   </div>
                 ) : null}
 
-                <div className="field-group">
-                  <label htmlFor={searchId} className="field-label">
-                    Search existing customer by phone number, name, or email
-                  </label>
-                  <div className="ops-search-row">
-                    <input
-                      id={searchId}
-                      type="search"
-                      maxLength={MAX_CUSTOMER_SEARCH_LENGTH}
-                      className={`input${evaluation.customerSearchError ? " input-invalid" : ""}`}
-                      placeholder="Search existing guests before creating a new profile..."
-                      disabled={isBusy || walkInSubmitting}
-                      value={customerSearchQuery}
-                      aria-invalid={Boolean(evaluation.customerSearchError)}
-                      onChange={(event) => onCustomerSearchQueryChange(event.target.value)}
-                    />
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="sm"
-                      disabled={isBusy || customerSearching || Boolean(evaluation.customerSearchError)}
-                      onClick={onSearchCustomersTrigger}
-                    >
-                      <Search size={14} aria-hidden="true" />
-                      {customerSearching ? "Searching..." : "Search"}
-                    </Button>
-                  </div>
-                  {evaluation.customerSearchError ? (
-                    <span className="field-error" role="alert">
-                      {evaluation.customerSearchError}
-                    </span>
-                  ) : (
-                    <span className="field-hint">
-                      Search existing customers first to prevent duplicate guest accounts.
-                    </span>
-                  )}
-                </div>
-
-                {customerSearchApiError ? (
-                  <div className="avail-banner avail-banner-error" role="alert">
-                    <span>{customerSearchApiError}</span>
-                  </div>
-                ) : null}
-
-                {customerSearching ? (
-                  <div className="ops-status-note">Searching active customer directory...</div>
-                ) : customerResults.length > 0 ? (
-                  <div>
-                    <div className="ops-cell-secondary" style={{ marginBottom: "6px" }}>
-                      Showing {customerResults.length}
-                      {customerPaginationTotal !== null ? ` of ${customerPaginationTotal}` : ""} active
-                      guest{customerResults.length === 1 ? "" : "s"}
-                    </div>
-                    <div className="ops-choice-list ops-choice-list-2" role="list" aria-label="Matching customers">
-                      {customerResults.map((customer) => (
-                        <button
-                          key={customer.id}
-                          type="button"
-                          role="listitem"
-                          className="ops-choice-card"
+                {!walkInOpen ? (
+                  <>
+                    <div className="field-group">
+                      <label htmlFor={searchId} className="field-label">
+                        Search Existing Customer (name, mobile number, or email)
+                      </label>
+                      <div className="ops-search-row">
+                        <input
+                          id={searchId}
+                          type="search"
+                          maxLength={MAX_CUSTOMER_SEARCH_LENGTH}
+                          className={`input${evaluation.customerSearchError ? " input-invalid" : ""}`}
+                          placeholder="Enter guest name or 10-digit mobile number..."
                           disabled={isBusy || walkInSubmitting}
-                          onClick={() => onSelectCustomer(customer)}
+                          value={customerSearchQuery}
+                          aria-invalid={Boolean(evaluation.customerSearchError)}
+                          onChange={(event) => onCustomerSearchQueryChange(event.target.value)}
+                        />
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          disabled={isBusy || customerSearching || Boolean(evaluation.customerSearchError)}
+                          onClick={onSearchCustomersTrigger}
                         >
-                          <div className="override-card-top">
-                            <span className="ops-cell-primary">{customer.full_name}</span>
-                            <span className="badge badge-neutral">Select</span>
-                          </div>
-                          <span className="ops-cell-secondary">{customer.email}</span>
-                          <span className="ops-cell-secondary">
-                            {customer.phone ?? "No phone"} · #{customer.id}
-                          </span>
-                        </button>
-                      ))}
+                          <Search size={14} aria-hidden="true" />
+                          {customerSearching ? "Searching..." : "Search"}
+                        </Button>
+                      </div>
+                      {evaluation.customerSearchError ? (
+                        <span className="field-error" role="alert">
+                          {evaluation.customerSearchError}
+                        </span>
+                      ) : (
+                        <span className="field-hint">
+                          Search existing customers first to preserve booking history and avoid duplicate profiles.
+                        </span>
+                      )}
                     </div>
-                  </div>
-                ) : !customerSearchApiError && customerSearchQuery.trim() ? (
-                  <div className="avail-banner" style={{ border: "1px solid var(--color-border)" }}>
-                    <span>
-                      No active customer found matching &ldquo;{customerSearchQuery.trim()}&rdquo;. You can
-                      create a walk-in guest profile below.
-                    </span>
-                  </div>
-                ) : null}
 
-                {walkInOpen ? (
+                    {customerSearchApiError ? (
+                      <div className="avail-banner avail-banner-error" role="alert">
+                        <span>{customerSearchApiError}</span>
+                      </div>
+                    ) : null}
+
+                    {customerSearching ? (
+                      <div className="ops-status-note">Searching active customer directory...</div>
+                    ) : customerResults.length > 0 ? (
+                      <div>
+                        <div className="ops-cell-secondary" style={{ marginBottom: "6px" }}>
+                          Showing {customerResults.length}
+                          {customerPaginationTotal !== null ? ` of ${customerPaginationTotal}` : ""} active
+                          guest{customerResults.length === 1 ? "" : "s"}
+                        </div>
+                        <div className="ops-choice-list ops-choice-list-2" role="list" aria-label="Matching customers">
+                          {customerResults.map((customer) => {
+                            const displayEmail = formatCustomerDisplayEmail(
+                              customer.email,
+                              customer.has_real_email
+                            );
+                            return (
+                              <button
+                                key={customer.id}
+                                type="button"
+                                role="listitem"
+                                className="ops-choice-card"
+                                disabled={isBusy || walkInSubmitting}
+                                onClick={() => onSelectCustomer(customer)}
+                              >
+                                <div className="override-card-top">
+                                  <span className="ops-cell-primary">{customer.full_name}</span>
+                                  <span className="badge badge-neutral">Select</span>
+                                </div>
+                                <span className="ops-cell-secondary">
+                                  <strong>{customer.phone ?? "No mobile number"}</strong>
+                                  {displayEmail ? ` · ${displayEmail}` : ""}
+                                </span>
+                                <span className="ops-cell-secondary">Customer #{customer.id}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ) : !customerSearchApiError && customerSearchQuery.trim() ? (
+                      <div className="avail-banner" style={{ border: "1px solid var(--color-border)" }}>
+                        <div className="override-card-top" style={{ flexWrap: "wrap", gap: "8px" }}>
+                          <span>
+                            No existing customer found matching &ldquo;{customerSearchQuery.trim()}&rdquo;.
+                          </span>
+                          <Button
+                            type="button"
+                            variant="gold"
+                            size="sm"
+                            disabled={isBusy || walkInSubmitting}
+                            onClick={() => onToggleWalkIn(true)}
+                          >
+                            <UserPlus size={14} aria-hidden="true" />
+                            Register New Customer
+                          </Button>
+                        </div>
+                      </div>
+                    ) : null}
+                  </>
+                ) : (
                   <div
                     className="override-field-card"
                     style={{ marginTop: "4px" }}
                     role="region"
-                    aria-label="Create walk-in customer profile"
+                    aria-label="Register new customer profile"
                   >
                     <div className="override-card-top">
                       <span className="field-label" style={{ margin: 0 }}>
-                        New Walk-In Guest Profile (Passwordless)
+                        Register New Customer (Passwordless)
                       </span>
                     </div>
-                    <p className="field-hint">{STAFF_BOOKING_WALKIN_NO_PASSWORD_NOTE}</p>
+                    <p className="field-hint">
+                      {STAFF_BOOKING_WALKIN_NO_PASSWORD_NOTE} Typed details are only attached after you click
+                      &ldquo;Register &amp; Select Customer&rdquo; and the server confirms creation.
+                    </p>
 
                     {walkInError ? (
                       <div className="avail-banner avail-banner-error" role="alert">
-                        <span>{walkInError}</span>
+                        <div className="override-card-top" style={{ flexWrap: "wrap", gap: "8px" }}>
+                          <span>{walkInError}</span>
+                          {walkInError.toLowerCase().includes("already exists") ? (
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              size="sm"
+                              onClick={() => onToggleWalkIn(false)}
+                            >
+                              Search Existing Customer
+                            </Button>
+                          ) : null}
+                        </div>
                       </div>
                     ) : null}
 
                     <div className="form-grid-2">
                       <div className="field-group">
                         <label htmlFor={walkInNameId} className="field-label">
-                          Full name *
+                          Full Name *
                         </label>
                         <input
                           id={walkInNameId}
                           type="text"
+                          required
                           maxLength={120}
                           disabled={isBusy || walkInSubmitting}
                           className={`input${showWalkInNameErr ? " input-invalid" : ""}`}
@@ -1100,7 +1370,7 @@ export function StaffBookingCreateModalView({
 
                       <div className="field-group">
                         <label htmlFor={walkInPhoneId} className="field-label">
-                          Phone number *
+                          Mobile Number *
                         </label>
                         <PhoneNumberField
                           id={walkInPhoneId}
@@ -1122,7 +1392,7 @@ export function StaffBookingCreateModalView({
 
                     <div className="field-group">
                       <label htmlFor={walkInEmailId} className="field-label">
-                        Email address *
+                        Email Address (Optional)
                       </label>
                       <input
                         id={walkInEmailId}
@@ -1133,7 +1403,7 @@ export function StaffBookingCreateModalView({
                         value={walkInForm.email}
                         aria-invalid={showWalkInEmailErr}
                         onChange={(event) => onWalkInFieldChange("email", event.target.value)}
-                        placeholder="guest@example.com"
+                        placeholder="Optional: guest@example.com"
                       />
                       {showWalkInEmailErr ? (
                         <span className="field-error" role="alert">
@@ -1154,17 +1424,17 @@ export function StaffBookingCreateModalView({
                       </Button>
                       <Button
                         type="button"
-                        variant="secondary"
+                        variant="gold"
                         size="sm"
                         disabled={walkInSubmitting || isBusy}
                         onClick={onSubmitWalkIn}
                       >
                         <UserPlus size={14} aria-hidden="true" />
-                        {walkInSubmitting ? "Creating Guest..." : "Create Walk-In Guest"}
+                        {walkInSubmitting ? "Creating Guest..." : "Register & Select Customer"}
                       </Button>
                     </div>
                   </div>
-                ) : null}
+                )}
 
                 {fieldErrors.customer ? (
                   showValidationErrors ? (
@@ -1181,10 +1451,10 @@ export function StaffBookingCreateModalView({
             )}
           </section>
 
-          {/* 2. Branch, Booking Source & Schedule */}
-          <section className="override-card" style={{ padding: "14px" }} aria-label="Stay and branch details">
+          {/* Step 2. Room & Booking Details */}
+          <section className="override-card" style={{ padding: "14px" }} aria-label="Stay and room details">
             <span className="field-label" style={{ marginBottom: "10px", display: "block" }}>
-              2. Branch, Source &amp; Stay Schedule ({PROPERTY_TIME_ZONE})
+              Step 2 · Booking &amp; Stay Details ({PROPERTY_TIME_ZONE})
             </span>
 
             <div className="form-grid-2">
@@ -1232,30 +1502,6 @@ export function StaffBookingCreateModalView({
                       : "Target branch for availability and reservation."}
                   </span>
                 )}
-              </div>
-
-              <div className="field-group">
-                <label htmlFor={sourceId} className="field-label">
-                  Booking source
-                </label>
-                <select
-                  id={sourceId}
-                  className="select"
-                  disabled={isBusy}
-                  value={form.bookingSource}
-                  onChange={(event) =>
-                    onFieldChange("bookingSource", event.target.value as StaffBookingSource)
-                  }
-                >
-                  {STAFF_BOOKING_SOURCES.map((sourceValue) => (
-                    <option key={sourceValue} value={sourceValue}>
-                      {getBookingSourceLabel(sourceValue)}
-                    </option>
-                  ))}
-                </select>
-                <span className="field-hint">
-                  Use Walk-In for desk arrivals or Offline for phone/desk reservations.
-                </span>
               </div>
 
               <div className="field-group">
@@ -1420,12 +1666,12 @@ export function StaffBookingCreateModalView({
             </div>
           </section>
 
-          {/* 3. Available Rooms & Server Estimates */}
+          {/* Step 3. Select Available Room & Server Estimates */}
           <section className="override-card" style={{ padding: "14px" }} aria-label="Available rooms">
             <div className="override-card-top" style={{ marginBottom: "10px" }}>
               <span className="avail-banner-title">
                 <BedDouble size={16} aria-hidden="true" />
-                <span>3. Available Rooms</span>
+                <span>Step 3 · Select Available Room</span>
               </span>
               <Button
                 type="button"
@@ -1489,9 +1735,8 @@ export function StaffBookingCreateModalView({
             ) : evaluation.availableRooms.length === 0 ? (
               <div className="avail-banner avail-banner-warning" role="status">
                 <span>
-                  No bookable rooms are available for the selected branch, filters, and dates. Rooms in
-                  cleaning, maintenance, or out-of-service operational statuses and overlapping confirmed or
-                  checked-in stays are excluded.
+                  {availabilityResult.unavailable_reason ||
+                    "No bookable rooms are available for the selected branch, filters, and dates. Rooms in cleaning, maintenance, or out-of-service operational statuses and overlapping confirmed or checked-in stays are excluded."}
                 </span>
               </div>
             ) : (
@@ -1555,13 +1800,17 @@ export function StaffBookingCreateModalView({
                             : ""}
                         </div>
                         {!hasConfiguredPrice ? (
-                          <div className="ops-cell-secondary">
-                            Price not configured — booking disabled until rate is set
+                          <div className="ops-cell-secondary" style={{ color: "var(--color-error, #b91c1c)" }}>
+                            {room.pricing_error || "Price not configured — booking disabled until rate is set"}
                           </div>
                         ) : summary ? (
                           <div className="ops-cell-secondary">
                             Estimate: <strong>{summary.estimatedTotalFormatted}</strong> (
                             {summary.durationLabel} · {summary.unitRateFormatted})
+                            {room.extra_person_fee_total && room.extra_person_fee_total > 0
+                              ? ` · incl. ${formatInr(room.extra_person_fee_total)} extra guest fee`
+                              : ""}
+                            {room.applied_offer ? ` · ${room.applied_offer}` : ""}
                           </div>
                         ) : null}
                       </button>
@@ -1622,236 +1871,365 @@ export function StaffBookingCreateModalView({
             )}
           </div>
 
-          {/* 4b. Optional Offline Payment & Confirmation */}
-          <section className="override-card" style={{ padding: "14px" }} aria-label="Offline payment">
-            <div className="override-card-top" style={{ marginBottom: "10px" }}>
-              <span className="avail-banner-title">
-                <Wallet size={16} aria-hidden="true" />
-                <span>Offline Confirmation &amp; Payment (Optional)</span>
-              </span>
-              <span className="badge badge-neutral">
-                {form.confirmImmediately ? "Confirm Stay Immediately" : "Pending Hold"}
-              </span>
-            </div>
+          {/* Step 4. Payment Details & Amount Received */}
+          {(() => {
+            const paymentEval =
+              evaluation.initialPaymentEvaluation ??
+              evaluateStaffInitialPaymentInput({
+                rawAmount: form.offlineAmountPaid ?? "0",
+                paymentMethod: form.offlinePaymentMethod || "cash",
+                estimatedTotal: evaluation.estimateSummary?.estimatedTotal ?? null,
+                transactionReference: form.offlinePaymentReference,
+                notes: form.offlinePaymentNotes,
+              });
+            const calculatedTotal = evaluation.estimateSummary?.estimatedTotal ?? null;
+            const activeMethod: PaymentMethod =
+              form.offlinePaymentMethod &&
+              STAFF_INITIAL_PAYMENT_METHODS.includes(form.offlinePaymentMethod)
+                ? form.offlinePaymentMethod
+                : "cash";
+            const paymentBadgeClass =
+              paymentEval.paymentStatus === "paid"
+                ? "badge-success"
+                : paymentEval.paymentStatus === "partially_paid"
+                  ? "badge-gold"
+                  : "badge-warning";
+            const hasPaymentFieldErr = Boolean(
+              paymentEval.error && ((form.offlineAmountPaid ?? "") !== "" || showValidationErrors)
+            );
 
-            <div className="form-grid-2">
-              <div className="field-group">
-                <label htmlFor={`${idPrefix}-confirm-mode`} className="field-label">
-                  Booking confirmation mode
-                </label>
-                <select
-                  id={`${idPrefix}-confirm-mode`}
-                  className="select"
-                  disabled={isBusy}
-                  value={form.confirmImmediately ? "confirm" : "pending"}
-                  onChange={(event) => {
-                    const confirmNow = event.target.value === "confirm";
-                    onFieldChange("confirmImmediately", confirmNow);
-                    if (!confirmNow) {
-                      onFieldChange("offlinePaymentMethod", "");
-                      onFieldChange("offlineAmountPaid", "");
-                    }
-                  }}
+            return (
+              <>
+                <section
+                  className="override-card"
+                  style={{ padding: "14px", display: "flex", flexDirection: "column", gap: "12px" }}
+                  aria-label="Payment details"
                 >
-                  <option value="pending">Create Pending Hold (collect payment later)</option>
-                  <option value="confirm">Confirm Booking Now &amp; Optional Payment</option>
-                </select>
-              </div>
+                  <div className="override-card-top" style={{ flexWrap: "wrap", gap: "8px" }}>
+                    <span className="avail-banner-title">
+                      <Wallet size={16} aria-hidden="true" />
+                      <span>Step 4 · Payment Details</span>
+                    </span>
+                    <span className={`badge ${paymentBadgeClass}`}>
+                      Payment Status: {paymentEval.paymentStatusLabel}
+                    </span>
+                  </div>
 
-              {form.confirmImmediately ? (
-                <div className="field-group">
-                  <label htmlFor={`${idPrefix}-pay-method`} className="field-label">
-                    Payment method
-                  </label>
-                  <select
-                    id={`${idPrefix}-pay-method`}
-                    className="select"
-                    disabled={isBusy}
-                    value={form.offlinePaymentMethod ?? ""}
-                    onChange={(event) => {
-                      const nextMethod = event.target.value as PaymentMethod | "";
-                      onFieldChange("offlinePaymentMethod", nextMethod);
-                      if (
-                        nextMethod !== "" &&
-                        (!form.offlineAmountPaid || form.offlineAmountPaid === "0") &&
-                        evaluation.estimateSummary
-                      ) {
-                        onFieldChange(
-                          "offlineAmountPaid",
-                          String(evaluation.estimateSummary.estimatedTotal)
-                        );
-                      } else if (nextMethod === "") {
-                        onFieldChange("offlineAmountPaid", "");
-                      }
-                    }}
-                  >
-                    <option value="">Pay Later (₹0 collected now)</option>
-                    {SUPPORTED_PAYMENT_METHODS.map((m) => (
-                      <option key={m} value={m}>
-                        {getPaymentMethodLabel(m)}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              ) : null}
-
-              {form.confirmImmediately && (form.offlinePaymentMethod ?? "") !== "" ? (
-                <>
-                  <div className="field-group">
-                    <label htmlFor={`${idPrefix}-pay-amount`} className="field-label">
-                      Amount paid now (INR)
-                    </label>
-                    <input
-                      id={`${idPrefix}-pay-amount`}
-                      type="number"
-                      min={0}
-                      step="0.01"
-                      max={evaluation.estimateSummary?.estimatedTotal ?? undefined}
-                      disabled={isBusy}
-                      className={`input${fieldErrors.offlinePayment ? " input-invalid" : ""}`}
-                      value={form.offlineAmountPaid ?? ""}
-                      onChange={(event) => onFieldChange("offlineAmountPaid", event.target.value)}
-                      placeholder="0.00"
-                    />
-                    {fieldErrors.offlinePayment ? (
-                      <span className="field-error" role="alert">
-                        {fieldErrors.offlinePayment}
-                      </span>
-                    ) : evaluation.estimateSummary && evaluation.estimateSummary.estimatedTotal !== null ? (
-                      <span className="field-hint">
-                        Remaining balance:{" "}
-                        <strong>
-                          {formatInr(
-                            Math.max(
-                              0,
-                              evaluation.estimateSummary.estimatedTotal -
-                                (Number(form.offlineAmountPaid || 0) || 0)
-                            )
-                          )}
+                  {calculatedTotal !== null && evaluation.estimateSummary ? (
+                    <>
+                      <div
+                        className="avail-banner"
+                        style={{
+                          border: "1px solid var(--color-border)",
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          flexWrap: "wrap",
+                          gap: "8px",
+                          margin: 0,
+                        }}
+                      >
+                        <span>Total Booking Amount</span>
+                        <strong style={{ fontSize: "1.15rem" }}>
+                          {evaluation.estimateSummary.estimatedTotalFormatted}
                         </strong>
-                      </span>
-                    ) : null}
+                      </div>
+
+                      <div className="form-grid-2">
+                        <div className="field-group">
+                          <label htmlFor={amountReceivedId} className="field-label">
+                            Amount Received (₹)
+                          </label>
+                          <input
+                            id={amountReceivedId}
+                            type="number"
+                            min={0}
+                            max={calculatedTotal}
+                            step="0.01"
+                            disabled={isBusy}
+                            className={`input${hasPaymentFieldErr ? " input-invalid" : ""}`}
+                            value={form.offlineAmountPaid ?? "0"}
+                            aria-invalid={hasPaymentFieldErr}
+                            onChange={(event) =>
+                              onFieldChange("offlineAmountPaid", event.target.value)
+                            }
+                            placeholder="0"
+                          />
+                          <div className="ops-inline-badges" style={{ marginTop: "6px" }}>
+                            <Button
+                              type="button"
+                              variant={paymentEval.amountPaid === 0 ? "primary" : "ghost"}
+                              size="sm"
+                              disabled={isBusy}
+                              onClick={() => onFieldChange("offlineAmountPaid", "0")}
+                            >
+                              Unpaid (0)
+                            </Button>
+                            <Button
+                              type="button"
+                              variant={
+                                paymentEval.amountPaid === calculatedTotal ? "gold" : "secondary"
+                              }
+                              size="sm"
+                              disabled={isBusy}
+                              onClick={() =>
+                                onFieldChange("offlineAmountPaid", String(calculatedTotal))
+                              }
+                            >
+                              Full ({evaluation.estimateSummary.estimatedTotalFormatted})
+                            </Button>
+                          </div>
+                          {hasPaymentFieldErr ? (
+                            <span className="field-error" role="alert">
+                              {paymentEval.error}
+                            </span>
+                          ) : (
+                            <span className="field-hint">
+                              Enter 0 for unpaid, partial advance, or full amount.
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="field-group">
+                          <span className="field-label">Payment Method</span>
+                          <div
+                            className="ops-inline-badges"
+                            role="group"
+                            aria-label="Payment method"
+                            style={{ flexWrap: "wrap", gap: "6px" }}
+                          >
+                            {STAFF_INITIAL_PAYMENT_METHODS.map((methodOption) => {
+                              const isSelected = activeMethod === methodOption;
+                              return (
+                                <Button
+                                  key={methodOption}
+                                  type="button"
+                                  variant={isSelected ? "primary" : "secondary"}
+                                  size="sm"
+                                  aria-pressed={isSelected}
+                                  disabled={isBusy}
+                                  onClick={() =>
+                                    onFieldChange("offlinePaymentMethod", methodOption)
+                                  }
+                                >
+                                  {getPaymentMethodLabel(methodOption)}
+                                </Button>
+                              );
+                            })}
+                          </div>
+                          {paymentEval.methodError ? (
+                            <span className="field-error" role="alert">
+                              {paymentEval.methodError}
+                            </span>
+                          ) : (
+                            <span className="field-hint">
+                              {paymentEval.amountPaid > 0
+                                ? `Recording via ${getPaymentMethodLabel(activeMethod)}`
+                                : "Select method if collecting payment now."}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      {paymentEval.amountPaid > 0 ? (
+                        <div className="field-group">
+                          <label htmlFor={paymentRefId} className="field-label">
+                            Transaction / Receipt Reference (Optional)
+                          </label>
+                          <input
+                            id={paymentRefId}
+                            type="text"
+                            maxLength={100}
+                            disabled={isBusy}
+                            className="input"
+                            value={form.offlinePaymentReference ?? ""}
+                            onChange={(event) =>
+                              onFieldChange("offlinePaymentReference", event.target.value)
+                            }
+                            placeholder="e.g. UPI Ref, POS Slip, or Cash Receipt No."
+                          />
+                        </div>
+                      ) : null}
+
+                      <div className="ops-mobile-meta-grid">
+                        <div>
+                          <span className="ops-cell-secondary">Amount Received</span>
+                          <div className="ops-cell-primary">
+                            {formatInr(paymentEval.amountPaid)}
+                          </div>
+                        </div>
+                        <div>
+                          <span className="ops-cell-secondary">Balance Remaining</span>
+                          <div className="ops-cell-primary">
+                            {paymentEval.balanceRemaining !== null
+                              ? formatInr(paymentEval.balanceRemaining)
+                              : "—"}
+                          </div>
+                        </div>
+                        <div>
+                          <span className="ops-cell-secondary">Payment Status</span>
+                          <div className="ops-cell-primary">{paymentEval.paymentStatusLabel}</div>
+                        </div>
+                      </div>
+                    </>
+                  ) : (
+                    <p className="ops-cell-secondary" style={{ margin: 0 }}>
+                      Select a priced room and stay dates above to enter{" "}
+                      <strong>Amount Received (₹)</strong> and view remaining balance.
+                    </p>
+                  )}
+                </section>
+
+                {/* Reservation Summary */}
+                <section className="override-card" style={{ padding: "14px" }} aria-label="Booking summary">
+                  <div className="override-card-top" style={{ marginBottom: "8px" }}>
+                    <span className="field-label" style={{ margin: 0 }}>
+                      Reservation Summary
+                    </span>
+                    <span className="badge badge-gold">
+                      {paymentEval.amountPaid > 0
+                        ? `Confirmed · ${paymentEval.paymentStatusLabel}`
+                        : "Initial Status: Pending"}
+                    </span>
                   </div>
 
-                  <div className="field-group">
-                    <label htmlFor={`${idPrefix}-pay-ref`} className="field-label">
-                      Receipt / UTR reference (optional)
-                    </label>
-                    <input
-                      id={`${idPrefix}-pay-ref`}
-                      type="text"
-                      maxLength={100}
-                      disabled={isBusy}
-                      className="input"
-                      value={form.offlinePaymentReference ?? ""}
-                      onChange={(event) =>
-                        onFieldChange("offlinePaymentReference", event.target.value)
-                      }
-                      placeholder="UPI / POS / Cash voucher #"
-                    />
+                  <div className="ops-mobile-meta-grid">
+                    <div>
+                      <span className="ops-cell-secondary">Customer</span>
+                      <div className="ops-cell-primary">
+                        {selectedCustomer
+                          ? `${selectedCustomer.full_name}${
+                              selectedCustomer.phone ? ` · ${selectedCustomer.phone}` : ""
+                            } (#${selectedCustomer.id})`
+                          : "Not selected"}
+                      </div>
+                    </div>
+                    <div>
+                      <span className="ops-cell-secondary">Branch</span>
+                      <div className="ops-cell-primary">{resolvedBranchLabel}</div>
+                    </div>
+                    <div>
+                      <span className="ops-cell-secondary">Selected Room</span>
+                      <div className="ops-cell-primary">
+                        {evaluation.selectedRoom
+                          ? `Room ${evaluation.selectedRoom.room_number}${
+                              evaluation.selectedRoom.category?.name
+                                ? ` · ${evaluation.selectedRoom.category.name}`
+                                : ""
+                            }`
+                          : "Not selected"}
+                      </div>
+                    </div>
+                    <div>
+                      <span className="ops-cell-secondary">Source &amp; Option</span>
+                      <div className="ops-cell-primary">
+                        {getBookingSourceLabel(form.bookingSource)} ·{" "}
+                        {getBookingTypeLabel(form.bookingType)} ({form.guestCount || "1"} guest
+                        {form.guestCount === "1" ? "" : "s"})
+                      </div>
+                    </div>
+                    <div>
+                      <span className="ops-cell-secondary">Check-in &amp; Check-out (IST)</span>
+                      <div className="ops-cell-primary">
+                        {checkInIsoPreview && checkOutIsoPreview
+                          ? `${formatBookingDateTime(checkInIsoPreview)} → ${formatBookingDateTime(checkOutIsoPreview)}`
+                          : "Invalid schedule"}
+                      </div>
+                    </div>
+                    <div>
+                      <span className="ops-cell-secondary">Server Estimated Amount</span>
+                      <div className="ops-cell-primary">
+                        {evaluation.selectedRoom &&
+                        !isAvailableRoomPricedForBookingType(evaluation.selectedRoom, form.bookingType)
+                          ? evaluation.selectedRoom.pricing_error || "Price not configured"
+                          : evaluation.estimateSummary
+                            ? `${evaluation.estimateSummary.estimatedTotalFormatted} (${evaluation.estimateSummary.durationLabel})`
+                            : evaluation.selectedRoom
+                              ? "Check availability for estimate"
+                              : "Select room for estimate"}
+                      </div>
+                    </div>
                   </div>
-                </>
-              ) : null}
-            </div>
-          </section>
 
-          {/* 5. Pre-Submission Confirmation Summary & Pending Disclosure */}
-          <section className="override-card" style={{ padding: "14px" }} aria-label="Booking summary">
-            <div className="override-card-top" style={{ marginBottom: "8px" }}>
-              <span className="field-label" style={{ margin: 0 }}>
-                4. Reservation Summary
-              </span>
-              <span className={`badge ${form.confirmImmediately ? "badge-success" : "badge-gold"}`}>
-                {form.confirmImmediately ? "Initial Status: Confirmed" : "Initial Status: Pending"}
-              </span>
-            </div>
+                  {form.specialRequests.trim() ? (
+                    <div style={{ marginTop: "8px", fontSize: "0.875rem" }}>
+                      <span className="ops-cell-secondary">Special Requests: </span>
+                      <span>{form.specialRequests.trim()}</span>
+                    </div>
+                  ) : null}
+                </section>
+              </>
+            );
+          })()}
 
-            <div className="ops-mobile-meta-grid">
-              <div>
-                <span className="ops-cell-secondary">Customer</span>
-                <div className="ops-cell-primary">
-                  {selectedCustomer
-                    ? `${selectedCustomer.full_name} (#${selectedCustomer.id})`
-                    : "Not selected"}
+          {(() => {
+            const paymentEval =
+              evaluation.initialPaymentEvaluation ??
+              evaluateStaffInitialPaymentInput({
+                rawAmount: form.offlineAmountPaid ?? "0",
+                paymentMethod: form.offlinePaymentMethod || "cash",
+                estimatedTotal: evaluation.estimateSummary?.estimatedTotal ?? null,
+                transactionReference: form.offlinePaymentReference,
+                notes: form.offlinePaymentNotes,
+              });
+            return paymentEval.amountPaid === 0 ? (
+              <div className="avail-banner avail-banner-warning" role="note">
+                <div className="avail-banner-title">
+                  <CheckCircle2 size={16} aria-hidden="true" />
+                  <span>Unpaid Reservation Rules</span>
                 </div>
+                <span>{STAFF_BOOKING_PENDING_DISCLOSURE}</span>
               </div>
-              <div>
-                <span className="ops-cell-secondary">Branch</span>
-                <div className="ops-cell-primary">{resolvedBranchLabel}</div>
-              </div>
-              <div>
-                <span className="ops-cell-secondary">Selected Room</span>
-                <div className="ops-cell-primary">
-                  {evaluation.selectedRoom
-                    ? `Room ${evaluation.selectedRoom.room_number}${
-                        evaluation.selectedRoom.category?.name
-                          ? ` · ${evaluation.selectedRoom.category.name}`
-                          : ""
-                      }`
-                    : "Not selected"}
-                </div>
-              </div>
-              <div>
-                <span className="ops-cell-secondary">Source &amp; Option</span>
-                <div className="ops-cell-primary">
-                  {getBookingSourceLabel(form.bookingSource)} ·{" "}
-                  {getBookingTypeLabel(form.bookingType)} ({form.guestCount || "1"} guest
-                  {form.guestCount === "1" ? "" : "s"})
-                </div>
-              </div>
-              <div>
-                <span className="ops-cell-secondary">Check-in &amp; Check-out (IST)</span>
-                <div className="ops-cell-primary">
-                  {checkInIsoPreview && checkOutIsoPreview
-                    ? `${formatBookingDateTime(checkInIsoPreview)} → ${formatBookingDateTime(checkOutIsoPreview)}`
-                    : "Invalid schedule"}
-                </div>
-              </div>
-              <div>
-                <span className="ops-cell-secondary">Server Estimated Amount</span>
-                <div className="ops-cell-primary">
-                  {evaluation.selectedRoom &&
-                  !isAvailableRoomPricedForBookingType(evaluation.selectedRoom, form.bookingType)
-                    ? "Price not configured"
-                    : evaluation.estimateSummary
-                      ? `${evaluation.estimateSummary.estimatedTotalFormatted} (${evaluation.estimateSummary.durationLabel})`
-                      : evaluation.selectedRoom
-                        ? "Check availability for estimate"
-                        : "Select room for estimate"}
-                </div>
-              </div>
-            </div>
-
-            {form.specialRequests.trim() ? (
-              <div style={{ marginTop: "8px", fontSize: "0.875rem" }}>
-                <span className="ops-cell-secondary">Special Requests: </span>
-                <span>{form.specialRequests.trim()}</span>
-              </div>
-            ) : null}
-          </section>
-
-          <div className="avail-banner avail-banner-warning" role="note">
-            <div className="avail-banner-title">
-              <CheckCircle2 size={16} aria-hidden="true" />
-              <span>Pending Booking &amp; Payment Rules</span>
-            </div>
-            <span>{STAFF_BOOKING_PENDING_DISCLOSURE}</span>
-          </div>
+            ) : null;
+          })()}
 
           {!evaluation.isReadyToSubmit && !isBusy ? (
-            <div className="field-hint" role="note">
-              Required before creating:{" "}
+            <div
+              className={`avail-banner ${fieldErrors.customer || fieldErrors.offlinePayment ? "avail-banner-warning" : ""}`}
+              style={
+                !fieldErrors.customer && !fieldErrors.offlinePayment
+                  ? { border: "1px solid var(--color-border)" }
+                  : undefined
+              }
+              role="note"
+            >
+              {fieldErrors.customer ? (
+                <div style={{ fontWeight: 600, marginBottom: "4px" }}>{fieldErrors.customer}</div>
+              ) : null}
               {[
-                fieldErrors.customer ? "Guest profile" : null,
                 fieldErrors.branchId ? "Branch" : null,
-                fieldErrors.roomId ? "Available room" : null,
+                fieldErrors.roomId
+                  ? evaluation.selectedRoom &&
+                    !isAvailableRoomPricedForBookingType(evaluation.selectedRoom, form.bookingType)
+                    ? "Configured room rate (adjust stay duration or room option)"
+                    : "Available room"
+                  : null,
+                fieldErrors.offlinePayment ? "Valid Amount Received" : null,
                 fieldErrors.checkInLocal || fieldErrors.checkOutLocal ? "Valid IST schedule" : null,
                 fieldErrors.guestCount ? "Valid guest count" : null,
                 fieldErrors.specialRequests ? "Valid special requests" : null,
                 availabilityChecking ? "Availability check in progress" : null,
-              ]
-                .filter((item): item is string => Boolean(item))
-                .join(" · ")}
+              ].filter((item): item is string => Boolean(item)).length > 0 ? (
+                <div className="field-hint" style={{ margin: 0 }}>
+                  Required before creating:{" "}
+                  {[
+                    fieldErrors.branchId ? "Branch" : null,
+                    fieldErrors.roomId
+                      ? evaluation.selectedRoom &&
+                        !isAvailableRoomPricedForBookingType(evaluation.selectedRoom, form.bookingType)
+                        ? "Configured room rate (adjust stay duration or room option)"
+                        : "Available room"
+                      : null,
+                    fieldErrors.offlinePayment ? "Valid Amount Received" : null,
+                    fieldErrors.checkInLocal || fieldErrors.checkOutLocal ? "Valid IST schedule" : null,
+                    fieldErrors.guestCount ? "Valid guest count" : null,
+                    fieldErrors.specialRequests ? "Valid special requests" : null,
+                    availabilityChecking ? "Availability check in progress" : null,
+                  ]
+                    .filter((item): item is string => Boolean(item))
+                    .join(" · ")}
+                </div>
+              ) : null}
             </div>
           ) : null}
 
@@ -1863,9 +2241,9 @@ export function StaffBookingCreateModalView({
               <CalendarPlus size={16} aria-hidden="true" />
               {isBusy
                 ? "Creating Booking..."
-                : form.confirmImmediately
-                  ? "Confirm Offline Booking"
-                  : "Create Pending Booking"}
+                : isWalkInSource
+                  ? "Confirm Walk-In Booking"
+                  : "Confirm Offline Booking"}
             </Button>
           </div>
         </form>
@@ -1880,6 +2258,9 @@ export function StaffBookingCreateModal(props: StaffBookingCreateModalProps) {
     scope,
     branches = [],
     categories: providedCategories,
+    initialBookingSource = null,
+    initialCustomer = null,
+    lockBookingSource,
     isSubmitting = false,
     availabilityInvalidationKey = 0,
     onDismissServerError,
@@ -1926,6 +2307,9 @@ export function StaffBookingCreateModal(props: StaffBookingCreateModalProps) {
   } | null>(null);
   const [showValidationErrors, setShowValidationErrors] = useState<boolean>(false);
   const [localSubmitting, setLocalSubmitting] = useState<boolean>(false);
+  const [bookingSourceChooserOpen, setBookingSourceChooserOpen] = useState<boolean>(
+    initialBookingSource == null
+  );
 
   const wasOpenRef = useRef<boolean>(false);
   const prevInvalidationKeyRef = useRef<number>(availabilityInvalidationKey);
@@ -1937,6 +2321,7 @@ export function StaffBookingCreateModal(props: StaffBookingCreateModalProps) {
   const availAbortRef = useRef<AbortController | null>(null);
   const availSeqRef = useRef<number>(0);
   const submitInFlightRef = useRef<boolean>(false);
+  const attemptIdempotencyKeyRef = useRef<{ signature: string; key: string } | null>(null);
 
   const resolvedBranchId = useMemo(
     () => resolveEffectiveStaffBookingBranchId(scope, form.branchId),
@@ -2001,9 +2386,22 @@ export function StaffBookingCreateModal(props: StaffBookingCreateModalProps) {
   // Reset form ONLY when opening cleanly (false -> true) so failed booking creation retains inputs & created guest
   useEffect(() => {
     if (isOpen && !wasOpenRef.current) {
-      setForm(createInitialStaffBookingCreateFormState(scope, branches));
-      setSelectedCustomer(null);
-      setPhoneLookupNotice(null);
+      const nextInitial = createInitialStaffBookingCreateFormState(scope, branches);
+      if (initialBookingSource === "walk_in" || initialBookingSource === "offline") {
+        nextInitial.bookingSource = initialBookingSource;
+        setBookingSourceChooserOpen(false);
+      } else {
+        setBookingSourceChooserOpen(true);
+      }
+      setForm(nextInitial);
+      setSelectedCustomer(initialCustomer ?? null);
+      setPhoneLookupNotice(
+        initialCustomer
+          ? `Selected customer ${initialCustomer.full_name}${
+              initialCustomer.phone ? ` (${initialCustomer.phone})` : ""
+            }.`
+          : null
+      );
       setCustomerSearchQuery("");
       setCustomerResults([]);
       setCustomerPaginationTotal(null);
@@ -2022,14 +2420,16 @@ export function StaffBookingCreateModal(props: StaffBookingCreateModalProps) {
       setLocalSubmitting(false);
       submitInFlightRef.current = false;
       walkInInFlightRef.current = false;
+      attemptIdempotencyKeyRef.current = null;
     } else if (!isOpen) {
+      attemptIdempotencyKeyRef.current = null;
       searchAbortRef.current?.abort();
       categoryAbortRef.current?.abort();
       availAbortRef.current?.abort();
       availSeqRef.current += 1;
     }
     wasOpenRef.current = isOpen;
-  }, [isOpen, scope, branches]);
+  }, [isOpen, scope, branches, initialBookingSource, initialCustomer]);
 
   // Immediately invalidate cached availability and clear selected room when server returns HTTP 409
   // without triggering an unnecessary availability fetch on mount or non-conflict renders
@@ -2381,7 +2781,11 @@ export function StaffBookingCreateModal(props: StaffBookingCreateModalProps) {
 
       const createdCustomer = await onCreateCustomer(evaluation.walkInValidation.payload);
       setSelectedCustomer(createdCustomer);
-      setPhoneLookupNotice(null);
+      setPhoneLookupNotice(
+        `New customer ${createdCustomer.full_name}${
+          createdCustomer.phone ? ` (${createdCustomer.phone})` : ""
+        } registered and selected.`
+      );
       setCustomerResults((prev) => [
         createdCustomer,
         ...prev.filter((item) => item.id !== createdCustomer.id),
@@ -2430,7 +2834,22 @@ export function StaffBookingCreateModal(props: StaffBookingCreateModalProps) {
       submitInFlightRef.current = true;
       setLocalSubmitting(true);
       try {
-        await onSubmit(evaluation.buildResult.payload);
+        const signature = JSON.stringify(evaluation.buildResult.payload);
+        if (
+          !attemptIdempotencyKeyRef.current ||
+          attemptIdempotencyKeyRef.current.signature !== signature
+        ) {
+          const generatedKey =
+            typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+              ? crypto.randomUUID()
+              : "xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+                  const r = Math.floor(Math.random() * 16);
+                  const v = c === "x" ? r : (r & 0x3) | 0x8;
+                  return v.toString(16);
+                });
+          attemptIdempotencyKeyRef.current = { signature, key: generatedKey };
+        }
+        await onSubmit(evaluation.buildResult.payload, attemptIdempotencyKeyRef.current.key);
       } finally {
         submitInFlightRef.current = false;
         setLocalSubmitting(false);
@@ -2475,6 +2894,15 @@ export function StaffBookingCreateModal(props: StaffBookingCreateModalProps) {
       showValidationErrors={showValidationErrors}
       localSubmitting={localSubmitting}
       phoneLookupNotice={phoneLookupNotice}
+      bookingSourceChooserOpen={bookingSourceChooserOpen}
+      lockBookingSource={
+        lockBookingSource ?? (initialBookingSource === "walk_in" || initialBookingSource === "offline")
+      }
+      onSelectBookingMode={(source) => {
+        setForm((prev) => ({ ...prev, bookingSource: source }));
+        setBookingSourceChooserOpen(false);
+      }}
+      onSwitchBookingMode={() => setBookingSourceChooserOpen(true)}
       onFieldChange={handleFieldChange}
       onCustomerSearchQueryChange={(q) => {
         setCustomerSearchApiError(null);

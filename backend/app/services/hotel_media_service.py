@@ -383,6 +383,8 @@ def serialize_media_asset(asset: HotelMediaAsset | None) -> dict[str, Any] | Non
         "height": asset.height,
         "title": asset.title,
         "alt": asset.alt,
+        "is_cover": bool(getattr(asset, "is_cover", False)),
+        "sort_order": int(getattr(asset, "sort_order", 0) or 0),
         "updated_at": format_utc_iso(asset.updated_at or asset.created_at),
         "branch_id": asset.branch_id,
     }
@@ -443,6 +445,9 @@ def _store_asset_record(
     alt: str | None,
     gallery_category: str | None,
     actor_user_id: int | None,
+    is_cover: bool = False,
+    sort_order: int | None = None,
+    replace_asset_uuid: str | None = None,
 ) -> tuple[dict[str, Any] | None, tuple[str, str, int] | None]:
     clean_slot = (slot_type or "").strip().lower()
     if clean_slot not in SLOT_TYPES:
@@ -497,7 +502,23 @@ def _store_asset_record(
     for attempt in range(2):
         displaced_rows = []
         try:
-            if clean_slot in ("logo", *BRANCH_SINGLE_SLOTS):
+            resolved_is_cover = bool(is_cover) or clean_slot == "branch_photo"
+            resolved_sort_order = sort_order if sort_order is not None else 0
+
+            if replace_asset_uuid:
+                target_old = db.session.execute(
+                    db.select(HotelMediaAsset).where(
+                        HotelMediaAsset.asset_uuid == replace_asset_uuid,
+                        HotelMediaAsset.is_active.is_(True),
+                    )
+                ).scalar_one_or_none()
+                if target_old is not None:
+                    displaced_rows.append((target_old.public_id, target_old.storage_key))
+                    resolved_is_cover = bool(target_old.is_cover)
+                    if sort_order is None:
+                        resolved_sort_order = int(target_old.sort_order or 0)
+                    target_old.is_active = False
+            elif clean_slot in ("logo", *BRANCH_SINGLE_SLOTS):
                 existing_query = db.select(HotelMediaAsset).where(
                     HotelMediaAsset.slot_type == clean_slot,
                     HotelMediaAsset.is_active.is_(True),
@@ -510,6 +531,29 @@ def _store_asset_record(
                 for row in existing_rows:
                     displaced_rows.append((row.public_id, row.storage_key))
                     row.is_active = False
+            elif clean_slot == "gallery":
+                if resolved_is_cover and target_branch_id is not None:
+                    prev_covers = db.session.execute(
+                        db.select(HotelMediaAsset).where(
+                            HotelMediaAsset.slot_type == "gallery",
+                            HotelMediaAsset.branch_id == target_branch_id,
+                            HotelMediaAsset.is_active.is_(True),
+                            HotelMediaAsset.is_cover.is_(True),
+                        )
+                    ).scalars().all()
+                    for row in prev_covers:
+                        row.is_cover = False
+                if sort_order is None:
+                    max_stmt = db.select(db.func.max(HotelMediaAsset.sort_order)).where(
+                        HotelMediaAsset.slot_type == "gallery",
+                        HotelMediaAsset.is_active.is_(True),
+                    )
+                    if target_branch_id is None:
+                        max_stmt = max_stmt.where(HotelMediaAsset.branch_id.is_(None))
+                    else:
+                        max_stmt = max_stmt.where(HotelMediaAsset.branch_id == target_branch_id)
+                    current_max = db.session.execute(max_stmt).scalar_one_or_none()
+                    resolved_sort_order = (int(current_max) + 1) if current_max is not None else 1
 
             new_asset = HotelMediaAsset(
                 asset_uuid=asset_uuid,
@@ -530,6 +574,8 @@ def _store_asset_record(
                 storage_backend="local" if use_local else "cloudinary",
                 storage_key=local_storage_key,
                 uploaded_by=actor_user_id,
+                is_cover=resolved_is_cover,
+                sort_order=resolved_sort_order,
                 is_active=True,
             )
             db.session.add(new_asset)
@@ -577,6 +623,9 @@ def upload_media_asset(
     alt: str | None = None,
     gallery_category: str | None = None,
     actor_user_id: int | None = None,
+    is_cover: bool = False,
+    sort_order: int | None = None,
+    replace_asset_uuid: str | None = None,
 ) -> tuple[dict[str, Any] | None, tuple[str, str, int] | None]:
     if file_storage is None or not getattr(file_storage, "filename", None):
         return None, ("validation_error", "An image file is required.", 400)
@@ -595,7 +644,98 @@ def upload_media_asset(
         alt=alt,
         gallery_category=gallery_category,
         actor_user_id=actor_user_id,
+        is_cover=is_cover,
+        sort_order=sort_order,
+        replace_asset_uuid=replace_asset_uuid,
     )
+
+
+def set_branch_gallery_cover(
+    *,
+    item_id: str,
+    branch_id: int,
+) -> tuple[dict[str, Any] | None, tuple[str, str, int] | None]:
+    """Promote a specific branch gallery photo to cover/main image cleanly within its branch."""
+    row = db.session.execute(
+        db.select(HotelMediaAsset).where(
+            HotelMediaAsset.asset_uuid == str(item_id or "").strip(),
+            HotelMediaAsset.slot_type == "gallery",
+            HotelMediaAsset.branch_id == branch_id,
+            HotelMediaAsset.is_active.is_(True),
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        return None, ("not_found", "Branch gallery photo was not found for this branch.", 404)
+
+    branch_rows = db.session.execute(
+        db.select(HotelMediaAsset)
+        .where(
+            HotelMediaAsset.slot_type == "gallery",
+            HotelMediaAsset.branch_id == branch_id,
+            HotelMediaAsset.is_active.is_(True),
+        )
+        .order_by(HotelMediaAsset.sort_order.asc(), HotelMediaAsset.id.asc())
+    ).scalars().all()
+
+    row.is_cover = True
+    row.sort_order = 0
+    next_order = 1
+    for item in branch_rows:
+        if item.id == row.id:
+            continue
+        item.is_cover = False
+        item.sort_order = next_order
+        next_order += 1
+
+    db.session.commit()
+    return serialize_media_asset(row), None
+
+
+def reorder_branch_gallery_items(
+    *,
+    branch_id: int,
+    asset_ids: list[str],
+) -> tuple[list[dict[str, Any]] | None, tuple[str, str, int] | None]:
+    """Persist gallery display order strictly within one branch without crossing branch boundaries."""
+    rows = db.session.execute(
+        db.select(HotelMediaAsset)
+        .where(
+            HotelMediaAsset.slot_type == "gallery",
+            HotelMediaAsset.branch_id == branch_id,
+            HotelMediaAsset.is_active.is_(True),
+        )
+        .order_by(HotelMediaAsset.is_cover.desc(), HotelMediaAsset.sort_order.asc(), HotelMediaAsset.id.asc())
+    ).scalars().all()
+
+    by_uuid = {r.asset_uuid: r for r in rows}
+    seen: set[str] = set()
+    ordered_rows: list[HotelMediaAsset] = []
+    for raw_id in asset_ids:
+        uid = str(raw_id or "").strip()
+        if not uid or uid in seen:
+            continue
+        if uid not in by_uuid:
+            return None, ("validation_error", f"Photo '{uid}' does not belong to this branch gallery.", 400)
+        seen.add(uid)
+        ordered_rows.append(by_uuid[uid])
+
+    for item in rows:
+        if item.asset_uuid not in seen:
+            ordered_rows.append(item)
+
+    for idx, item in enumerate(ordered_rows):
+        item.sort_order = idx
+    db.session.commit()
+    return [serialize_media_asset(r) for r in ordered_rows if serialize_media_asset(r) is not None], None
+
+
+def get_active_media_asset_by_uuid(item_id: str) -> HotelMediaAsset | None:
+    return db.session.execute(
+        db.select(HotelMediaAsset).where(
+            HotelMediaAsset.asset_uuid == str(item_id or "").strip(),
+            HotelMediaAsset.is_active.is_(True),
+        )
+    ).scalar_one_or_none()
 
 
 def delete_media_slot(*, slot_type: str, branch_id: int | None = None) -> bool:
@@ -662,7 +802,12 @@ def _active_media_rows(*, branch_ids: set[int] | None = None) -> list[HotelMedia
     query = (
         db.select(HotelMediaAsset)
         .where(HotelMediaAsset.is_active.is_(True))
-        .order_by(HotelMediaAsset.created_at.desc(), HotelMediaAsset.id.desc())
+        .order_by(
+            HotelMediaAsset.is_cover.desc(),
+            HotelMediaAsset.sort_order.asc(),
+            HotelMediaAsset.created_at.desc(),
+            HotelMediaAsset.id.desc(),
+        )
     )
     if branch_ids is not None:
         if branch_ids:
@@ -712,6 +857,12 @@ def get_public_media_manifest() -> dict[str, Any]:
                 bucket = _ensure_branch_bucket(row.branch_id)
                 bucket["gallery"].append(serialized)
 
+    for bucket in branches_map.values():
+        cover_item = next((g for g in bucket["gallery"] if g.get("is_cover")), None)
+        if cover_item is not None and bucket["branch_photo"] is None:
+            bucket["branch_photo"] = cover_item
+        bucket["cover_photo"] = cover_item or bucket["branch_photo"] or (bucket["gallery"][0] if bucket["gallery"] else None)
+
     return {
         "logo": logo,
         "branches": branches_map,
@@ -754,6 +905,10 @@ def get_staff_media_overview(*, user_role: str, user_branch_id: int | None, bran
                     company_gallery.append(serialized)
             elif row.branch_id in by_branch:
                 by_branch[row.branch_id]["gallery"].append(serialized)
+
+    for bucket in by_branch.values():
+        cover_item = next((g for g in bucket["gallery"] if g.get("is_cover")), None)
+        bucket["cover_photo"] = cover_item or bucket["branch_photo"] or (bucket["gallery"][0] if bucket["gallery"] else None)
 
     return {
         "permissions": {

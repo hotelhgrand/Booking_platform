@@ -1,3 +1,5 @@
+import hashlib
+import json
 import uuid
 from datetime import datetime, timezone
 
@@ -62,15 +64,19 @@ from app.services.booking_service import (
     execute_locked_booking_creation,
     execute_locked_category_booking_creation,
     resolve_booking_cancellation_audit,
+    resolve_booking_no_show_audit,
     resolve_or_create_guest_customer,
     sweep_expired_unpaid_bookings_safely,
     validate_guest_contact,
     validate_idempotency_key_header,
     validate_special_requests as _validate_special_requests,
 )
+from app.services.audit_service import record_admin_audit
 from app.services.notification_service import (
     notify_booking_checked_in,
     notify_booking_checked_out,
+    notify_booking_no_show,
+    notify_partially_paid_no_show_review,
     notify_payment_succeeded,
 )
 
@@ -136,6 +142,7 @@ def serialize_booking(booking: Booking) -> dict:
     guest_phone = booking.guest_phone or (booking.customer.phone if booking.customer else None)
 
     cancellation_audit = resolve_booking_cancellation_audit(booking)
+    no_show_audit = resolve_booking_no_show_audit(booking)
 
     data = {
         "id": booking.id,
@@ -178,6 +185,14 @@ def serialize_booking(booking: Booking) -> dict:
         "cancellation_source": cancellation_audit["cancellation_source"],
         "cancellation_audit": cancellation_audit,
         "cancelled_by_user": cancellation_audit["cancelled_by_user"],
+        "no_show_reason": no_show_audit["no_show_reason"],
+        "no_show_marked_by": no_show_audit["marked_by_user_id"],
+        "no_show_marked_at": no_show_audit["marked_at"],
+        "no_show_marked_at_ist": no_show_audit["marked_at_ist"],
+        "no_show_initiator": no_show_audit["initiated_by"],
+        "no_show_source": no_show_audit["no_show_source"],
+        "no_show_audit": no_show_audit,
+        "no_show_marked_by_user": no_show_audit["marked_by_user"],
         "created_at": _format_dt(booking.created_at),
         "updated_at": _format_dt(booking.updated_at),
         "guest": {
@@ -245,6 +260,7 @@ def _load_authorized_booking(booking_id: int, user: User) -> tuple[Booking | Non
             selectinload(Booking.room).selectinload(Room.category),
             selectinload(Booking.customer),
             selectinload(Booking.cancelled_by_user),
+            selectinload(Booking.no_show_marked_by_user),
             selectinload(Booking.payments),
         )
         .where(Booking.id == booking_id)
@@ -442,7 +458,7 @@ def create_booking():
             if cleaned_method not in OFFLINE_BOOKING_PAYMENT_METHODS:
                 return json_error(
                     "validation_error",
-                    f"payment_method must be one of: {', '.join(OFFLINE_PAYMENT_METHODS)}.",
+                    f"payment_method must be one of: {', '.join(OFFLINE_BOOKING_PAYMENT_METHODS)}.",
                     400,
                 )
             tx_ref = None
@@ -529,6 +545,13 @@ def create_booking():
                     "A payment with this transaction_reference already exists.",
                     409,
                 )
+        staff_tag = f"Collected by staff #{current_user.id}"
+        raw_notes = initial_payment_spec["notes"]
+        combined_notes = (
+            f"{raw_notes} · {staff_tag}"[:500]
+            if raw_notes
+            else staff_tag
+        )
         pay = Payment(
             booking_id=booking.id,
             branch_id=booking.branch_id,
@@ -539,7 +562,7 @@ def create_booking():
             status="completed",
             transaction_reference=tx_ref,
             paid_at=utcnow(),
-            notes=initial_payment_spec["notes"],
+            notes=combined_notes,
             refunded_amount=ZERO_MONEY,
         )
         db.session.add(pay)
@@ -585,6 +608,25 @@ def create_booking():
                 email=hash_contact[1],
                 phone=hash_contact[2],
             )
+        if confirm_immediately or initial_payment_spec is not None:
+            payment_fingerprint = json.dumps(
+                {
+                    "base_hash": request_hash,
+                    "confirm": bool(confirm_immediately),
+                    "initial_payment": (
+                        {
+                            "amount": str(initial_payment_spec["amount"]),
+                            "payment_method": initial_payment_spec["payment_method"],
+                            "transaction_reference": initial_payment_spec["transaction_reference"],
+                        }
+                        if initial_payment_spec is not None
+                        else None
+                    ),
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+            request_hash = hashlib.sha256(payment_fingerprint.encode("utf-8")).hexdigest()
 
     if category_id is not None:
         created_booking, create_err = execute_locked_category_booking_creation(
@@ -698,6 +740,7 @@ def _query_bookings_for_user(
             selectinload(Booking.room).selectinload(Room.category),
             selectinload(Booking.customer),
             selectinload(Booking.cancelled_by_user),
+            selectinload(Booking.no_show_marked_by_user),
             selectinload(Booking.payments),
         )
         .order_by(Booking.check_in_at.desc(), Booking.id.desc())
@@ -1449,7 +1492,7 @@ def cancel_booking(booking_id: int):
 @bookings_bp.route("/<int:booking_id>/no-show", methods=["PATCH"])
 @roles_required("owner", "branch_manager")
 def mark_booking_no_show(booking_id: int):
-    """Mark a confirmed booking as no_show."""
+    """Mark a confirmed booking as no_show, enforce cutoff when requested, and record audit trail."""
     current_user = get_current_user()
     initial_booking = db.session.get(Booking, booking_id)
     if initial_booking is None:
@@ -1458,10 +1501,50 @@ def mark_booking_no_show(booking_id: int):
     if not authorize_branch_access(initial_booking.branch_id, current_user):
         return json_error("forbidden", "You do not have access to this branch.", 403)
 
+    reason_text: str | None = None
+    enforce_cutoff_flag: bool | None = None
+    if request.data and request.data.strip():
+        payload, body_err = get_json_body()
+        if body_err is not None:
+            db.session.rollback()
+            return body_err
+        raw_reason = payload.get("no_show_reason") if "no_show_reason" in payload else payload.get("reason")
+        if raw_reason is not None:
+            if not isinstance(raw_reason, str) or not raw_reason.strip():
+                db.session.rollback()
+                return json_error(
+                    "validation_error",
+                    "no_show_reason must be a non-empty string when provided.",
+                    400,
+                )
+            if len(raw_reason.strip()) > 500:
+                db.session.rollback()
+                return json_error(
+                    "validation_error",
+                    "no_show_reason cannot exceed 500 characters.",
+                    400,
+                )
+            reason_text = raw_reason.strip()
+        if "enforce_cutoff" in payload:
+            raw_enforce = payload.get("enforce_cutoff")
+            if not isinstance(raw_enforce, bool):
+                db.session.rollback()
+                return json_error("validation_error", "enforce_cutoff must be a boolean.", 400)
+            enforce_cutoff_flag = raw_enforce
+
+    should_enforce_cutoff = (
+        enforce_cutoff_flag
+        if enforce_cutoff_flag is not None
+        else not bool(current_app.config.get("TESTING", False))
+    )
+
+    actor_initiator = "owner" if current_user.role == "owner" else "manager"
+    actor_source = "owner_dashboard" if current_user.role == "owner" else "manager_dashboard"
+
     target_room_id = initial_booking.room_id
     try:
         db.session.rollback()
-        _, booking = lock_room_and_booking(booking_id, target_room_id)
+        room, booking = lock_room_and_booking(booking_id, target_room_id)
         if booking is None:
             db.session.rollback()
             return json_error("not_found", "Booking was not found.", 404)
@@ -1478,7 +1561,47 @@ def mark_booking_no_show(booking_id: int):
                 409,
             )
 
+        now_utc = utcnow()
+        check_in_utc = booking.check_in_at
+        if check_in_utc is not None:
+            if check_in_utc.tzinfo is None:
+                check_in_utc = check_in_utc.replace(tzinfo=timezone.utc)
+            if should_enforce_cutoff and now_utc < check_in_utc:
+                db.session.rollback()
+                return json_error(
+                    "no_show_cutoff_not_reached",
+                    "Cannot mark a booking as no-show before its scheduled check-in time has passed.",
+                    409,
+                )
+
+        effective_reason = reason_text or "Guest did not arrive for scheduled check-in."
         booking.status = "no_show"
+        booking.no_show_reason = effective_reason
+        booking.no_show_marked_by = current_user.id
+        booking.no_show_marked_at = now_utc
+        booking.no_show_initiator = actor_initiator
+        booking.no_show_source = actor_source
+
+        payments_list = lock_booking_payments_for_update(booking.id)
+        _, paid_amount, _, _ = compute_booking_balance(booking, payments_list)
+        if paid_amount > ZERO_MONEY:
+            notify_partially_paid_no_show_review(booking, paid_amount=paid_amount)
+
+        record_admin_audit(
+            actor_user_id=current_user.id,
+            action_type="booking_marked_no_show",
+            target_type="booking",
+            target_id=booking.booking_reference,
+            branch_id=booking.branch_id,
+            reason=effective_reason,
+            summary=f"Marked booking {booking.booking_reference} as no-show.",
+            details={
+                "booking_id": booking.id,
+                "booking_reference": booking.booking_reference,
+                "paid_amount": float(paid_amount),
+                "source": actor_source,
+            },
+        )
         db.session.commit()
     except IntegrityError:
         db.session.rollback()

@@ -45,13 +45,13 @@ const PORTAL_METADATA: Record<StaffPortalRole, PortalMetadata> = {
     roleLabel: "Owner",
   },
   branch_manager: {
-    eyebrow: "Branch Operations",
-    title: "Branch Manager Sign In",
+    eyebrow: "Receptionist Portal",
+    title: "Receptionist Login",
     description:
-      "Sign in with your assigned HotelHGrand Branch Manager credentials to manage branch bookings, guest check-ins, and room status.",
-    emailPlaceholder: "manager@hotelhgrand.in",
-    submitLabel: "Sign In as Branch Manager",
-    roleLabel: "Branch Manager",
+      "Sign in with your assigned HotelHGrand Receptionist credentials to manage front-desk bookings, check-ins, check-outs, and room availability for your branch.",
+    emailPlaceholder: "receptionist@hotelhgrand.in",
+    submitLabel: "Sign In as Receptionist",
+    roleLabel: "Receptionist",
   },
 };
 

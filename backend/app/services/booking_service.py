@@ -1344,6 +1344,70 @@ def resolve_booking_cancellation_audit(booking: Booking) -> dict:
     }
 
 
+def resolve_booking_no_show_audit(booking: Booking) -> dict:
+    """Build normalized no-show audit metadata without overlapping cancellation fields."""
+    actor_user = getattr(booking, "no_show_marked_by_user", None)
+    raw_initiator = getattr(booking, "no_show_initiator", None)
+    reason_text = (
+        booking.no_show_reason.strip()
+        if isinstance(booking.no_show_reason, str) and booking.no_show_reason.strip()
+        else None
+    )
+    if raw_initiator in ("manager", "owner", "system"):
+        initiator = raw_initiator
+    elif actor_user is not None:
+        initiator = "owner" if actor_user.role == "owner" else "manager"
+    elif booking.status == "no_show":
+        initiator = "manager"
+    else:
+        initiator = None
+
+    raw_source = getattr(booking, "no_show_source", None)
+    if isinstance(raw_source, str) and raw_source.strip():
+        source = raw_source.strip()
+    elif initiator == "owner":
+        source = "owner_dashboard"
+    elif initiator == "manager":
+        source = "manager_dashboard"
+    elif initiator == "system":
+        source = "system_job"
+    else:
+        source = None
+
+    marked_at = getattr(booking, "no_show_marked_at", None)
+    marked_at_utc = _normalize_utc(marked_at).isoformat() if marked_at is not None else None
+    marked_at_ist = (
+        _normalize_utc(marked_at).astimezone(PROPERTY_TIMEZONE).isoformat()
+        if marked_at is not None
+        else None
+    )
+    effective_reason = reason_text or (
+        "Guest did not arrive for scheduled check-in."
+        if booking.status == "no_show"
+        else None
+    )
+
+    return {
+        "booking_id": booking.id,
+        "booking_reference": booking.booking_reference,
+        "no_show_reason": effective_reason,
+        "initiated_by": initiator,
+        "marked_by_user_id": getattr(booking, "no_show_marked_by", None),
+        "marked_by_user": (
+            {
+                "id": actor_user.id,
+                "full_name": actor_user.full_name,
+                "role": actor_user.role,
+            }
+            if actor_user is not None
+            else None
+        ),
+        "marked_at": marked_at_utc,
+        "marked_at_ist": marked_at_ist,
+        "no_show_source": source,
+    }
+
+
 def execute_locked_booking_cancellation(
     *,
     booking_id: int,

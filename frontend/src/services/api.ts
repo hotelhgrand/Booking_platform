@@ -3,9 +3,20 @@ import type { ApiErrorPayload, AuthTokens, LoginResponse } from "../types/api";
 const DEFAULT_API_BASE_URL = "http://127.0.0.1:5000/api";
 const AUTH_STORAGE_KEY = "hotelhgrand_auth_tokens";
 
-export const API_BASE_URL: string = (
-  import.meta.env?.VITE_API_BASE_URL || DEFAULT_API_BASE_URL
-).replace(/\/+$/, "");
+function resolveDefaultApiBaseUrl(): string {
+  const configured = import.meta.env?.VITE_API_BASE_URL;
+  if (typeof configured === "string" && configured.trim()) {
+    return configured.trim();
+  }
+  // In Vite browser dev mode, route through the same-origin /api proxy so localhost/IPv6/port
+  // differences never trigger cross-origin fetch failures. Node/tsx tests still use :5000.
+  if (typeof window !== "undefined" && Boolean(import.meta.env?.DEV)) {
+    return "/api";
+  }
+  return DEFAULT_API_BASE_URL;
+}
+
+export const API_BASE_URL: string = resolveDefaultApiBaseUrl().replace(/\/+$/, "");
 
 export class ApiError extends Error {
   readonly status: number;

@@ -3,16 +3,20 @@ from flask import Blueprint, jsonify, request, send_file
 from app.auth.decorators import get_current_user, roles_required
 from app.extensions import db
 from app.models import Branch
-from app.routes.helpers import json_error, parse_int
+from app.routes.helpers import get_json_body, json_error, parse_bool, parse_int
+from app.services.audit_service import record_admin_audit
 from app.services.hotel_media_service import (
     BRANCH_SINGLE_SLOTS,
     GALLERY_CATEGORIES,
     SLOT_TYPES,
     delete_gallery_item,
     delete_media_slot,
+    get_active_media_asset_by_uuid,
     get_public_media_manifest,
     get_staff_media_overview,
+    reorder_branch_gallery_items,
     resolve_media_file_path,
+    set_branch_gallery_cover,
     upload_media_asset,
 )
 
@@ -130,20 +134,77 @@ def upload_hotel_media():
             400,
         )
 
-    asset, upload_err = upload_media_asset(
-        file_storage=request.files.get("file"),
-        slot_type=slot_type,
-        branch_id=parsed_branch_id,
-        title=request.form.get("title"),
-        alt=request.form.get("alt"),
-        gallery_category=gallery_category,
-        actor_user_id=current_user.id,
-    )
-    if upload_err is not None:
-        code, msg, status = upload_err
-        return json_error(code, msg, status)
+    is_cover_flag = str(request.form.get("is_cover") or "").strip().lower() in {"1", "true", "yes"}
+    uploaded_files = [f for f in request.files.getlist("files") if f and getattr(f, "filename", None)]
+    single_file = request.files.get("file")
+    if single_file is not None and getattr(single_file, "filename", None):
+        if not uploaded_files:
+            uploaded_files = [single_file]
 
-    return jsonify({"message": "Image uploaded successfully.", "asset": asset}), 201
+    if not uploaded_files:
+        return json_error("validation_error", "At least one image file is required.", 400)
+
+    if len(uploaded_files) > 1 and slot_type != "gallery":
+        return json_error(
+            "validation_error",
+            "Multiple file upload is supported only for gallery photo uploads.",
+            400,
+        )
+    if len(uploaded_files) > 12:
+        return json_error("validation_error", "Upload at most 12 photos in a single batch.", 400)
+
+    created_assets = []
+    for idx, file_obj in enumerate(uploaded_files):
+        asset, upload_err = upload_media_asset(
+            file_storage=file_obj,
+            slot_type=slot_type,
+            branch_id=parsed_branch_id,
+            title=request.form.get("title"),
+            alt=request.form.get("alt"),
+            gallery_category=gallery_category,
+            actor_user_id=current_user.id,
+            is_cover=is_cover_flag and idx == 0,
+        )
+        if upload_err is not None:
+            code, msg, status = upload_err
+            if created_assets:
+                return (
+                    jsonify(
+                        {
+                            "error": code,
+                            "message": f"Uploaded {len(created_assets)} image(s), then failed: {msg}",
+                            "assets": created_assets,
+                        }
+                    ),
+                    status,
+                )
+            return json_error(code, msg, status)
+        created_assets.append(asset)
+
+    record_admin_audit(
+        actor_user_id=current_user.id,
+        action_type="media_uploaded",
+        target_type="media",
+        target_id=created_assets[0]["id"],
+        branch_id=parsed_branch_id,
+        summary=f"Uploaded {len(created_assets)} {slot_type} image(s)" + (f" for branch #{parsed_branch_id}" if parsed_branch_id else "") + ".",
+    )
+    db.session.commit()
+
+    return (
+        jsonify(
+            {
+                "message": (
+                    f"{len(created_assets)} images uploaded successfully."
+                    if len(created_assets) > 1
+                    else "Image uploaded successfully."
+                ),
+                "asset": created_assets[0],
+                "assets": created_assets,
+            }
+        ),
+        201,
+    )
 
 
 @media_bp.route("/media/slots/<string:slot_type>", methods=["DELETE"])
@@ -193,4 +254,113 @@ def delete_hotel_gallery_photo(item_id: str):
         return json_error("forbidden", "You can only delete gallery photos for your assigned branch.", 403)
     if not deleted:
         return json_error("not_found", "Gallery photo was not found.", 404)
+    record_admin_audit(
+        actor_user_id=current_user.id,
+        action_type="media_deleted",
+        target_type="media",
+        target_id=item_id.strip(),
+        branch_id=allowed_branch_id,
+        summary=f"Deleted gallery photo {item_id.strip()}.",
+    )
+    db.session.commit()
     return jsonify({"message": "Gallery photo deleted successfully."}), 200
+
+
+@media_bp.route("/media/branch-photos/<string:item_id>/cover", methods=["PATCH"])
+@roles_required("owner", "branch_manager")
+def mark_branch_gallery_cover(item_id: str):
+    """Set a branch gallery photo as the branch main/cover image cleanly."""
+    current_user = get_current_user()
+    target = get_active_media_asset_by_uuid(item_id.strip())
+    if target is None or target.slot_type != "gallery" or target.branch_id is None:
+        return json_error("not_found", "Branch gallery photo was not found.", 404)
+
+    if current_user.role != "owner" and target.branch_id != current_user.branch_id:
+        return json_error("forbidden", "You can only modify photos for your assigned branch.", 403)
+
+    updated, err = set_branch_gallery_cover(item_id=target.asset_uuid, branch_id=target.branch_id)
+    if err is not None:
+        code, msg, status = err
+        return json_error(code, msg, status)
+
+    record_admin_audit(
+        actor_user_id=current_user.id,
+        action_type="branch_cover_photo_updated",
+        target_type="media",
+        target_id=target.asset_uuid,
+        branch_id=target.branch_id,
+        summary=f"Set photo {target.asset_uuid} as cover image for branch #{target.branch_id}.",
+    )
+    db.session.commit()
+    return jsonify({"message": "Branch cover photo updated.", "asset": updated}), 200
+
+
+@media_bp.route("/media/branch-photos/reorder", methods=["PATCH"])
+@roles_required("owner", "branch_manager")
+def reorder_branch_photos():
+    """Persist display sort_order for a single branch's gallery photos."""
+    current_user = get_current_user()
+    payload, err = get_json_body()
+    if err is not None:
+        return err
+
+    branch_id, b_err = parse_int(payload.get("branch_id"), "branch_id", required=True, minimum=1)
+    if b_err is not None:
+        return b_err
+
+    if current_user.role != "owner" and branch_id != current_user.branch_id:
+        return json_error("forbidden", "You can only reorder photos for your assigned branch.", 403)
+
+    raw_ids = payload.get("asset_ids")
+    if not isinstance(raw_ids, list) or not raw_ids:
+        return json_error("validation_error", "asset_ids must be a non-empty list of photo IDs.", 400)
+
+    ordered, r_err = reorder_branch_gallery_items(branch_id=branch_id, asset_ids=raw_ids)
+    if r_err is not None:
+        code, msg, status = r_err
+        return json_error(code, msg, status)
+
+    return jsonify({"message": "Branch photo order updated.", "gallery": ordered}), 200
+
+
+@media_bp.route("/media/branch-photos/<string:item_id>/replace", methods=["POST"])
+@roles_required("owner", "branch_manager")
+def replace_branch_photo(item_id: str):
+    """Upload a replacement photo first; delete the displaced photo only after DB commit."""
+    current_user = get_current_user()
+    target = get_active_media_asset_by_uuid(item_id.strip())
+    if target is None:
+        return json_error("not_found", "Media photo was not found.", 404)
+
+    is_owner = current_user.role == "owner"
+    if not is_owner:
+        if target.slot_type in ("logo", "branch_photo") or target.branch_id != current_user.branch_id:
+            return json_error("forbidden", "You do not have permission to replace this photo.", 403)
+
+    file_obj = request.files.get("file")
+    new_asset, upload_err = upload_media_asset(
+        file_storage=file_obj,
+        slot_type=target.slot_type,
+        branch_id=target.branch_id,
+        title=request.form.get("title") or target.title,
+        alt=request.form.get("alt") or target.alt,
+        gallery_category=request.form.get("gallery_category") or target.gallery_category,
+        actor_user_id=current_user.id,
+        is_cover=bool(target.is_cover),
+        sort_order=target.sort_order,
+        replace_asset_uuid=target.asset_uuid,
+    )
+    if upload_err is not None:
+        code, msg, status = upload_err
+        return json_error(code, msg, status)
+
+    record_admin_audit(
+        actor_user_id=current_user.id,
+        action_type="media_replaced",
+        target_type="media",
+        target_id=new_asset["id"],
+        branch_id=target.branch_id,
+        summary=f"Replaced photo {target.asset_uuid} with {new_asset['id']}.",
+    )
+    db.session.commit()
+    return jsonify({"message": "Photo replaced successfully.", "asset": new_asset}), 200

@@ -1,4 +1,4 @@
-import { API_BASE_URL, apiDelete, apiGet, apiPost } from "./api.ts";
+import { API_BASE_URL, apiDelete, apiGet, apiPatch, apiPost } from "./api.ts";
 import type {
   HotelMediaAsset,
   HotelMediaSlotType,
@@ -87,6 +87,70 @@ export async function deleteHotelMediaSlot(
 
 export async function deleteHotelGalleryItem(itemId: string): Promise<{ message: string }> {
   return apiDelete<{ message: string }>(`/media/gallery/${encodeURIComponent(itemId)}`, {
+    auth: true,
+  });
+}
+
+export async function uploadMultipleBranchGalleryPhotos(params: {
+  files: File[];
+  branchId: number;
+  title?: string;
+  alt?: string;
+  galleryCategory?: "ac" | "non_ac" | "interior";
+  isCoverFirst?: boolean;
+}): Promise<{ message: string; asset: HotelMediaAsset; assets: HotelMediaAsset[] }> {
+  const formData = new FormData();
+  for (const file of params.files) {
+    formData.append("files", file);
+  }
+  formData.append("slot_type", "gallery");
+  formData.append("branch_id", String(params.branchId));
+  if (params.title?.trim()) {
+    formData.append("title", params.title.trim());
+  }
+  if (params.alt?.trim()) {
+    formData.append("alt", params.alt.trim());
+  }
+  if (params.galleryCategory) {
+    formData.append("gallery_category", params.galleryCategory);
+  }
+  if (params.isCoverFirst) {
+    formData.append("is_cover", "true");
+  }
+  return apiPost("/media/upload", formData, { auth: true });
+}
+
+export async function setBranchGalleryCoverPhoto(
+  itemId: string
+): Promise<{ message: string; asset: HotelMediaAsset }> {
+  return apiPatch(`/media/branch-photos/${encodeURIComponent(itemId)}/cover`, {}, { auth: true });
+}
+
+export async function reorderBranchGalleryPhotos(
+  branchId: number,
+  assetIds: string[]
+): Promise<{ message: string; gallery: HotelMediaAsset[] }> {
+  return apiPatch(
+    "/media/branch-photos/reorder",
+    { branch_id: branchId, asset_ids: assetIds },
+    { auth: true }
+  );
+}
+
+export async function replaceBranchPhotoAsset(
+  itemId: string,
+  file: File,
+  options?: { title?: string; alt?: string }
+): Promise<{ message: string; asset: HotelMediaAsset }> {
+  const formData = new FormData();
+  formData.append("file", file);
+  if (options?.title?.trim()) {
+    formData.append("title", options.title.trim());
+  }
+  if (options?.alt?.trim()) {
+    formData.append("alt", options.alt.trim());
+  }
+  return apiPost(`/media/branch-photos/${encodeURIComponent(itemId)}/replace`, formData, {
     auth: true,
   });
 }

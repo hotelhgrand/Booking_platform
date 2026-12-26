@@ -8,9 +8,10 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { Button } from "../components/common/Button.tsx";
 import { OperationsKpiGrid, type OperationsKpiItem } from "../components/operations/OperationsKpiGrid.tsx";
+import { OwnerMultiOwnerSection } from "../components/staff/OwnerMultiOwnerSection.tsx";
 import { StaffManagerDetailModal } from "../components/staff/StaffManagerDetailModal.tsx";
 import { StaffManagerFormModal } from "../components/staff/StaffManagerFormModal.tsx";
 import { StaffManagerTable } from "../components/staff/StaffManagerTable.tsx";
@@ -42,6 +43,11 @@ export interface StaffManagementViewProps {
   detailManager: BranchManagerRecord | null;
   confirmDeactivateManager: BranchManagerRecord | null;
   confirmDeactivateError?: string | null;
+  deactReason?: string;
+  deactReassignBranchId?: string;
+  onDeactReasonChange?: (reason: string) => void;
+  onDeactReassignBranchIdChange?: (branchId: string) => void;
+  multiOwnerSection?: ReactNode;
   onSearchQueryChange: (value: string) => void;
   onBranchFilterChange: (value: string) => void;
   onStatusFilterChange: (value: "" | "active" | "inactive") => void;
@@ -77,6 +83,11 @@ export function StaffManagementView({
   detailManager,
   confirmDeactivateManager,
   confirmDeactivateError = null,
+  deactReason = "",
+  deactReassignBranchId = "",
+  onDeactReasonChange,
+  onDeactReassignBranchIdChange,
+  multiOwnerSection,
   onSearchQueryChange,
   onBranchFilterChange,
   onStatusFilterChange,
@@ -323,6 +334,7 @@ export function StaffManagementView({
             onRequestStatusToggle={onRequestStatusToggle}
           />
         </div>
+        {multiOwnerSection}
       </div>
 
       <StaffManagerFormModal
@@ -350,6 +362,10 @@ export function StaffManagementView({
           busyManagerId === confirmDeactivateManager.id
         }
         error={confirmDeactivateError}
+        reason={deactReason}
+        reassignBranchId={deactReassignBranchId}
+        onReasonChange={onDeactReasonChange}
+        onReassignBranchIdChange={onDeactReassignBranchIdChange}
         onConfirm={onConfirmDeactivate}
         onCancel={onCancelDeactivate}
       />
@@ -375,6 +391,8 @@ export function StaffManagementPage() {
   const [confirmDeactivateManager, setConfirmDeactivateManager] =
     useState<BranchManagerRecord | null>(null);
   const [confirmDeactivateError, setConfirmDeactivateError] = useState<string | null>(null);
+  const [deactReason, setDeactReason] = useState("");
+  const [deactReassignBranchId, setDeactReassignBranchId] = useState("");
 
   const branchesState = useAsyncData((signal) => fetchPublicBranches(signal), []);
   const managersState = useAsyncData((signal) => fetchBranchManagers({}, signal), []);
@@ -425,13 +443,23 @@ export function StaffManagementPage() {
   );
 
   const executeStatusChange = useCallback(
-    async (manager: BranchManagerRecord, targetActive: boolean) => {
+    async (
+      manager: BranchManagerRecord,
+      targetActive: boolean,
+      options?: { reason?: string; reassignBranchId?: string }
+    ) => {
       setFeedbackBanner(null);
       setConfirmDeactivateError(null);
       setBusyManagerId(manager.id);
       try {
-        const res = await updateBranchManagerStatus(manager.id, targetActive);
+        const parsedReassign = options?.reassignBranchId ? Number(options.reassignBranchId) : null;
+        const res = await updateBranchManagerStatus(manager.id, targetActive, {
+          reason: options?.reason?.trim() || undefined,
+          reassign_branch_id: parsedReassign && Number.isInteger(parsedReassign) ? parsedReassign : null,
+        });
         setConfirmDeactivateManager(null);
+        setDeactReason("");
+        setDeactReassignBranchId("");
         setDetailManager((prev) =>
           prev && prev.id === manager.id ? res.branch_manager : prev
         );
@@ -464,6 +492,8 @@ export function StaffManagementPage() {
       if (manager.is_active) {
         setDetailManager(null);
         setConfirmDeactivateError(null);
+        setDeactReason("");
+        setDeactReassignBranchId("");
         setConfirmDeactivateManager(manager);
       } else {
         void executeStatusChange(manager, true);
@@ -484,8 +514,11 @@ export function StaffManagementPage() {
     if (!confirmDeactivateManager) {
       return;
     }
-    void executeStatusChange(confirmDeactivateManager, false);
-  }, [confirmDeactivateManager, executeStatusChange]);
+    void executeStatusChange(confirmDeactivateManager, false, {
+      reason: deactReason,
+      reassignBranchId: deactReassignBranchId,
+    });
+  }, [confirmDeactivateManager, executeStatusChange, deactReason, deactReassignBranchId]);
 
   return (
     <StaffManagementView
@@ -505,6 +538,11 @@ export function StaffManagementPage() {
       detailManager={detailManager}
       confirmDeactivateManager={confirmDeactivateManager}
       confirmDeactivateError={confirmDeactivateError}
+      deactReason={deactReason}
+      deactReassignBranchId={deactReassignBranchId}
+      onDeactReasonChange={setDeactReason}
+      onDeactReassignBranchIdChange={setDeactReassignBranchId}
+      multiOwnerSection={<OwnerMultiOwnerSection />}
       onSearchQueryChange={setSearchQuery}
       onBranchFilterChange={setBranchFilter}
       onStatusFilterChange={setStatusFilter}

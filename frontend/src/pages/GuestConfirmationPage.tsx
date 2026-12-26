@@ -6,7 +6,11 @@ import {
   CheckCircle2,
   Clock,
   CreditCard,
+  Download,
+  FileText,
+  Image as ImageIcon,
   MapPin,
+  Receipt,
   ShieldCheck,
   Snowflake,
   Star,
@@ -19,10 +23,12 @@ import { Button, ButtonLink } from "../components/common/Button.tsx";
 import { Card, CardBody } from "../components/common/Card.tsx";
 import { EmptyState, ErrorState, LoadingState } from "../components/common/StateFeedback.tsx";
 import {
+  downloadPublicGuestDocumentPdf,
   fetchPublicGuestBooking,
   fetchPublicGuestFeedback,
   fetchPublicGuestPaymentStatus,
   submitPublicGuestFeedback,
+  type GuestDocumentPdfType,
 } from "../services/publicApi.ts";
 import type {
   BookingType,
@@ -32,6 +38,11 @@ import type {
 } from "../types/api";
 import { formatInr } from "../utils/format.ts";
 import { formatGuestBookingApiError } from "../utils/guestBooking.ts";
+import {
+  buildGuestConfirmationPngBlob,
+  isGuestDocumentDownloadEligible,
+  triggerGuestDocumentDownload,
+} from "../utils/guestDocuments.ts";
 import { getGuestBookingToken } from "../utils/guestTokenStorage.ts";
 import {
   formatBookingDateTime,
@@ -70,6 +81,10 @@ export interface GuestConfirmationPageViewProps {
   onFeedbackRatingChange?: (rating: number) => void;
   onFeedbackCommentChange?: (comment: string) => void;
   onSubmitFeedback?: (event: FormEvent<HTMLFormElement>) => void;
+  downloadingDoc?: "confirmation" | "receipt" | "combined" | "png" | null;
+  downloadError?: string | null;
+  onDownloadPdf?: (docType: GuestDocumentPdfType) => void;
+  onDownloadPng?: () => void;
 }
 
 export interface ExecuteGuestConfirmationLoadOptions {
@@ -338,6 +353,10 @@ export function GuestConfirmationPageView({
   onFeedbackRatingChange,
   onFeedbackCommentChange,
   onSubmitFeedback,
+  downloadingDoc = null,
+  downloadError = null,
+  onDownloadPdf,
+  onDownloadPng,
 }: GuestConfirmationPageViewProps) {
   if (!bookingReference) {
     return (
@@ -429,6 +448,8 @@ export function GuestConfirmationPageView({
       : "None provided";
   const isInactiveBooking =
     resolvedBooking.status === "cancelled" || resolvedBooking.status === "no_show";
+  const documentsEligible = isGuestDocumentDownloadEligible(resolvedBooking, paymentStatus);
+  const verifiedReceipt = paymentStatus?.verified_receipt ?? null;
 
   return (
     <section className="section">
@@ -619,6 +640,111 @@ export function GuestConfirmationPageView({
               </div>
             </div>
 
+            {documentsEligible && verifiedReceipt ? (
+              <section
+                className="booking-review-item"
+                aria-labelledby="guest-documents-heading"
+                style={{ marginTop: "var(--space-3)" }}
+              >
+                <div className="ops-section-header" style={{ marginBottom: "var(--space-2)" }}>
+                  <div className="ops-inline-badges">
+                    <Receipt size={16} aria-hidden="true" />
+                    <strong id="guest-documents-heading">
+                      Verified Payment Receipt &amp; Documents
+                    </strong>
+                  </div>
+                  <span className="badge badge-success">Paid · Verified</span>
+                </div>
+
+                <div className="booking-review-grid" style={{ marginBottom: "var(--space-3)" }}>
+                  <div className="booking-review-item">
+                    <span className="field-label">Receipt Reference</span>
+                    <strong>{verifiedReceipt.receipt_reference}</strong>
+                    <span className="rate-subtext">Booking ID: {verifiedReceipt.booking_reference}</span>
+                  </div>
+                  <div className="booking-review-item">
+                    <span className="field-label">Transaction ID</span>
+                    <strong>{verifiedReceipt.transaction_id}</strong>
+                    <span className="rate-subtext">
+                      Method:{" "}
+                      {verifiedReceipt.payment_method
+                        ? getPaymentMethodLabel(verifiedReceipt.payment_method)
+                        : "Online"}
+                    </span>
+                  </div>
+                  <div className="booking-review-item">
+                    <span className="field-label">Payment Date &amp; Amount</span>
+                    <strong>{formatInr(verifiedReceipt.amount_paid)}</strong>
+                    <span className="rate-subtext">
+                      {verifiedReceipt.payment_date_ist ??
+                        (verifiedReceipt.payment_date
+                          ? `${formatBookingDateTime(verifiedReceipt.payment_date)} IST`
+                          : "Verified")}{" "}
+                      · Paid
+                    </span>
+                  </div>
+                </div>
+
+                {downloadError ? (
+                  <div className="avail-banner avail-banner-error" role="alert" style={{ marginBottom: "10px" }}>
+                    <span>{downloadError}</span>
+                  </div>
+                ) : null}
+
+                <div className="booking-actions-row" style={{ justifyContent: "flex-start" }}>
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    disabled={downloadingDoc !== null}
+                    onClick={() => onDownloadPdf?.("confirmation")}
+                  >
+                    <FileText size={15} aria-hidden="true" />
+                    {downloadingDoc === "confirmation"
+                      ? "Generating..."
+                      : "Download Booking Confirmation"}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    disabled={downloadingDoc !== null}
+                    onClick={() => onDownloadPdf?.("receipt")}
+                  >
+                    <Receipt size={15} aria-hidden="true" />
+                    {downloadingDoc === "receipt"
+                      ? "Generating..."
+                      : "Download Payment Receipt"}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="gold"
+                    size="sm"
+                    disabled={downloadingDoc !== null}
+                    onClick={() => onDownloadPdf?.("combined")}
+                  >
+                    <Download size={15} aria-hidden="true" />
+                    {downloadingDoc === "combined" ? "Generating..." : "Download Both as PDF"}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    disabled={downloadingDoc !== null}
+                    onClick={() => onDownloadPng?.()}
+                  >
+                    <ImageIcon size={15} aria-hidden="true" />
+                    {downloadingDoc === "png" ? "Rendering PNG..." : "Download Confirmation as PNG"}
+                  </Button>
+                </div>
+              </section>
+            ) : resolvedBooking.booking_source === "online" && !isInactiveBooking ? (
+              <div className="rate-subtext" role="status" style={{ marginTop: "var(--space-2)" }}>
+                Official downloadable confirmation and payment receipt documents are unlocked only
+                after backend verification of full payment.
+              </div>
+            ) : null}
+
             {needsOnlinePayment ? (
               <div className="booking-actions-row" style={{ justifyContent: "flex-start" }}>
                 <ButtonLink to={paymentUrl} variant="gold">
@@ -806,6 +932,10 @@ export function GuestConfirmationPage() {
   const [feedbackSubmitting, setFeedbackSubmitting] = useState(false);
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
   const [feedbackSuccess, setFeedbackSuccess] = useState<string | null>(null);
+  const [downloadingDoc, setDownloadingDoc] = useState<
+    "confirmation" | "receipt" | "combined" | "png" | null
+  >(null);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
 
   const loadAbortRef = useRef<AbortController | null>(null);
   const activeRequestIdRef = useRef(0);
@@ -915,6 +1045,61 @@ export function GuestConfirmationPage() {
     [bookingReference, booking, feedbackRating, feedbackComment]
   );
 
+  const handleDownloadPdf = useCallback(
+    async (docType: GuestDocumentPdfType) => {
+      if (!bookingReference || !isGuestDocumentDownloadEligible(booking, paymentStatus)) {
+        return;
+      }
+      const tokenRecord = getGuestBookingToken(bookingReference);
+      if (!tokenRecord?.token) {
+        setDownloadError("Guest booking session token is missing in this browser tab.");
+        return;
+      }
+      setDownloadingDoc(docType);
+      setDownloadError(null);
+      try {
+        const blob = await downloadPublicGuestDocumentPdf(
+          bookingReference,
+          tokenRecord.token,
+          docType
+        );
+        triggerGuestDocumentDownload(
+          blob,
+          `HotelHGrand-${bookingReference}-${docType}.pdf`
+        );
+      } catch (err) {
+        setDownloadError(
+          formatGuestBookingApiError(err, "Unable to download verified PDF document.")
+        );
+      } finally {
+        setDownloadingDoc(null);
+      }
+    },
+    [bookingReference, booking, paymentStatus]
+  );
+
+  const handleDownloadPng = useCallback(async () => {
+    const receipt = paymentStatus?.verified_receipt;
+    if (!booking || !receipt || !isGuestDocumentDownloadEligible(booking, paymentStatus)) {
+      return;
+    }
+    setDownloadingDoc("png");
+    setDownloadError(null);
+    try {
+      const pngBlob = await buildGuestConfirmationPngBlob(booking, receipt);
+      triggerGuestDocumentDownload(
+        pngBlob,
+        `HotelHGrand-${booking.booking_reference}-confirmation.png`
+      );
+    } catch (err) {
+      setDownloadError(
+        err instanceof Error ? err.message : "Unable to render confirmation PNG image."
+      );
+    } finally {
+      setDownloadingDoc(null);
+    }
+  }, [booking, paymentStatus]);
+
   return (
     <GuestConfirmationPageView
       bookingReference={bookingReference}
@@ -939,6 +1124,10 @@ export function GuestConfirmationPage() {
       onFeedbackRatingChange={setFeedbackRating}
       onFeedbackCommentChange={setFeedbackComment}
       onSubmitFeedback={handleSubmitFeedback}
+      downloadingDoc={downloadingDoc}
+      downloadError={downloadError}
+      onDownloadPdf={handleDownloadPdf}
+      onDownloadPng={handleDownloadPng}
     />
   );
 }

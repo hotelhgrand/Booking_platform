@@ -263,7 +263,7 @@ test("/owner/login and /manager/login render distinct portals without exposing c
   assert.match(ownerPortalHtml, /Owner Portal Sign In/);
   assert.match(ownerPortalHtml, /Executive Access/);
   assert.match(ownerPortalHtml, /Sign In as Owner/);
-  assert.doesNotMatch(ownerPortalHtml, /Branch Manager Sign In/);
+  assert.doesNotMatch(ownerPortalHtml, /Receptionist Login/);
   assert.doesNotMatch(ownerPortalHtml, /\/manager\/login/);
   assert.doesNotMatch(ownerPortalHtml, /\/register/);
   assert.doesNotMatch(ownerPortalHtml, /\/customer\/login/);
@@ -273,9 +273,9 @@ test("/owner/login and /manager/login render distinct portals without exposing c
     React.createElement(ManagerLoginPage),
     "/manager/login"
   );
-  assert.match(managerPortalHtml, /Branch Manager Sign In/);
-  assert.match(managerPortalHtml, /Branch Operations/);
-  assert.match(managerPortalHtml, /Sign In as Branch Manager/);
+  assert.match(managerPortalHtml, /Receptionist Login/);
+  assert.match(managerPortalHtml, /Receptionist Portal/);
+  assert.match(managerPortalHtml, /Sign In as Receptionist/);
   assert.doesNotMatch(managerPortalHtml, /Owner Portal Sign In/);
   assert.doesNotMatch(managerPortalHtml, /\/owner\/login/);
   assert.doesNotMatch(managerPortalHtml, /\/register/);
@@ -394,7 +394,7 @@ test("Authenticated wrong-portal visits are denied and valid portal logins route
     "/manager/login"
   );
   assert.match(ownerOnManagerPortal, /Portal Access Denied/);
-  assert.match(ownerOnManagerPortal, /restricted to authorized Branch Manager accounts/);
+  assert.match(ownerOnManagerPortal, /restricted to authorized Receptionist accounts/);
   assert.doesNotMatch(ownerOnManagerPortal, /\/owner\/login/);
 
   // Owner visiting /owner/login redirects (suppresses login form on SSR)
@@ -464,19 +464,20 @@ test("Customer registration and login routes/UI are removed while staff routes r
   assert.match(customerOpsHtml, /Access Restricted/);
   assert.doesNotMatch(customerOpsHtml, /Operations Secret/);
 
-  // Staff role keeps full desktop/mobile Operations + Manage Rooms + Media nav and branch badge
+  // Receptionist role sees simplified front-desk nav (without Finance/Payroll/Media) and branch badge
   assert.deepEqual(
     getNavItemsForRole(true).map((item) => item.to),
-    ["/", "/branches", "/categories", "/manage/operations", "/manage/rooms", "/manage/media"]
+    ["/", "/branches", "/categories", "/manage/operations", "/manage/rooms"]
   );
   const staffNavHtml = renderWithAuthContext(
     MANAGER_USER,
     React.createElement(Navbar),
     "/manage/operations"
   );
-  assert.match(staffNavHtml, /Operations/);
-  assert.match(staffNavHtml, /Manage Rooms/);
-  assert.match(staffNavHtml, /Manager · HGR-HYD-01/);
+  assert.match(staffNavHtml, /Receptionist Dashboard/);
+  assert.match(staffNavHtml, /Room Status/);
+  assert.match(staffNavHtml, /Receptionist · HGR-HYD-01/);
+  assert.doesNotMatch(staffNavHtml, /Photos &amp; Gallery/);
   assert.match(staffNavHtml, /Sign out/);
 });
 

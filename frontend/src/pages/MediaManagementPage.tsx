@@ -1,5 +1,18 @@
-import { Camera, CheckCircle2, ImagePlus, ShieldCheck, Trash2, Upload } from "lucide-react";
-import { useRef, useState } from "react";
+import {
+  ArrowLeft,
+  ArrowRight,
+  Camera,
+  CheckCircle2,
+  ImagePlus,
+  RefreshCw,
+  ShieldCheck,
+  Star,
+  Trash2,
+  Upload,
+  X,
+} from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { Button } from "../components/common/Button.tsx";
 import { EmptyState, ErrorState, LoadingState } from "../components/common/StateFeedback.tsx";
 import { useAuth } from "../context/AuthContext.tsx";
@@ -9,11 +22,21 @@ import {
   deleteHotelGalleryItem,
   deleteHotelMediaSlot,
   fetchStaffMediaOverview,
+  reorderBranchGalleryPhotos,
+  replaceBranchPhotoAsset,
   resolveBackendMediaUrl,
+  setBranchGalleryCoverPhoto,
   uploadHotelMediaAsset,
+  uploadMultipleBranchGalleryPhotos,
 } from "../services/mediaApi.ts";
-import type { HotelMediaAsset, HotelMediaSlotType } from "../types/api";
+import type { HotelMediaAsset, HotelMediaSlotType, StaffBranchMediaGroup } from "../types/api";
 import { HOTEL_BRAND_ASSETS, getBranchMedia, getCategoryRoomMedia } from "../utils/hotelMedia.ts";
+
+interface QueuedPreviewFile {
+  id: string;
+  file: File;
+  previewUrl: string;
+}
 
 interface PhotoSlotCardProps {
   title: string;
@@ -122,7 +145,354 @@ function PhotoSlotCard({
   );
 }
 
+interface BranchGallerySectionProps {
+  group: StaffBranchMediaGroup;
+  busyKey: string | null;
+  onPublishMultiple: (
+    branchId: number,
+    files: File[],
+    category: "ac" | "non_ac" | "interior",
+    title: string,
+    isCoverFirst: boolean
+  ) => Promise<boolean>;
+  onSetCover: (itemId: string) => void;
+  onReorder: (branchId: number, orderedIds: string[]) => void;
+  onReplace: (itemId: string, file: File) => void;
+  onRequestDelete: (item: HotelMediaAsset) => void;
+}
+
+function BranchGalleryManager({
+  group,
+  busyKey,
+  onPublishMultiple,
+  onSetCover,
+  onReorder,
+  onReplace,
+  onRequestDelete,
+}: BranchGallerySectionProps) {
+  const b = group.branch;
+  const multiInputRef = useRef<HTMLInputElement | null>(null);
+  const replaceInputRef = useRef<HTMLInputElement | null>(null);
+  const [replacingId, setReplacingId] = useState<string | null>(null);
+  const [queued, setQueued] = useState<QueuedPreviewFile[]>([]);
+  const [batchCategory, setBatchCategory] = useState<"ac" | "non_ac" | "interior">("interior");
+  const [batchTitle, setBatchTitle] = useState("");
+  const [firstAsCover, setFirstAsCover] = useState(group.gallery.length === 0);
+
+  useEffect(() => {
+    return () => {
+      for (const item of queued) {
+        URL.revokeObjectURL(item.previewUrl);
+      }
+    };
+  }, [queued]);
+
+  const handleQueueFiles = (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    const added: QueuedPreviewFile[] = [];
+    for (let i = 0; i < Math.min(12 - queued.length, fileList.length); i++) {
+      const f = fileList.item(i);
+      if (f) {
+        added.push({
+          id: `${f.name}-${f.size}-${Date.now()}-${i}`,
+          file: f,
+          previewUrl: URL.createObjectURL(f),
+        });
+      }
+    }
+    setQueued((prev) => [...prev, ...added]);
+  };
+
+  const handleRemoveQueued = (id: string) => {
+    setQueued((prev) => {
+      const found = prev.find((q) => q.id === id);
+      if (found) URL.revokeObjectURL(found.previewUrl);
+      return prev.filter((q) => q.id !== id);
+    });
+  };
+
+  const handlePublish = async () => {
+    if (queued.length === 0) return;
+    const ok = await onPublishMultiple(
+      b.id,
+      queued.map((q) => q.file),
+      batchCategory,
+      batchTitle,
+      firstAsCover
+    );
+    if (ok) {
+      for (const item of queued) {
+        URL.revokeObjectURL(item.previewUrl);
+      }
+      setQueued([]);
+      setBatchTitle("");
+      setFirstAsCover(false);
+    }
+  };
+
+  const handleMove = (index: number, delta: -1 | 1) => {
+    const nextIdx = index + delta;
+    if (nextIdx < 0 || nextIdx >= group.gallery.length) return;
+    const ids = group.gallery.map((g) => g.id);
+    const tmp = ids[index];
+    ids[index] = ids[nextIdx];
+    ids[nextIdx] = tmp;
+    onReorder(b.id, ids);
+  };
+
+  return (
+    <div style={{ marginTop: "var(--space-4)", paddingTop: "var(--space-4)", borderTop: "1px solid var(--color-border)" }}>
+      <div className="ops-section-header" style={{ marginBottom: "12px" }}>
+        <div>
+          <strong style={{ fontSize: "1rem" }}>{b.name} Branch Gallery ({group.gallery.length} photo{group.gallery.length === 1 ? "" : "s"})</strong>
+          <p className="ops-status-note">
+            Photos added here belong strictly to {b.name} and never overwrite other branches. Preview photos before publishing, set the main branch cover photo, or reorder display order.
+          </p>
+        </div>
+        <div className="ops-inline-badges">
+          <input
+            ref={multiInputRef}
+            type="file"
+            multiple
+            accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp"
+            style={{ display: "none" }}
+            onChange={(e) => {
+              handleQueueFiles(e.target.files);
+              e.target.value = "";
+            }}
+          />
+          <Button
+            type="button"
+            variant="gold"
+            size="sm"
+            disabled={Boolean(busyKey)}
+            onClick={() => multiInputRef.current?.click()}
+          >
+            <ImagePlus size={15} aria-hidden="true" />
+            Select Photos ({queued.length}/12)
+          </Button>
+        </div>
+      </div>
+
+      {/* Preview Before Publishing Queue */}
+      {queued.length > 0 ? (
+        <div
+          className="ops-section-card"
+          style={{
+            marginBottom: "16px",
+            backgroundColor: "var(--color-surface-muted)",
+            border: "1px solid var(--palette-champagne-gold)",
+          }}
+        >
+          <div className="ops-section-header" style={{ marginBottom: "10px" }}>
+            <strong style={{ fontSize: "0.95rem" }}>Preview Before Publishing ({queued.length} ready)</strong>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={Boolean(busyKey)}
+              onClick={() => {
+                for (const q of queued) URL.revokeObjectURL(q.previewUrl);
+                setQueued([]);
+              }}
+            >
+              Clear Queue
+            </Button>
+          </div>
+          <div className="filters-grid" style={{ marginBottom: "12px" }}>
+            <div className="field-group">
+              <label htmlFor={`batch-title-${b.id}`} className="field-label">Batch Caption (Optional)</label>
+              <input
+                id={`batch-title-${b.id}`}
+                className="input"
+                placeholder={`e.g., ${b.name} Lobby & Suites`}
+                value={batchTitle}
+                onChange={(e) => setBatchTitle(e.target.value)}
+              />
+            </div>
+            <div className="field-group">
+              <label htmlFor={`batch-cat-${b.id}`} className="field-label">Category</label>
+              <select
+                id={`batch-cat-${b.id}`}
+                className="select"
+                value={batchCategory}
+                onChange={(e) => setBatchCategory(e.target.value as "ac" | "non_ac" | "interior")}
+              >
+                <option value="interior">Property / Exterior &amp; Lobby</option>
+                <option value="ac">AC Room</option>
+                <option value="non_ac">Non-AC Room</option>
+              </select>
+            </div>
+            <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "0.875rem", cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                checked={firstAsCover}
+                onChange={(e) => setFirstAsCover(e.target.checked)}
+              />
+              Set first uploaded photo as Branch Cover
+            </label>
+          </div>
+
+          <div className="grid grid-4" style={{ marginBottom: "12px" }}>
+            {queued.map((item) => (
+              <div key={item.id} style={{ position: "relative", borderRadius: "8px", overflow: "hidden", border: "1px solid var(--color-border)" }}>
+                <img src={item.previewUrl} alt={item.file.name} style={{ width: "100%", height: "110px", objectFit: "cover", display: "block" }} />
+                <button
+                  type="button"
+                  aria-label={`Remove ${item.file.name} from preview`}
+                  onClick={() => handleRemoveQueued(item.id)}
+                  style={{
+                    position: "absolute",
+                    top: "6px",
+                    right: "6px",
+                    width: "24px",
+                    height: "24px",
+                    borderRadius: "999px",
+                    border: "none",
+                    background: "rgba(15, 23, 42, 0.78)",
+                    color: "#fff",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    cursor: "pointer",
+                  }}
+                >
+                  <X size={13} />
+                </button>
+                <div style={{ padding: "4px 8px", fontSize: "0.75rem", background: "var(--color-surface)" }}>
+                  {item.file.name}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <Button
+            type="button"
+            variant="primary"
+            disabled={Boolean(busyKey)}
+            onClick={() => void handlePublish()}
+          >
+            <Upload size={15} aria-hidden="true" />
+            {busyKey === `multi:${b.id}` ? "Publishing to Branch..." : `Publish ${queued.length} Photo(s) to ${b.name}`}
+          </Button>
+        </div>
+      ) : null}
+
+      <input
+        ref={replaceInputRef}
+        type="file"
+        accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp"
+        style={{ display: "none" }}
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = "";
+          if (file && replacingId) {
+            onReplace(replacingId, file);
+          }
+          setReplacingId(null);
+        }}
+      />
+
+      {group.gallery.length === 0 ? (
+        <p className="ops-cell-secondary">No custom branch gallery photos uploaded for {b.name} yet.</p>
+      ) : (
+        <div className="grid grid-3">
+          {group.gallery.map((item, idx) => {
+            const url = resolveBackendMediaUrl(item.thumbnail_url ?? item.url);
+            return (
+              <div key={item.id} className="ops-section-card" style={{ padding: "12px", display: "flex", flexDirection: "column", gap: "8px" }}>
+                <div style={{ height: "140px", borderRadius: "8px", overflow: "hidden", position: "relative" }}>
+                  {url ? (
+                    <img src={url} alt={item.alt || item.title} style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+                  ) : null}
+                  {item.is_cover ? (
+                    <span
+                      className="badge badge-gold"
+                      style={{ position: "absolute", top: "8px", left: "8px" }}
+                    >
+                      <Star size={12} aria-hidden="true" />
+                      Main Cover
+                    </span>
+                  ) : null}
+                </div>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px" }}>
+                  <div style={{ minWidth: 0 }}>
+                    <strong style={{ fontSize: "0.875rem", display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {item.title || `Photo #${idx + 1}`}
+                    </strong>
+                    <span className="ops-cell-secondary">Order #{idx + 1} · {item.category || "interior"}</span>
+                  </div>
+                </div>
+                <div className="ops-inline-badges" style={{ gap: "6px" }}>
+                  {!item.is_cover ? (
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="sm"
+                      disabled={Boolean(busyKey)}
+                      onClick={() => onSetCover(item.id)}
+                    >
+                      <Star size={12} aria-hidden="true" />
+                      Set Cover
+                    </Button>
+                  ) : null}
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    disabled={Boolean(busyKey)}
+                    onClick={() => {
+                      setReplacingId(item.id);
+                      replaceInputRef.current?.click();
+                    }}
+                  >
+                    <RefreshCw size={12} aria-hidden="true" />
+                    Replace
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={Boolean(busyKey) || idx === 0}
+                    aria-label="Move earlier"
+                    onClick={() => handleMove(idx, -1)}
+                  >
+                    <ArrowLeft size={12} />
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={Boolean(busyKey) || idx === group.gallery.length - 1}
+                    aria-label="Move later"
+                    onClick={() => handleMove(idx, 1)}
+                  >
+                    <ArrowRight size={12} />
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="ops-btn-danger-outline"
+                    disabled={Boolean(busyKey)}
+                    onClick={() => onRequestDelete(item)}
+                  >
+                    <Trash2 size={12} aria-hidden="true" />
+                    Delete
+                  </Button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function MediaManagementPage() {
+  const [searchParams] = useSearchParams();
+  const sectionParam = searchParams.get("section");
   const { user } = useAuth();
   const { refreshMedia } = useHotelMedia();
   const isOwner = user?.role === "owner";
@@ -132,12 +502,20 @@ export function MediaManagementPage() {
     []
   );
 
+  const [selectedBranchId, setSelectedBranchId] = useState<string>("");
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [galleryTitle, setGalleryTitle] = useState("");
   const [galleryCategory, setGalleryCategory] = useState<"ac" | "non_ac" | "interior">("interior");
-  const [galleryBranchId, setGalleryBranchId] = useState<string>("");
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
+  const [deleteConfirmItem, setDeleteConfirmItem] = useState<HotelMediaAsset | null>(null);
+
+  const visibleBranchGroups = useMemo(() => {
+    const groups = overview?.branches ?? [];
+    if (!isOwner || !selectedBranchId) return groups;
+    const parsed = Number(selectedBranchId);
+    return groups.filter((g) => g.branch.id === parsed);
+  }, [overview?.branches, isOwner, selectedBranchId]);
 
   const handleUploadSlot = async (
     slotType: Exclude<HotelMediaSlotType, "gallery">,
@@ -148,11 +526,7 @@ export function MediaManagementPage() {
     setBusyKey(key);
     setFeedback(null);
     try {
-      const res = await uploadHotelMediaAsset({
-        file,
-        slotType,
-        branchId,
-      });
+      const res = await uploadHotelMediaAsset({ file, slotType, branchId });
       await Promise.all([reload(), refreshMedia()]);
       setFeedback({ type: "success", text: res.message || "Image updated and live on website." });
     } catch (err) {
@@ -186,41 +560,119 @@ export function MediaManagementPage() {
     }
   };
 
-  const handleUploadGallery = async (file: File) => {
-    const targetBranchId = isOwner
-      ? galleryBranchId
-        ? Number(galleryBranchId)
-        : null
-      : overview?.permissions.assigned_branch_id ?? user?.branch_id ?? null;
-
-    setBusyKey("gallery:upload");
+  const handlePublishMultipleBranchPhotos = async (
+    branchId: number,
+    files: File[],
+    category: "ac" | "non_ac" | "interior",
+    title: string,
+    isCoverFirst: boolean
+  ): Promise<boolean> => {
+    setBusyKey(`multi:${branchId}`);
     setFeedback(null);
     try {
-      const res = await uploadHotelMediaAsset({
-        file,
-        slotType: "gallery",
-        branchId: targetBranchId,
-        title: galleryTitle || file.name,
-        galleryCategory,
+      const res = await uploadMultipleBranchGalleryPhotos({
+        files,
+        branchId,
+        galleryCategory: category,
+        title: title || undefined,
+        isCoverFirst,
       });
-      setGalleryTitle("");
       await Promise.all([reload(), refreshMedia()]);
-      setFeedback({ type: "success", text: res.message || "Gallery photo added." });
+      setFeedback({ type: "success", text: res.message || "Branch gallery updated cleanly." });
+      return true;
     } catch (err) {
       setFeedback({
         type: "error",
-        text: err instanceof Error ? err.message : "Unable to upload gallery photo.",
+        text: err instanceof Error ? err.message : "Unable to upload branch gallery photos.",
+      });
+      return false;
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleSetCover = async (itemId: string) => {
+    setBusyKey(`cover:${itemId}`);
+    setFeedback(null);
+    try {
+      const res = await setBranchGalleryCoverPhoto(itemId);
+      await Promise.all([reload(), refreshMedia()]);
+      setFeedback({ type: "success", text: res.message });
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text: err instanceof Error ? err.message : "Unable to set cover photo.",
       });
     } finally {
       setBusyKey(null);
     }
   };
 
-  const handleDeleteGallery = async (itemId: string) => {
-    setBusyKey(`gallery:${itemId}`);
+  const handleReorder = async (branchId: number, orderedIds: string[]) => {
+    setBusyKey(`reorder:${branchId}`);
     setFeedback(null);
     try {
-      const res = await deleteHotelGalleryItem(itemId);
+      const res = await reorderBranchGalleryPhotos(branchId, orderedIds);
+      await Promise.all([reload(), refreshMedia()]);
+      setFeedback({ type: "success", text: res.message });
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text: err instanceof Error ? err.message : "Unable to reorder branch gallery.",
+      });
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleReplace = async (itemId: string, file: File) => {
+    setBusyKey(`replace:${itemId}`);
+    setFeedback(null);
+    try {
+      const res = await replaceBranchPhotoAsset(itemId, file);
+      await Promise.all([reload(), refreshMedia()]);
+      setFeedback({ type: "success", text: res.message });
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text: err instanceof Error ? err.message : "Unable to replace photo.",
+      });
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleUploadCompanyGallery = async (file: File) => {
+    setBusyKey("gallery:upload");
+    setFeedback(null);
+    try {
+      const res = await uploadHotelMediaAsset({
+        file,
+        slotType: "gallery",
+        branchId: null,
+        title: galleryTitle || file.name,
+        galleryCategory,
+      });
+      setGalleryTitle("");
+      await Promise.all([reload(), refreshMedia()]);
+      setFeedback({ type: "success", text: res.message || "Website gallery photo added." });
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text: err instanceof Error ? err.message : "Unable to upload website gallery photo.",
+      });
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleConfirmDeleteGallery = async () => {
+    if (!deleteConfirmItem) return;
+    setBusyKey(`gallery:${deleteConfirmItem.id}`);
+    setFeedback(null);
+    try {
+      const res = await deleteHotelGalleryItem(deleteConfirmItem.id);
+      setDeleteConfirmItem(null);
       await Promise.all([reload(), refreshMedia()]);
       setFeedback({ type: "success", text: res.message });
     } catch (err) {
@@ -233,17 +685,7 @@ export function MediaManagementPage() {
     }
   };
 
-  const allGalleryItems: Array<HotelMediaAsset & { scopeLabel: string }> = [];
-  if (overview) {
-    for (const item of overview.company_gallery ?? []) {
-      allGalleryItems.push({ ...item, scopeLabel: "Hotel H Grand (Company-Wide)" });
-    }
-    for (const grp of overview.branches ?? []) {
-      for (const item of grp.gallery ?? []) {
-        allGalleryItems.push({ ...item, scopeLabel: grp.branch.name });
-      }
-    }
-  }
+  const showCompanyContentFirst = sectionParam === "content";
 
   return (
     <section className="section">
@@ -251,13 +693,19 @@ export function MediaManagementPage() {
         <div className="section-header-row">
           <div className="section-header" style={{ marginBottom: 0 }}>
             <span className="eyebrow">
-              {isOwner ? "Executive Branding & Media" : "Branch Photography"}
+              {isOwner ? "Website & Branch Photography" : "Branch Photography"}
             </span>
-            <h1>{isOwner ? "Branding & Photo Management" : "Branch Room & Gallery Photos"}</h1>
+            <h1>
+              {showCompanyContentFirst
+                ? "Website Content, Branding & Showcase"
+                : isOwner
+                  ? "Branch Photos & Website Media"
+                  : "Branch Room & Gallery Photos"}
+            </h1>
             <p style={{ maxWidth: "66ch" }}>
               {isOwner
-                ? "Manage the website company logo, branch property photos, AC & Non-AC room imagery, and gallery photos across all branches. Changes publish immediately upon upload."
-                : "Upload, replace, or remove AC room, Non-AC room, and gallery photographs for your assigned branch."}
+                ? "Select any branch to upload multiple branch photos with preview, pick its main cover image, reorder galleries, replace photos safely, or manage company-wide branding."
+                : "Upload, preview, reorder, replace, or remove room and gallery photographs strictly for your assigned branch."}
             </p>
           </div>
           <span className={`badge ${isOwner ? "badge-gold" : "badge-navy"}`}>
@@ -280,13 +728,109 @@ export function MediaManagementPage() {
         ) : null}
 
         {loading && !overview ? <LoadingState label="Loading media configuration..." /> : null}
-
         {!loading && error ? (
           <ErrorState title="Could not load media management" message={error} onRetry={reload} />
         ) : null}
 
         {overview ? (
           <div className="ops-dashboard-stack">
+            {isOwner && !showCompanyContentFirst ? (
+              <div className="filter-bar">
+                <div className="field-group" style={{ minWidth: "260px" }}>
+                  <label htmlFor="media-branch-selector" className="field-label">Select Branch to Manage</label>
+                  <select
+                    id="media-branch-selector"
+                    className="select"
+                    value={selectedBranchId}
+                    onChange={(e) => setSelectedBranchId(e.target.value)}
+                  >
+                    <option value="">All Branches ({overview.branches.length})</option>
+                    {overview.branches.map((grp) => (
+                      <option key={grp.branch.id} value={String(grp.branch.id)}>
+                        {grp.branch.name} ({grp.branch.code})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            ) : null}
+
+            {!showCompanyContentFirst ? (
+              visibleBranchGroups.map((group) => {
+                const b = group.branch;
+                const defaultBranchMedia = getBranchMedia(b);
+                const defaultAcMedia = getCategoryRoomMedia(true, b);
+                const defaultNonAcMedia = getCategoryRoomMedia(false, b);
+
+                return (
+                  <section key={b.id} className="ops-section-card" aria-label={`${b.name} photos`}>
+                    <div className="ops-section-header">
+                      <div className="ops-section-title-group">
+                        <span className="eyebrow">{b.code} · {b.city}</span>
+                        <h2 style={{ fontSize: "1.25rem" }}>{b.name} Branch &amp; Room Photos</h2>
+                        <p className="ops-status-note">
+                          PNG, JPG, or WEBP up to 5 MB (minimum 320×200px). Existing image stays intact until replacement finishes cleanly.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-3">
+                      {overview.permissions.can_manage_branch_photo ? (
+                        <PhotoSlotCard
+                          title="Primary Branch Exterior Slot"
+                          subtitle="Default branch hero photo on Branches cards"
+                          currentUrl={
+                            resolveBackendMediaUrl(group.cover_photo?.url ?? group.branch_photo?.url) ??
+                            defaultBranchMedia.src
+                          }
+                          isCustom={Boolean(group.cover_photo || group.branch_photo)}
+                          slotType="branch_photo"
+                          branchId={b.id}
+                          busyKey={busyKey}
+                          onUpload={handleUploadSlot}
+                          onDelete={handleDeleteSlot}
+                        />
+                      ) : null}
+
+                      <PhotoSlotCard
+                        title="AC Room Photo"
+                        subtitle="Displayed on AC category listing & details"
+                        currentUrl={resolveBackendMediaUrl(group.ac_room?.url) ?? defaultAcMedia.src}
+                        isCustom={Boolean(group.ac_room)}
+                        slotType="ac_room"
+                        branchId={b.id}
+                        busyKey={busyKey}
+                        onUpload={handleUploadSlot}
+                        onDelete={handleDeleteSlot}
+                      />
+
+                      <PhotoSlotCard
+                        title="Non-AC Room Photo"
+                        subtitle="Displayed on Non-AC category listing & details"
+                        currentUrl={resolveBackendMediaUrl(group.non_ac_room?.url) ?? defaultNonAcMedia.src}
+                        isCustom={Boolean(group.non_ac_room)}
+                        slotType="non_ac_room"
+                        branchId={b.id}
+                        busyKey={busyKey}
+                        onUpload={handleUploadSlot}
+                        onDelete={handleDeleteSlot}
+                      />
+                    </div>
+
+                    <BranchGalleryManager
+                      group={group}
+                      busyKey={busyKey}
+                      onPublishMultiple={handlePublishMultipleBranchPhotos}
+                      onSetCover={(id) => void handleSetCover(id)}
+                      onReorder={(bId, ids) => void handleReorder(bId, ids)}
+                      onReplace={(id, f) => void handleReplace(id, f)}
+                      onRequestDelete={(item) => setDeleteConfirmItem(item)}
+                    />
+                  </section>
+                );
+              })
+            ) : null}
+
             {overview.permissions.can_manage_logo ? (
               <section className="ops-section-card" aria-labelledby="branding-logo-heading">
                 <div className="ops-section-header">
@@ -296,8 +840,7 @@ export function MediaManagementPage() {
                       Website &amp; Company Logo
                     </h2>
                     <p className="ops-status-note">
-                      PNG, JPG, or WEBP up to 5 MB (minimum 64×64px). Shown in navigation, footer,
-                      and booking checkout.
+                      PNG, JPG, or WEBP up to 5 MB (minimum 64×64px). Shown in navigation, footer, and booking checkout.
                     </p>
                   </div>
                 </div>
@@ -305,9 +848,7 @@ export function MediaManagementPage() {
                   <PhotoSlotCard
                     title="HotelHGrand Official Logo"
                     subtitle="Displayed across public site & executive portals"
-                    currentUrl={
-                      resolveBackendMediaUrl(overview.logo?.url) ?? HOTEL_BRAND_ASSETS.logo
-                    }
+                    currentUrl={resolveBackendMediaUrl(overview.logo?.url) ?? HOTEL_BRAND_ASSETS.logo}
                     isCustom={Boolean(overview.logo)}
                     slotType="logo"
                     busyKey={busyKey}
@@ -318,217 +859,135 @@ export function MediaManagementPage() {
               </section>
             ) : null}
 
-            {overview.branches.map((group) => {
-              const b = group.branch;
-              const defaultBranchMedia = getBranchMedia(b);
-              const defaultAcMedia = getCategoryRoomMedia(true, b);
-              const defaultNonAcMedia = getCategoryRoomMedia(false, b);
-
-              return (
-                <section key={b.id} className="ops-section-card" aria-label={`${b.name} photos`}>
-                  <div className="ops-section-header">
-                    <div className="ops-section-title-group">
-                      <span className="eyebrow">{b.code} · {b.city}</span>
-                      <h2 style={{ fontSize: "1.25rem" }}>{b.name} Room &amp; Property Photos</h2>
-                      <p className="ops-status-note">
-                        PNG, JPG, or WEBP up to 5 MB (minimum 320×200px). Existing image stays intact
-                        if a replacement fails validation.
-                      </p>
-                    </div>
+            {overview.permissions.can_manage_company_gallery ? (
+              <section className="ops-section-card" aria-labelledby="company-gallery-heading">
+                <div className="ops-section-header">
+                  <div className="ops-section-title-group">
+                    <span className="eyebrow">Website Showcase</span>
+                    <h2 id="company-gallery-heading" style={{ fontSize: "1.25rem" }}>
+                      Company-Wide Website Gallery
+                    </h2>
+                    <p className="ops-status-note">
+                      Add brand-level photos featured across public homepage and showcase strips. For branch-specific photos, use each branch&apos;s gallery above.
+                    </p>
                   </div>
-
-                  <div className="grid grid-3">
-                    {overview.permissions.can_manage_branch_photo ? (
-                      <PhotoSlotCard
-                        title="Branch Property Photo"
-                        subtitle="Displayed on Branches page & branch cards"
-                        currentUrl={
-                          resolveBackendMediaUrl(group.branch_photo?.url) ?? defaultBranchMedia.src
-                        }
-                        isCustom={Boolean(group.branch_photo)}
-                        slotType="branch_photo"
-                        branchId={b.id}
-                        busyKey={busyKey}
-                        onUpload={handleUploadSlot}
-                        onDelete={handleDeleteSlot}
-                      />
-                    ) : null}
-
-                    <PhotoSlotCard
-                      title="AC Room Photo"
-                      subtitle="Displayed on AC category listing & details"
-                      currentUrl={resolveBackendMediaUrl(group.ac_room?.url) ?? defaultAcMedia.src}
-                      isCustom={Boolean(group.ac_room)}
-                      slotType="ac_room"
-                      branchId={b.id}
-                      busyKey={busyKey}
-                      onUpload={handleUploadSlot}
-                      onDelete={handleDeleteSlot}
-                    />
-
-                    <PhotoSlotCard
-                      title="Non-AC Room Photo"
-                      subtitle="Displayed on Non-AC category listing & details"
-                      currentUrl={
-                        resolveBackendMediaUrl(group.non_ac_room?.url) ?? defaultNonAcMedia.src
-                      }
-                      isCustom={Boolean(group.non_ac_room)}
-                      slotType="non_ac_room"
-                      branchId={b.id}
-                      busyKey={busyKey}
-                      onUpload={handleUploadSlot}
-                      onDelete={handleDeleteSlot}
-                    />
-                  </div>
-                </section>
-              );
-            })}
-
-            <section className="ops-section-card" aria-labelledby="gallery-upload-heading">
-              <div className="ops-section-header">
-                <div className="ops-section-title-group">
-                  <span className="eyebrow">Public Photo Gallery</span>
-                  <h2 id="gallery-upload-heading" style={{ fontSize: "1.25rem" }}>
-                    Gallery Photos
-                  </h2>
-                  <p className="ops-status-note">
-                    {isOwner
-                      ? "Add gallery photos for any branch or company-wide hospitality showcase."
-                      : "Upload gallery photos scoped strictly to your assigned branch."}
-                  </p>
-                </div>
-              </div>
-
-              <div className="filters-grid" style={{ marginBottom: "18px" }}>
-                <div className="field-group">
-                  <label htmlFor="media-gallery-title" className="field-label">
-                    Photo Title / Caption
-                  </label>
-                  <input
-                    id="media-gallery-title"
-                    type="text"
-                    className="input"
-                    placeholder="e.g., Executive AC Suite"
-                    value={galleryTitle}
-                    onChange={(e) => setGalleryTitle(e.target.value)}
-                  />
                 </div>
 
-                <div className="field-group">
-                  <label htmlFor="media-gallery-cat" className="field-label">
-                    Category
-                  </label>
-                  <select
-                    id="media-gallery-cat"
-                    className="select"
-                    value={galleryCategory}
-                    onChange={(e) =>
-                      setGalleryCategory(e.target.value as "ac" | "non_ac" | "interior")
-                    }
-                  >
-                    <option value="ac">AC Room</option>
-                    <option value="non_ac">Non-AC Room</option>
-                    <option value="interior">Property / Interior</option>
-                  </select>
-                </div>
-
-                {isOwner ? (
+                <div className="filters-grid" style={{ marginBottom: "18px" }}>
                   <div className="field-group">
-                    <label htmlFor="media-gallery-branch" className="field-label">
-                      Branch Assignment
-                    </label>
+                    <label htmlFor="media-gallery-title" className="field-label">Photo Title / Caption</label>
+                    <input
+                      id="media-gallery-title"
+                      type="text"
+                      className="input"
+                      placeholder="e.g., Executive Reception Lounge"
+                      value={galleryTitle}
+                      onChange={(e) => setGalleryTitle(e.target.value)}
+                    />
+                  </div>
+                  <div className="field-group">
+                    <label htmlFor="media-gallery-cat" className="field-label">Category</label>
                     <select
-                      id="media-gallery-branch"
+                      id="media-gallery-cat"
                       className="select"
-                      value={galleryBranchId}
-                      onChange={(e) => setGalleryBranchId(e.target.value)}
+                      value={galleryCategory}
+                      onChange={(e) => setGalleryCategory(e.target.value as "ac" | "non_ac" | "interior")}
                     >
-                      <option value="">Company-Wide Showcase</option>
-                      {overview.branches.map((grp) => (
-                        <option key={grp.branch.id} value={grp.branch.id}>
-                          {grp.branch.name}
-                        </option>
-                      ))}
+                      <option value="interior">Property / Interior</option>
+                      <option value="ac">AC Room</option>
+                      <option value="non_ac">Non-AC Room</option>
                     </select>
                   </div>
-                ) : null}
+                  <div className="filters-actions">
+                    <input
+                      ref={galleryInputRef}
+                      type="file"
+                      accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp"
+                      style={{ display: "none" }}
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = "";
+                        if (file) void handleUploadCompanyGallery(file);
+                      }}
+                    />
+                    <Button
+                      type="button"
+                      variant="gold"
+                      disabled={Boolean(busyKey)}
+                      onClick={() => galleryInputRef.current?.click()}
+                    >
+                      <ImagePlus size={16} aria-hidden="true" />
+                      {busyKey === "gallery:upload" ? "Uploading..." : "Upload Website Photo"}
+                    </Button>
+                  </div>
+                </div>
 
-                <div className="filters-actions">
-                  <input
-                    ref={galleryInputRef}
-                    type="file"
-                    accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp"
-                    style={{ display: "none" }}
-                    onChange={(e) => {
-                      const file = e.target.files?.[0];
-                      e.target.value = "";
-                      if (file) {
-                        void handleUploadGallery(file);
-                      }
-                    }}
+                {(overview.company_gallery?.length ?? 0) === 0 ? (
+                  <EmptyState
+                    icon={<Camera size={22} />}
+                    title="No custom company gallery photos uploaded yet"
+                    message="Built-in verified property photography continues displaying on the public showcase until custom photos are added."
                   />
-                  <Button
-                    type="button"
-                    variant="gold"
-                    disabled={Boolean(busyKey)}
-                    onClick={() => galleryInputRef.current?.click()}
-                  >
-                    <ImagePlus size={16} aria-hidden="true" />
-                    {busyKey === "gallery:upload" ? "Uploading..." : "Upload Gallery Photo"}
+                ) : (
+                  <div className="grid grid-3">
+                    {overview.company_gallery.map((item) => {
+                      const resolved = resolveBackendMediaUrl(item.thumbnail_url ?? item.url);
+                      return (
+                        <div key={item.id} className="ops-section-card" style={{ padding: "12px" }}>
+                          <div style={{ height: "150px", borderRadius: "8px", overflow: "hidden", marginBottom: "10px" }}>
+                            {resolved ? (
+                              <img src={resolved} alt={item.alt || item.title} style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+                            ) : null}
+                          </div>
+                          <div className="override-card-top">
+                            <div>
+                              <strong style={{ fontSize: "0.9rem" }}>{item.title || "Gallery Photo"}</strong>
+                              <div className="rate-subtext">Hotel H Grand Website</div>
+                            </div>
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              size="sm"
+                              disabled={Boolean(busyKey)}
+                              onClick={() => setDeleteConfirmItem(item)}
+                            >
+                              <Trash2 size={13} aria-hidden="true" />
+                              Delete
+                            </Button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            ) : null}
+          </div>
+        ) : null}
+
+        {/* Delete Photo Confirmation Modal */}
+        {deleteConfirmItem ? (
+          <div className="modal-backdrop" role="presentation" onClick={(e) => { if (e.target === e.currentTarget && !busyKey) setDeleteConfirmItem(null); }}>
+            <div className="modal-dialog modal-dialog-md" role="dialog" aria-modal="true" aria-labelledby="delete-photo-title">
+              <div className="modal-header">
+                <div>
+                  <span className="eyebrow">Confirm Removal</span>
+                  <h2 id="delete-photo-title" style={{ fontSize: "1.25rem" }}>Delete Photo?</h2>
+                </div>
+                <button type="button" className="icon-btn" onClick={() => setDeleteConfirmItem(null)} disabled={Boolean(busyKey)} aria-label="Close">&times;</button>
+              </div>
+              <div className="modal-body">
+                <p className="ops-status-note">
+                  Are you sure you want to permanently remove <strong>{deleteConfirmItem.title || "this photo"}</strong> from the gallery?
+                </p>
+                <div className="modal-footer">
+                  <Button type="button" variant="ghost" onClick={() => setDeleteConfirmItem(null)} disabled={Boolean(busyKey)}>Cancel</Button>
+                  <Button type="button" variant="secondary" className="ops-btn-danger" onClick={() => void handleConfirmDeleteGallery()} disabled={Boolean(busyKey)}>
+                    {busyKey === `gallery:${deleteConfirmItem.id}` ? "Deleting..." : "Confirm Delete Photo"}
                   </Button>
                 </div>
               </div>
-
-              {allGalleryItems.length === 0 ? (
-                <EmptyState
-                  icon={<Camera size={22} />}
-                  title="No custom gallery photos uploaded yet"
-                  message="Built-in verified property photography continues displaying on the public gallery until custom photos are added."
-                />
-              ) : (
-                <div className="grid grid-3">
-                  {allGalleryItems.map((item) => {
-                    const resolved = resolveBackendMediaUrl(item.url);
-                    return (
-                      <div key={item.id} className="ops-section-card" style={{ padding: "12px" }}>
-                        <div
-                          style={{
-                            height: "150px",
-                            borderRadius: "8px",
-                            overflow: "hidden",
-                            marginBottom: "10px",
-                          }}
-                        >
-                          {resolved ? (
-                            <img
-                              src={resolved}
-                              alt={item.alt || item.title}
-                              style={{ width: "100%", height: "100%", objectFit: "cover" }}
-                            />
-                          ) : null}
-                        </div>
-                        <div className="override-card-top">
-                          <div>
-                            <strong style={{ fontSize: "0.9rem" }}>{item.title || "Gallery Photo"}</strong>
-                            <div className="rate-subtext">{item.scopeLabel}</div>
-                          </div>
-                          <Button
-                            type="button"
-                            variant="secondary"
-                            size="sm"
-                            disabled={Boolean(busyKey)}
-                            onClick={() => void handleDeleteGallery(item.id)}
-                          >
-                            <Trash2 size={13} aria-hidden="true" />
-                            Delete
-                          </Button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </section>
+            </div>
           </div>
         ) : null}
       </div>

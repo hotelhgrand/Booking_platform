@@ -581,7 +581,8 @@ class TestGuestBookingsAndNotifications(unittest.TestCase):
         self.assertIn("FOR UPDATE", room_sql)
         self.assertIn("FOR UPDATE", booking_pk_sql)
 
-        ci = datetime(2026, 12, 24, 10, 0, tzinfo=timezone.utc)
+        ci = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=1)
+        ci = ci.replace(hour=10, minute=0, second=0)
         co = ci + timedelta(hours=2)
 
         # 2. Verify Room -> Booking lock call order on public guest booking and interleaved conflict race
@@ -615,7 +616,7 @@ class TestGuestBookingsAndNotifications(unittest.TestCase):
                     "check_out_at": co.isoformat(),
                 },
             )
-        self.assertEqual(ok.status_code, 201)
+        self.assertEqual(ok.status_code, 201, f"Response body: {ok.get_json()}")
         self.assertEqual(
             call_order,
             [

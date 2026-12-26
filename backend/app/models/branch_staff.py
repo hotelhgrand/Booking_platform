@@ -20,9 +20,10 @@ STAFF_JOB_ROLES = (
     "Other",
 )
 
-STAFF_EMPLOYMENT_STATUSES = ("active", "inactive")
+STAFF_EMPLOYMENT_STATUSES = ("active", "inactive", "terminated")
 ATTENDANCE_STATUSES = ("present", "absent", "half_day", "leave")
 SALARY_PAYMENT_METHODS = ("Cash", "UPI", "Bank Transfer", "Card", "Cheque")
+SALARY_ENTRY_STATUSES = ("recorded", "voided", "corrected")
 
 _PAY_PERIOD_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 
@@ -33,7 +34,7 @@ class BranchStaff(TimestampMixin, db.Model):
     __tablename__ = "branch_staff"
     __table_args__ = (
         CheckConstraint(
-            "employment_status IN ('active', 'inactive')",
+            "employment_status IN ('active', 'inactive', 'terminated')",
             name="ck_branch_staff_employment_status_valid",
         ),
         CheckConstraint("monthly_salary >= 0", name="ck_branch_staff_salary_non_negative"),
@@ -77,6 +78,20 @@ class BranchStaff(TimestampMixin, db.Model):
         db.Boolean, nullable=False, default=False, server_default=sa.false()
     )
     notes = db.Column(db.Text, nullable=True)
+    status_reason = db.Column(db.String(500), nullable=True)
+    deactivated_at = db.Column(db.DateTime(timezone=True), nullable=True)
+    deactivated_by = db.Column(
+        db.Integer,
+        db.ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    terminated_at = db.Column(db.DateTime(timezone=True), nullable=True)
+    termination_date = db.Column(db.Date, nullable=True)
+    terminated_by = db.Column(
+        db.Integer,
+        db.ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     created_by = db.Column(
         db.Integer,
         db.ForeignKey("users.id", ondelete="RESTRICT"),
@@ -86,6 +101,8 @@ class BranchStaff(TimestampMixin, db.Model):
 
     branch = db.relationship("Branch", foreign_keys=[branch_id], lazy="select")
     creator = db.relationship("User", foreign_keys=[created_by], lazy="select")
+    deactivated_by_user = db.relationship("User", foreign_keys=[deactivated_by], lazy="select")
+    terminated_by_user = db.relationship("User", foreign_keys=[terminated_by], lazy="select")
     attendance_records = db.relationship(
         "StaffAttendance",
         back_populates="staff",
@@ -140,7 +157,7 @@ class BranchStaff(TimestampMixin, db.Model):
 
         status_val = self.employment_status or ("active" if self.is_active is not False else "inactive")
         if status_val not in STAFF_EMPLOYMENT_STATUSES:
-            raise ValueError("employment_status must be 'active' or 'inactive'.")
+            raise ValueError(f"employment_status must be one of {STAFF_EMPLOYMENT_STATUSES}.")
         self.employment_status = status_val
         self.is_active = status_val == "active"
 
@@ -219,6 +236,10 @@ class StaffSalaryPayment(TimestampMixin, db.Model):
     __tablename__ = "staff_salary_payments"
     __table_args__ = (
         CheckConstraint("amount > 0", name="ck_staff_salary_payments_amount_positive"),
+        CheckConstraint(
+            "entry_status IN ('recorded', 'voided', 'corrected')",
+            name="ck_staff_salary_payments_entry_status_valid",
+        ),
         Index("ix_staff_salary_branch_period", "branch_id", "pay_period"),
     )
 
@@ -247,6 +268,25 @@ class StaffSalaryPayment(TimestampMixin, db.Model):
         db.ForeignKey("users.id", ondelete="RESTRICT"),
         nullable=False,
     )
+    entry_status = db.Column(
+        db.String(20),
+        nullable=False,
+        default="recorded",
+        server_default="recorded",
+        index=True,
+    )
+    void_reason = db.Column(db.String(500), nullable=True)
+    voided_by = db.Column(
+        db.Integer,
+        db.ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    voided_at = db.Column(db.DateTime(timezone=True), nullable=True)
+    corrected_from_payment_id = db.Column(
+        db.Integer,
+        db.ForeignKey("staff_salary_payments.id", ondelete="SET NULL"),
+        nullable=True,
+    )
 
     branch = db.relationship("Branch", foreign_keys=[branch_id], lazy="select")
     staff = db.relationship(
@@ -256,6 +296,7 @@ class StaffSalaryPayment(TimestampMixin, db.Model):
         lazy="select",
     )
     recorder = db.relationship("User", foreign_keys=[recorded_by], lazy="select")
+    voider = db.relationship("User", foreign_keys=[voided_by], lazy="select")
 
     def validate(self, session=None) -> None:
         if not self.pay_period or not _PAY_PERIOD_RE.fullmatch(str(self.pay_period).strip()):

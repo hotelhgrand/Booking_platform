@@ -190,9 +190,14 @@ export async function fetchBooking(
   return data.booking;
 }
 
-export async function createBooking(payload: CreateBookingPayload): Promise<StaffBooking> {
+export async function createBooking(
+  payload: CreateBookingPayload,
+  idempotencyKey?: string | null
+): Promise<StaffBooking> {
+  const cleanedKey = typeof idempotencyKey === "string" ? idempotencyKey.trim() : "";
   const data = await apiPost<BookingMutationResponse>("/bookings", payload, {
     auth: true,
+    ...(cleanedKey ? { headers: { "Idempotency-Key": cleanedKey } } : {}),
   });
   return data.booking;
 }
@@ -228,8 +233,11 @@ export async function cancelBooking(
   return transitionBooking(bookingId, "cancel", body);
 }
 
-export async function markBookingNoShow(bookingId: number): Promise<StaffBooking> {
-  return transitionBooking(bookingId, "no-show");
+export async function markBookingNoShow(
+  bookingId: number,
+  options?: { reason?: string; enforce_cutoff?: boolean }
+): Promise<StaffBooking> {
+  return transitionBooking(bookingId, "no-show", options);
 }
 
 /* -------------------------------------------------------------------------- */

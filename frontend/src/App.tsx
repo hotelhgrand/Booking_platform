@@ -17,6 +17,7 @@ import { GuestConfirmationPage } from "./pages/GuestConfirmationPage";
 import { GuestPaymentPage } from "./pages/GuestPaymentPage";
 import { HomePage } from "./pages/HomePage";
 import { ManagerLoginPage, OwnerLoginPage } from "./pages/LoginPage";
+import { AcceptOwnerInvitePage } from "./pages/AcceptOwnerInvitePage";
 import { MediaManagementPage } from "./pages/MediaManagementPage";
 import { NotFoundPage } from "./pages/NotFoundPage";
 import { OperationsPage } from "./pages/OperationsPage";
@@ -71,7 +72,9 @@ export function App() {
                 element={<GuestConfirmationPage />}
               />
               <Route path="/owner/login" element={<OwnerLoginPage />} />
+              <Route path="/accept-owner-invite" element={<AcceptOwnerInvitePage />} />
               <Route path="/manager/login" element={<ManagerLoginPage />} />
+              <Route path="/receptionist/login" element={<ManagerLoginPage />} />
               <Route
                 path="/manage/operations"
                 element={
@@ -91,7 +94,7 @@ export function App() {
               <Route
                 path="/manage/finance"
                 element={
-                  <ProtectedRoute allowedRoles={STAFF_ROLES}>
+                  <ProtectedRoute allowedRoles={OWNER_ROLES}>
                     <BranchFinancePage />
                   </ProtectedRoute>
                 }
@@ -99,7 +102,7 @@ export function App() {
               <Route
                 path="/manage/team"
                 element={
-                  <ProtectedRoute allowedRoles={STAFF_ROLES}>
+                  <ProtectedRoute allowedRoles={OWNER_ROLES}>
                     <TeamManagementPage />
                   </ProtectedRoute>
                 }
@@ -107,7 +110,7 @@ export function App() {
               <Route
                 path="/manage/media"
                 element={
-                  <ProtectedRoute allowedRoles={STAFF_ROLES}>
+                  <ProtectedRoute allowedRoles={OWNER_ROLES}>
                     <MediaManagementPage />
                   </ProtectedRoute>
                 }

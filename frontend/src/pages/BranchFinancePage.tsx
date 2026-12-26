@@ -406,39 +406,63 @@ export function BranchFinancePage() {
             {isOwner && summaryData.branch_comparison.length > 0 ? (
               <div className="ops-section-card">
                 <span className="eyebrow">Owner Executive View</span>
-                <h2 style={{ fontSize: "1.2rem", marginBottom: "var(--space-3)" }}>
+                <h2 style={{ fontSize: "1.15rem" }}>
                   Branch-Wise Income, Expenditure &amp; P&amp;L Comparison
                 </h2>
-                <div className="table-scroll">
-                  <table className="data-table">
-                    <thead>
-                      <tr>
-                        <th>Branch</th>
-                        <th>Net Income</th>
-                        <th>Branch Expenses</th>
-                        <th>Net P&amp;L</th>
-                        <th>Margin</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {summaryData.branch_comparison.map((row) => (
-                        <tr key={row.branch_id}>
-                          <td>
-                            <strong>{row.branch_name}</strong>{" "}
-                            <span className="ops-cell-secondary">({row.branch_code})</span>
-                          </td>
-                          <td>{formatInr(row.net_revenue)}</td>
-                          <td>{formatInr(row.branch_expenses)}</td>
-                          <td>
-                            <strong style={{ color: row.net_profit_loss >= 0 ? "var(--color-success)" : "var(--color-danger)" }}>
-                              {formatInr(row.net_profit_loss)}
-                            </strong>
-                          </td>
-                          <td>{row.profit_margin_percent !== null ? `${row.profit_margin_percent}%` : "N/A"}</td>
+                <div className="ops-table-card ops-desktop-table-only">
+                  <div className="ops-table-wrap">
+                    <table className="ops-table ops-table-compact">
+                      <thead>
+                        <tr>
+                          <th>Branch</th>
+                          <th>Net Income</th>
+                          <th>Branch Expenses</th>
+                          <th>Net P&amp;L</th>
+                          <th>Margin</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                      </thead>
+                      <tbody>
+                        {summaryData.branch_comparison.map((row) => (
+                          <tr key={row.branch_id}>
+                            <td>
+                              <strong>{row.branch_name}</strong>{" "}
+                              <span className="ops-cell-secondary">({row.branch_code})</span>
+                            </td>
+                            <td>{formatInr(row.net_revenue)}</td>
+                            <td>{formatInr(row.branch_expenses)}</td>
+                            <td>
+                              <strong style={{ color: row.net_profit_loss >= 0 ? "var(--color-success)" : "var(--color-danger)" }}>
+                                {formatInr(row.net_profit_loss)}
+                              </strong>
+                            </td>
+                            <td>{row.profit_margin_percent !== null ? `${row.profit_margin_percent}%` : "N/A"}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+                <div className="ops-mobile-list" role="list" aria-label="Branch comparison">
+                  {summaryData.branch_comparison.map((row) => (
+                    <article key={row.branch_id} className="ops-mobile-row-card" role="listitem">
+                      <div className="ops-mobile-row-header">
+                        <strong>{row.branch_name}</strong>
+                        <strong style={{ color: row.net_profit_loss >= 0 ? "var(--color-success)" : "var(--color-danger)" }}>
+                          {formatInr(row.net_profit_loss)}
+                        </strong>
+                      </div>
+                      <div className="ops-mobile-meta-grid">
+                        <div>
+                          <span className="ops-cell-secondary">Income</span>
+                          <div style={{ fontWeight: 600 }}>{formatInr(row.net_revenue)}</div>
+                        </div>
+                        <div>
+                          <span className="ops-cell-secondary">Expenses</span>
+                          <div style={{ fontWeight: 600 }}>{formatInr(row.branch_expenses)}</div>
+                        </div>
+                      </div>
+                    </article>
+                  ))}
                 </div>
               </div>
             ) : null}
@@ -449,35 +473,57 @@ export function BranchFinancePage() {
                 <div className="ops-section-header">
                   <div>
                     <span className="eyebrow">Receivables</span>
-                    <h2 style={{ fontSize: "1.2rem" }}>Pending Booking Balances</h2>
+                    <h2 style={{ fontSize: "1.15rem" }}>Pending Booking Balances</h2>
                   </div>
                   <Wallet size={18} aria-hidden="true" />
                 </div>
-                <div className="table-scroll">
-                  <table className="data-table">
-                    <thead>
-                      <tr>
-                        <th>Booking Ref</th>
-                        <th>Room</th>
-                        <th>Status</th>
-                        <th>Total</th>
-                        <th>Paid</th>
-                        <th>Outstanding</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {summaryData.pending_payments.items.map((item) => (
-                        <tr key={item.booking_id}>
-                          <td className="ops-cell-mono">{item.booking_reference}</td>
-                          <td>{item.room_number ? `Room ${item.room_number}` : "Auto"}</td>
-                          <td><span className="badge badge-warning">{item.status}</span></td>
-                          <td>{formatInr(item.total_amount)}</td>
-                          <td>{formatInr(item.paid_amount)}</td>
-                          <td><strong>{formatInr(item.outstanding_balance)}</strong></td>
+                <div className="ops-table-card ops-desktop-table-only">
+                  <div className="ops-table-wrap">
+                    <table className="ops-table ops-table-compact">
+                      <thead>
+                        <tr>
+                          <th>Booking Ref</th>
+                          <th>Room</th>
+                          <th>Status</th>
+                          <th>Total</th>
+                          <th>Paid</th>
+                          <th>Outstanding</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                      </thead>
+                      <tbody>
+                        {summaryData.pending_payments.items.map((item) => (
+                          <tr key={item.booking_id}>
+                            <td className="ops-cell-mono">{item.booking_reference}</td>
+                            <td>{item.room_number ? `Room ${item.room_number}` : "Auto"}</td>
+                            <td><span className="badge badge-warning">{item.status}</span></td>
+                            <td>{formatInr(item.total_amount)}</td>
+                            <td>{formatInr(item.paid_amount)}</td>
+                            <td><strong>{formatInr(item.outstanding_balance)}</strong></td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+                <div className="ops-mobile-list" role="list" aria-label="Pending receivables">
+                  {summaryData.pending_payments.items.map((item) => (
+                    <article key={item.booking_id} className="ops-mobile-row-card" role="listitem">
+                      <div className="ops-mobile-row-header">
+                        <span className="ops-cell-mono">{item.booking_reference}</span>
+                        <span className="badge badge-warning">{item.status}</span>
+                      </div>
+                      <div className="ops-mobile-meta-grid">
+                        <div>
+                          <span className="ops-cell-secondary">Paid / Total</span>
+                          <div>{formatInr(item.paid_amount)} / {formatInr(item.total_amount)}</div>
+                        </div>
+                        <div>
+                          <span className="ops-cell-secondary">Due</span>
+                          <strong>{formatInr(item.outstanding_balance)}</strong>
+                        </div>
+                      </div>
+                    </article>
+                  ))}
                 </div>
               </div>
             ) : null}
@@ -487,22 +533,22 @@ export function BranchFinancePage() {
               <div className="ops-section-header">
                 <div>
                   <span className="eyebrow">Audit Ledger</span>
-                  <h2 style={{ fontSize: "1.2rem" }}>Branch Expenses</h2>
+                  <h2 style={{ fontSize: "1.15rem" }}>Branch Expenses</h2>
                 </div>
-                <div className="ops-inline-badges">
+                <div className="ops-inline-badges" style={{ width: "100%", maxWidth: "420px" }}>
                   <input
                     type="search"
                     className="input"
                     value={searchTerm}
                     onChange={(e) => setSearchTerm(e.target.value)}
                     placeholder="Search expense or vendor..."
-                    style={{ maxWidth: "220px", minHeight: "36px", padding: "6px 12px" }}
+                    style={{ flex: 1, minWidth: "140px", minHeight: "36px", padding: "6px 12px" }}
                   />
                   <select
                     className="select"
                     value={categoryFilter}
                     onChange={(e) => setCategoryFilter(e.target.value)}
-                    style={{ maxWidth: "180px", minHeight: "36px", padding: "6px 10px" }}
+                    style={{ flex: 1, minWidth: "140px", minHeight: "36px", padding: "6px 10px" }}
                   >
                     <option value="">All Categories</option>
                     {(expensesState.data?.categories ?? []).map((cat) => (
@@ -521,37 +567,60 @@ export function BranchFinancePage() {
                   message="Use Record Branch Expense to log branch expenditures with audit history."
                 />
               ) : (
-                <div className="table-scroll">
-                  <table className="data-table">
-                    <thead>
-                      <tr>
-                        <th>Date</th>
-                        <th>Expense</th>
-                        <th>Category</th>
-                        {isOwner ? <th>Branch</th> : null}
-                        <th>Method</th>
-                        <th>Amount</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {expensesState.data!.expenses.map((exp) => (
-                        <tr key={exp.id}>
-                          <td>{exp.expense_date}</td>
-                          <td>
-                            <strong>{exp.expense_name}</strong>
-                            {exp.vendor_name ? (
-                              <div className="ops-cell-secondary">Vendor: {exp.vendor_name}</div>
-                            ) : null}
-                          </td>
-                          <td><span className="badge badge-navy">{exp.category}</span></td>
-                          {isOwner ? <td>{exp.branch?.name ?? "Company-Wide"}</td> : null}
-                          <td>{exp.payment_method ?? "N/A"}</td>
-                          <td><strong>{formatInr(exp.amount)}</strong></td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                <>
+                  <div className="ops-table-card ops-desktop-table-only">
+                    <div className="ops-table-wrap">
+                      <table className="ops-table ops-table-compact">
+                        <thead>
+                          <tr>
+                            <th>Date</th>
+                            <th>Expense</th>
+                            <th>Category</th>
+                            {isOwner ? <th>Branch</th> : null}
+                            <th>Method</th>
+                            <th className="ops-cell-num">Amount</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {expensesState.data!.expenses.map((exp) => (
+                            <tr key={exp.id}>
+                              <td>{exp.expense_date}</td>
+                              <td>
+                                <strong>{exp.expense_name}</strong>
+                                {exp.vendor_name ? (
+                                  <div className="ops-cell-secondary">Vendor: {exp.vendor_name}</div>
+                                ) : null}
+                              </td>
+                              <td><span className="badge badge-navy">{exp.category}</span></td>
+                              {isOwner ? <td>{exp.branch?.name ?? "Company-Wide"}</td> : null}
+                              <td>{exp.payment_method ?? "N/A"}</td>
+                              <td className="ops-cell-num"><strong>{formatInr(exp.amount)}</strong></td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                  <div className="ops-mobile-list" role="list" aria-label="Branch expenses">
+                    {expensesState.data!.expenses.map((exp) => (
+                      <article key={exp.id} className="ops-mobile-row-card" role="listitem">
+                        <div className="ops-mobile-row-header">
+                          <div>
+                            <div className="ops-cell-primary">{exp.expense_name}</div>
+                            <div className="ops-cell-secondary">
+                              {exp.expense_date} · {exp.category}
+                            </div>
+                          </div>
+                          <strong>{formatInr(exp.amount)}</strong>
+                        </div>
+                        <div className="ops-cell-secondary">
+                          {exp.payment_method ?? "N/A"}
+                          {isOwner && exp.branch ? ` · ${exp.branch.name}` : ""}
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+                </>
               )}
             </div>
           </div>

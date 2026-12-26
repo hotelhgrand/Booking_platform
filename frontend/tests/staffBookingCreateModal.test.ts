@@ -296,6 +296,66 @@ test("StaffBookingCreateModalView handles customer search results, passwordless 
   const selectedIds: number[] = [];
   let walkInCreatedTriggered = false;
 
+  // Verify Search Existing Customer renders customer results & triggers selection cleanly
+  const searchTree = StaffBookingCreateModalView({
+    isOpen: true,
+    scope: HYD_MANAGER_SCOPE,
+    user: HYD_MANAGER_USER,
+    branches: SAMPLE_BRANCHES,
+    form: baseForm,
+    evaluation: evalBad,
+    selectedCustomer: null,
+    customerSearchQuery: "ananya",
+    customerResults: [SAMPLE_CUSTOMER],
+    customerPaginationTotal: 1,
+    customerSearching: false,
+    customerSearchApiError: null,
+    walkInOpen: false,
+    walkInForm: badWalkIn,
+    walkInShowValidation: true,
+    walkInSubmitting: false,
+    walkInError: null,
+    availableCategories: SAMPLE_CATEGORIES,
+    categoriesLoading: false,
+    categoriesError: null,
+    availabilityChecking: false,
+    availabilityError: null,
+    availabilityResult: null,
+    showValidationErrors: true,
+    onClose: () => {},
+    onSubmit: () => {},
+    onFieldChange: () => {},
+    onCustomerSearchQueryChange: () => {},
+    onSearchCustomersTrigger: () => {},
+    onSelectCustomer: (c) => selectedIds.push(c.id),
+    onClearCustomer: () => {},
+    onToggleWalkIn: () => {},
+    onWalkInFieldChange: () => {},
+    onSubmitWalkIn: () => {
+      walkInCreatedTriggered = true;
+    },
+    onRefreshAvailability: () => {},
+    onFormSubmit: () => {},
+  });
+
+  const searchHtml = renderToStaticMarkup(searchTree);
+  assert.match(searchHtml, /Ananya Sharma/);
+  assert.match(searchHtml, /ananya@example\.com/);
+  assert.match(searchHtml, /\+91-9876500001/);
+
+  const custCard = collectElements(
+    searchTree,
+    (el) =>
+      el.type === "button" &&
+      typeof el.props.className === "string" &&
+      el.props.className.includes("ops-choice-card")
+  )[0];
+  assert.ok(custCard);
+  (custCard.props.onClick as () => void)();
+  assert.deepEqual(selectedIds, [42]);
+  assert.equal(walkInCreatedTriggered, false);
+
+  // Verify Register New Customer form shows validation, duplicate errors, and zero password inputs
   const tree = StaffBookingCreateModalView({
     isOpen: true,
     scope: HYD_MANAGER_SCOPE,
@@ -338,9 +398,6 @@ test("StaffBookingCreateModalView handles customer search results, passwordless 
   });
 
   const html = renderToStaticMarkup(tree);
-  assert.match(html, /Ananya Sharma/);
-  assert.match(html, /ananya@example\.com/);
-  assert.match(html, /\+91-9876500001/);
   assert.doesNotMatch(html, /password_hash/i);
 
   // Explicitly assert zero password inputs in walk-in customer creation form
@@ -360,19 +417,6 @@ test("StaffBookingCreateModalView handles customer search results, passwordless 
   assert.match(html, /Please provide a valid phone number/);
   assert.match(html, /An account with this email already exists/);
   assert.match(html, /Creating Guest\.\.\./);
-
-  // Trigger customer selection handler safely
-  const custCard = collectElements(
-    tree,
-    (el) =>
-      el.type === "button" &&
-      typeof el.props.className === "string" &&
-      el.props.className.includes("ops-choice-card")
-  )[0];
-  assert.ok(custCard);
-  (custCard.props.onClick as () => void)();
-  assert.deepEqual(selectedIds, [42]);
-  assert.equal(walkInCreatedTriggered, false);
 });
 
 test("StaffBookingCreateModalView enforces Owner branch dropdown vs fixed Branch Manager scope and availability states", () => {
@@ -1052,9 +1096,9 @@ test("Stage 3C.1 isolates availability criteria, clears outdated room/estimates 
       onFormSubmit: () => {},
     })
   );
-  assert.match(ownerMissingHtml, /Select an existing customer or create a walk-in guest profile/);
+  assert.match(ownerMissingHtml, /Please select an existing customer or register a new customer to continue\./);
   assert.match(ownerMissingHtml, /Select a branch before searching available rooms/);
-  assert.match(ownerMissingHtml, /Required before creating: Guest profile · Branch · Available room/);
+  assert.match(ownerMissingHtml, /Required before creating: Branch · Available room/);
 
   // Missing room inline guidance visible when rooms are available & showValidationErrors=false
   const unselectedRoomForm = { ...initialForm, selectedRoomId: null };
@@ -1339,18 +1383,57 @@ test("StaffBookingCreateModal disables submission and displays Price not configu
   assert.equal(submitBtn?.props.disabled, true);
 });
 
-test("Stage 4: StaffBookingCreateModalView renders offline payment controls, balance calculation, and printable receipt", () => {
+test("Walk-in modal: package-priced rooms with null base rates enable Confirm Offline Booking and create Pending booking without contradictions", () => {
   let payForm = createInitialStaffBookingCreateFormState(
     HYD_MANAGER_SCOPE,
     SAMPLE_BRANCHES,
     Date.parse("2026-12-05T03:15:00Z")
   );
   payForm = applyStaffBookingCreateFieldChange(payForm, "checkInLocal", "2026-12-05T10:00").nextForm;
-  payForm = applyStaffBookingCreateFieldChange(payForm, "checkOutLocal", "2026-12-05T13:00").nextForm;
-  payForm = applyStaffBookingCreateFieldChange(payForm, "selectedRoomId", 105).nextForm;
-  payForm = applyStaffBookingCreateFieldChange(payForm, "confirmImmediately", true).nextForm;
-  payForm = applyStaffBookingCreateFieldChange(payForm, "offlinePaymentMethod", "upi").nextForm;
-  payForm = applyStaffBookingCreateFieldChange(payForm, "offlineAmountPaid", "1000").nextForm;
+  payForm = applyStaffBookingCreateFieldChange(payForm, "checkOutLocal", "2026-12-05T12:00").nextForm;
+  payForm = applyStaffBookingCreateFieldChange(payForm, "selectedRoomId", 201).nextForm;
+
+  const packagePricedAvail: PublicAvailabilityResponse = {
+    check_in_at: "2026-12-05T04:30:00Z",
+    check_out_at: "2026-12-05T06:30:00Z",
+    branch_id: 1,
+    booking_type: "hourly",
+    available_count: 1,
+    available_rooms: [
+      {
+        id: 201,
+        branch_id: 1,
+        category_id: 5,
+        room_number: "101",
+        floor: 1,
+        is_ac: false,
+        status: "available",
+        is_active: true,
+        category: {
+          id: 5,
+          name: "Standard",
+          base_hourly_rate: null,
+          base_full_day_rate: null,
+          max_occupancy: 4,
+          min_booking_hours: 1,
+        },
+        effective_hourly_rate: null,
+        effective_full_day_rate: null,
+        effective_max_occupancy: 4,
+        effective_min_booking_hours: 1,
+        booking_type: "hourly",
+        duration_units: 2,
+        unit_rate: 299.5,
+        estimated_total: 599,
+        pricing_mode: "package",
+        extra_person_count: 0,
+        extra_person_fee_total: 0,
+        applied_offer: null,
+        pricing_error: null,
+        pricing_error_code: null,
+      },
+    ],
+  };
 
   const payEval = evaluateStaffBookingCreateForm({
     scope: HYD_MANAGER_SCOPE,
@@ -1358,10 +1441,15 @@ test("Stage 4: StaffBookingCreateModalView renders offline payment controls, bal
     selectedCustomer: SAMPLE_CUSTOMER,
     customerSearchQuery: "Ananya",
     walkInForm: createInitialWalkInFormState(),
-    availabilityResult: SAMPLE_AVAIL_RESPONSE,
+    availabilityResult: packagePricedAvail,
     availabilityChecking: false,
     availabilityError: null,
   });
+
+  assert.equal(payEval.isReadyToSubmit, true);
+  assert.equal(payEval.buildResult.payload?.confirm, undefined);
+  assert.equal(payEval.buildResult.payload?.initial_payment, undefined);
+  assert.equal(payEval.estimateSummary?.estimatedTotalFormatted, "₹599.00");
 
   const sharedProps = {
     isOpen: true,
@@ -1391,7 +1479,500 @@ test("Stage 4: StaffBookingCreateModalView renders offline payment controls, bal
     categoriesError: null,
     availabilityChecking: false,
     availabilityError: null,
-    availabilityResult: SAMPLE_AVAIL_RESPONSE,
+    availabilityResult: packagePricedAvail,
+    showValidationErrors: false,
+    onClose: () => {},
+    onSubmit: () => {},
+    onConfirmCreatedBooking: () => {},
+    onFieldChange: () => {},
+    onCustomerSearchQueryChange: () => {},
+    onSearchCustomersTrigger: () => {},
+    onSelectCustomer: () => {},
+    onClearCustomer: () => {},
+    onToggleWalkIn: () => {},
+    onWalkInFieldChange: () => {},
+    onSubmitWalkIn: () => {},
+    onRefreshAvailability: () => {},
+    onFormSubmit: () => {},
+  };
+
+  const formElement = StaffBookingCreateModalView(sharedProps);
+  const submitBtn = collectElements(
+    formElement,
+    (el) => typeof el.type === "function" && el.props.type === "submit"
+  )[0];
+  assert.equal(submitBtn?.props.disabled, false);
+
+  const formHtml = renderToStaticMarkup(formElement);
+  assert.match(formHtml, /Initial Status: Pending/);
+  assert.match(formHtml, /Confirm Walk-In Booking/);
+  assert.match(formHtml, /₹599\.00/);
+  assert.doesNotMatch(formHtml, /Initial Status: Confirmed/);
+  assert.doesNotMatch(formHtml, /Confirm Booking Now &amp; Optional Payment/);
+  assert.doesNotMatch(formHtml, /Price not configured/);
+
+  const pendingReceiptBooking: StaffBooking = {
+    id: 901,
+    booking_reference: "HGR-WALKIN901",
+    user_id: 42,
+    branch_id: 1,
+    room_id: 201,
+    booking_source: "walk_in",
+    booking_type: "hourly",
+    status: "pending",
+    check_in_at: "2026-12-05T04:30:00Z",
+    check_out_at: "2026-12-05T06:30:00Z",
+    actual_check_in_at: null,
+    actual_check_out_at: null,
+    guest_count: 2,
+    base_amount: "599.00",
+    tax_amount: "0.00",
+    total_amount: "599.00",
+    total_paid: "0.00",
+    balance_due: "599.00",
+    payment_status: "unpaid",
+    notes: null,
+    cancellation_reason: null,
+    created_at: "2026-12-05T04:00:00Z",
+    updated_at: "2026-12-05T04:00:00Z",
+    customer: { id: 42, full_name: "Ananya Sharma", email: "ananya@example.com", phone: "+919876500001" },
+    branch: { id: 1, name: "Hastinapuram", code: "HGR-HYD-01", city: "Hyderabad" },
+    room: { id: 201, room_number: "101", floor: 1, is_ac: false, status: "available", category_id: 5, category_name: "Standard" },
+  };
+
+  const pendingReceiptHtml = renderToStaticMarkup(
+    StaffBookingCreateModalView({
+      ...sharedProps,
+      createdBookingReceipt: pendingReceiptBooking,
+    })
+  );
+  assert.match(pendingReceiptHtml, /HGR-WALKIN901/);
+  assert.match(pendingReceiptHtml, /Room 101/);
+  assert.match(pendingReceiptHtml, /Pending reservation created/);
+  assert.match(pendingReceiptHtml, /Confirm Booking Now/);
+  assert.match(pendingReceiptHtml, /Print Receipt/);
+
+  const confirmedReceiptHtml = renderToStaticMarkup(
+    StaffBookingCreateModalView({
+      ...sharedProps,
+      createdBookingReceipt: {
+        ...pendingReceiptBooking,
+        status: "confirmed",
+      },
+    })
+  );
+  assert.match(confirmedReceiptHtml, /Reservation confirmed &amp; room allocated/);
+  assert.doesNotMatch(confirmedReceiptHtml, /Confirm Booking Now/);
+});
+
+test("Guest profile UX: two clear options, phone-only registration, actionable validation, and button gating", async () => {
+  const { validateWalkInCustomerInput } = await import("../src/utils/operations.ts");
+
+  // 1. New customer registration requires full name and mobile number; email is optional
+  const phoneOnlyValid = validateWalkInCustomerInput({
+    fullName: "Raju Sharma",
+    phone: "9876501234",
+    phoneCountry: "IN",
+    email: "",
+  });
+  assert.equal(phoneOnlyValid.valid, true);
+  assert.equal(phoneOnlyValid.payload?.full_name, "Raju Sharma");
+  assert.ok(phoneOnlyValid.payload?.phone);
+  assert.equal(phoneOnlyValid.payload?.email, undefined);
+
+  const missingRequired = validateWalkInCustomerInput({
+    fullName: "  ",
+    phone: "",
+    email: "",
+  });
+  assert.equal(missingRequired.valid, false);
+  assert.ok(missingRequired.errors.fullName);
+  assert.ok(missingRequired.errors.phone);
+  assert.equal(missingRequired.errors.email, undefined);
+
+  // 2. Typed registration details NEVER count as a completed guest profile until backend confirms
+  const offlineForm = {
+    ...createInitialStaffBookingCreateFormState(HYD_MANAGER_SCOPE, SAMPLE_BRANCHES),
+    bookingSource: "offline" as const,
+    checkInLocal: "2026-12-05T10:00",
+    checkOutLocal: "2026-12-05T12:00",
+    selectedRoomId: 201,
+  };
+  const unconfirmedEval = evaluateStaffBookingCreateForm({
+    scope: HYD_MANAGER_SCOPE,
+    form: offlineForm,
+    selectedCustomer: null,
+    customerSearchQuery: "Raju",
+    walkInForm: { fullName: "Raju Sharma", phone: "9876501234", email: "" },
+    availabilityResult: {
+      check_in_at: "2026-12-05T04:30:00Z",
+      check_out_at: "2026-12-05T06:30:00Z",
+      available_rooms: [
+        {
+          id: 201,
+          branch_id: 1,
+          room_number: "101",
+          floor: 1,
+          status: "available",
+          is_active: true,
+          is_ac: true,
+          amenities: [],
+          effective_hourly_rate: 600,
+          effective_full_day_rate: 1800,
+          effective_max_occupancy: 4,
+          effective_min_booking_hours: 1,
+          pricing_configured: true,
+          package_hours: 2,
+          package_total: 699,
+          extra_person_fee: 0,
+          estimated_total: 699,
+          category: SAMPLE_CATEGORIES[0],
+        },
+      ],
+    },
+    availabilityChecking: false,
+    availabilityError: null,
+  });
+
+  assert.equal(unconfirmedEval.isReadyToSubmit, false);
+  assert.equal(
+    unconfirmedEval.fieldErrors.customer,
+    "Please select an existing customer or register a new customer to continue."
+  );
+
+  const unconfirmedHtml = renderToStaticMarkup(
+    StaffBookingCreateModalView({
+      isOpen: true,
+      scope: HYD_MANAGER_SCOPE,
+      user: HYD_MANAGER_USER,
+      branches: SAMPLE_BRANCHES,
+      form: offlineForm,
+      evaluation: unconfirmedEval,
+      selectedCustomer: null,
+      customerSearchQuery: "Raju",
+      customerResults: [],
+      customerPaginationTotal: null,
+      customerSearching: false,
+      customerSearchApiError: null,
+      walkInOpen: true,
+      walkInForm: { fullName: "Raju Sharma", phone: "9876501234", email: "" },
+      walkInShowValidation: false,
+      walkInSubmitting: false,
+      walkInError: "An account with this phone number already exists.",
+      availableCategories: SAMPLE_CATEGORIES,
+      categoriesLoading: false,
+      categoriesError: null,
+      availabilityChecking: false,
+      availabilityError: null,
+      availabilityResult: null,
+      showValidationErrors: false,
+      lockBookingSource: true,
+      onClose: () => {},
+      onSubmit: () => {},
+      onFieldChange: () => {},
+      onCustomerSearchQueryChange: () => {},
+      onSearchCustomersTrigger: () => {},
+      onSelectCustomer: () => {},
+      onClearCustomer: () => {},
+      onToggleWalkIn: () => {},
+      onWalkInFieldChange: () => {},
+      onSubmitWalkIn: () => {},
+      onRefreshAvailability: () => {},
+      onFormSubmit: () => {},
+    })
+  );
+
+  assert.match(unconfirmedHtml, /Search Existing Customer/);
+  assert.match(unconfirmedHtml, /Register New Customer/);
+  assert.match(unconfirmedHtml, /Email Address \(Optional\)/);
+  assert.match(unconfirmedHtml, /Customer<\/span><div class="ops-cell-primary">Not selected/);
+  assert.match(
+    unconfirmedHtml,
+    /Please select an existing customer or register a new customer to continue\./
+  );
+  assert.match(unconfirmedHtml, /An account with this phone number already exists\./);
+
+  const disabledSubmitTree = StaffBookingCreateModalView({
+    isOpen: true,
+    scope: HYD_MANAGER_SCOPE,
+    user: HYD_MANAGER_USER,
+    branches: SAMPLE_BRANCHES,
+    form: offlineForm,
+    evaluation: unconfirmedEval,
+    selectedCustomer: null,
+    customerSearchQuery: "",
+    customerResults: [],
+    customerPaginationTotal: null,
+    customerSearching: false,
+    customerSearchApiError: null,
+    walkInOpen: false,
+    walkInForm: createInitialWalkInFormState(),
+    walkInShowValidation: false,
+    walkInSubmitting: false,
+    walkInError: null,
+    availableCategories: SAMPLE_CATEGORIES,
+    categoriesLoading: false,
+    categoriesError: null,
+    availabilityChecking: false,
+    availabilityError: null,
+    availabilityResult: null,
+    showValidationErrors: false,
+    onClose: () => {},
+    onSubmit: () => {},
+    onFieldChange: () => {},
+    onCustomerSearchQueryChange: () => {},
+    onSearchCustomersTrigger: () => {},
+    onSelectCustomer: () => {},
+    onClearCustomer: () => {},
+    onToggleWalkIn: () => {},
+    onWalkInFieldChange: () => {},
+    onSubmitWalkIn: () => {},
+    onRefreshAvailability: () => {},
+    onFormSubmit: () => {},
+  });
+  const disabledSubmitBtn = collectElements(
+    disabledSubmitTree,
+    (el) => typeof el.type === "function" && el.props.type === "submit"
+  )[0];
+  assert.equal(disabledSubmitBtn?.props.disabled, true);
+
+  // 3. Confirmed backend customer shows full name & mobile number cleanly in Step 1 + Summary and unlocks submit
+  const phoneOnlyCustomer: CustomerSummary = {
+    id: 88,
+    full_name: "Raju Sharma",
+    email: "walkin.919876501234@walkin.hotelhgrand.local",
+    has_real_email: false,
+    phone: "+91-9876501234",
+    is_active: true,
+    created_at: null,
+  };
+  const readyAvail: PublicAvailabilityResponse = {
+    check_in_at: "2026-12-05T04:30:00Z",
+    check_out_at: "2026-12-05T06:30:00Z",
+    available_rooms: [
+      {
+        id: 201,
+        branch_id: 1,
+        room_number: "101",
+        floor: 1,
+        status: "available",
+        is_active: true,
+        is_ac: true,
+        amenities: [],
+        effective_hourly_rate: 600,
+        effective_full_day_rate: 1800,
+        effective_max_occupancy: 4,
+        effective_min_booking_hours: 1,
+        pricing_configured: true,
+        package_hours: 2,
+        package_total: 699,
+        extra_person_fee: 0,
+        estimated_total: 699,
+        category: SAMPLE_CATEGORIES[0],
+      },
+    ],
+  };
+  const readyEval = evaluateStaffBookingCreateForm({
+    scope: HYD_MANAGER_SCOPE,
+    form: offlineForm,
+    selectedCustomer: phoneOnlyCustomer,
+    customerSearchQuery: "",
+    walkInForm: createInitialWalkInFormState(),
+    availabilityResult: readyAvail,
+    availabilityChecking: false,
+    availabilityError: null,
+  });
+  assert.equal(readyEval.isReadyToSubmit, true);
+
+  const readyTree = StaffBookingCreateModalView({
+    isOpen: true,
+    scope: HYD_MANAGER_SCOPE,
+    user: HYD_MANAGER_USER,
+    branches: SAMPLE_BRANCHES,
+    form: offlineForm,
+    evaluation: readyEval,
+    selectedCustomer: phoneOnlyCustomer,
+    customerSearchQuery: "",
+    customerResults: [],
+    customerPaginationTotal: null,
+    customerSearching: false,
+    customerSearchApiError: null,
+    walkInOpen: false,
+    walkInForm: createInitialWalkInFormState(),
+    walkInShowValidation: false,
+    walkInSubmitting: false,
+    walkInError: null,
+    availableCategories: SAMPLE_CATEGORIES,
+    categoriesLoading: false,
+    categoriesError: null,
+    availabilityChecking: false,
+    availabilityError: null,
+    availabilityResult: readyAvail,
+    showValidationErrors: false,
+    onClose: () => {},
+    onSubmit: () => {},
+    onFieldChange: () => {},
+    onCustomerSearchQueryChange: () => {},
+    onSearchCustomersTrigger: () => {},
+    onSelectCustomer: () => {},
+    onClearCustomer: () => {},
+    onToggleWalkIn: () => {},
+    onWalkInFieldChange: () => {},
+    onSubmitWalkIn: () => {},
+    onRefreshAvailability: () => {},
+    onFormSubmit: () => {},
+  });
+  const readySubmitBtn = collectElements(
+    readyTree,
+    (el) => typeof el.type === "function" && el.props.type === "submit"
+  )[0];
+  assert.equal(readySubmitBtn?.props.disabled, false);
+
+  const readyHtml = renderToStaticMarkup(readyTree);
+  assert.match(readyHtml, /Raju Sharma · \+91-9876501234 \(#88\)/);
+  assert.doesNotMatch(readyHtml, /walkin\.919876501234@walkin\.hotelhgrand\.local/);
+});
+
+test("Step 4 Amount Received: zero, partial, full, negative, overpayment validation and payload generation", async () => {
+  const { evaluateStaffInitialPaymentInput } = await import("../src/utils/operations.ts");
+
+  // 1. Zero payment -> Unpaid, no initial_payment payload
+  const zeroPay = evaluateStaffInitialPaymentInput({
+    rawAmount: "0",
+    paymentMethod: "cash",
+    estimatedTotal: 699,
+  });
+  assert.equal(zeroPay.valid, true);
+  assert.equal(zeroPay.amountPaid, 0);
+  assert.equal(zeroPay.balanceRemaining, 699);
+  assert.equal(zeroPay.paymentStatus, "unpaid");
+  assert.equal(zeroPay.paymentStatusLabel, "Unpaid");
+  assert.equal(zeroPay.initialPayment, null);
+
+  // 2. Partial payment -> Partially Paid, balance remaining computed accurately
+  const partialPay = evaluateStaffInitialPaymentInput({
+    rawAmount: "300",
+    paymentMethod: "upi",
+    estimatedTotal: 699,
+    transactionReference: "UPI-300",
+  });
+  assert.equal(partialPay.valid, true);
+  assert.equal(partialPay.amountPaid, 300);
+  assert.equal(partialPay.balanceRemaining, 399);
+  assert.equal(partialPay.paymentStatus, "partially_paid");
+  assert.equal(partialPay.paymentStatusLabel, "Partially Paid");
+  assert.deepEqual(partialPay.initialPayment, {
+    paymentMethod: "upi",
+    amountPaid: 300,
+    transactionReference: "UPI-300",
+  });
+
+  // 3. Full payment -> Paid, zero balance remaining
+  const fullPay = evaluateStaffInitialPaymentInput({
+    rawAmount: "699",
+    paymentMethod: "card",
+    estimatedTotal: 699,
+  });
+  assert.equal(fullPay.valid, true);
+  assert.equal(fullPay.amountPaid, 699);
+  assert.equal(fullPay.balanceRemaining, 0);
+  assert.equal(fullPay.paymentStatus, "paid");
+  assert.equal(fullPay.paymentStatusLabel, "Paid");
+
+  // 4. Negative & overpayment rejected
+  const negPay = evaluateStaffInitialPaymentInput({
+    rawAmount: "-50",
+    paymentMethod: "cash",
+    estimatedTotal: 699,
+  });
+  assert.equal(negPay.valid, false);
+  assert.match(negPay.error ?? "", /cannot be negative/i);
+
+  const overPay = evaluateStaffInitialPaymentInput({
+    rawAmount: "800",
+    paymentMethod: "cash",
+    estimatedTotal: 699,
+  });
+  assert.equal(overPay.valid, false);
+  assert.match(overPay.error ?? "", /cannot exceed total booking amount/i);
+
+  // 5. Evaluate inside StaffBookingCreateModalView (partial + invalid disable gating)
+  const avail: PublicAvailabilityResponse = {
+    check_in_at: "2026-12-05T04:30:00Z",
+    check_out_at: "2026-12-05T06:30:00Z",
+    available_rooms: [
+      {
+        id: 201,
+        branch_id: 1,
+        room_number: "101",
+        floor: 1,
+        status: "available",
+        is_active: true,
+        is_ac: true,
+        amenities: [],
+        effective_hourly_rate: 600,
+        effective_full_day_rate: 1800,
+        effective_max_occupancy: 4,
+        effective_min_booking_hours: 1,
+        pricing_configured: true,
+        package_hours: 2,
+        package_total: 699,
+        extra_person_fee: 0,
+        estimated_total: 699,
+        category: SAMPLE_CATEGORIES[0],
+      },
+    ],
+  };
+  const partialForm = {
+    ...createInitialStaffBookingCreateFormState(HYD_MANAGER_SCOPE, SAMPLE_BRANCHES),
+    bookingSource: "offline" as const,
+    checkInLocal: "2026-12-05T10:00",
+    checkOutLocal: "2026-12-05T12:00",
+    selectedRoomId: 201,
+    offlineAmountPaid: "300",
+    offlinePaymentMethod: "bank_transfer" as const,
+    offlinePaymentReference: "NEFT-901",
+  };
+  const partialEval = evaluateStaffBookingCreateForm({
+    scope: HYD_MANAGER_SCOPE,
+    form: partialForm,
+    selectedCustomer: SAMPLE_CUSTOMER,
+    customerSearchQuery: "",
+    walkInForm: createInitialWalkInFormState(),
+    availabilityResult: avail,
+    availabilityChecking: false,
+    availabilityError: null,
+  });
+  assert.equal(partialEval.isReadyToSubmit, true);
+  assert.equal(partialEval.buildResult.payload?.confirm, true);
+  assert.deepEqual(partialEval.buildResult.payload?.initial_payment, {
+    payment_method: "bank_transfer",
+    amount_paid: 300,
+    transaction_reference: "NEFT-901",
+  });
+
+  const sharedModalProps = {
+    isOpen: true,
+    scope: HYD_MANAGER_SCOPE,
+    user: HYD_MANAGER_USER,
+    branches: SAMPLE_BRANCHES,
+    selectedCustomer: SAMPLE_CUSTOMER,
+    customerSearchQuery: "",
+    customerResults: [],
+    customerPaginationTotal: null,
+    customerSearching: false,
+    customerSearchApiError: null,
+    walkInOpen: false,
+    walkInForm: createInitialWalkInFormState(),
+    walkInShowValidation: false,
+    walkInSubmitting: false,
+    walkInError: null,
+    availableCategories: SAMPLE_CATEGORIES,
+    categoriesLoading: false,
+    categoriesError: null,
+    availabilityChecking: false,
+    availabilityError: null,
+    availabilityResult: avail,
     showValidationErrors: false,
     onClose: () => {},
     onSubmit: () => {},
@@ -1407,47 +1988,46 @@ test("Stage 4: StaffBookingCreateModalView renders offline payment controls, bal
     onFormSubmit: () => {},
   };
 
-  const formHtml = renderToStaticMarkup(StaffBookingCreateModalView(sharedProps));
-  assert.match(formHtml, /Remaining balance:/);
-  assert.match(formHtml, /₹1,400\.00/);
-  assert.match(formHtml, /Confirm Stay Immediately/);
-
-  const receiptBooking: StaffBooking = {
-    id: 901,
-    booking_reference: "HGR-WALKIN901",
-    user_id: 42,
-    branch_id: 1,
-    room_id: 105,
-    booking_source: "walk_in",
-    booking_type: "hourly",
-    status: "confirmed",
-    check_in_at: "2026-12-05T04:30:00Z",
-    check_out_at: "2026-12-05T07:30:00Z",
-    actual_check_in_at: null,
-    actual_check_out_at: null,
-    guest_count: 2,
-    base_amount: "2400.00",
-    tax_amount: "0.00",
-    total_amount: "2400.00",
-    total_paid: "1000.00",
-    balance_due: "1400.00",
-    payment_status: "partial",
-    notes: "Offline advance via UPI",
-    cancellation_reason: null,
-    created_at: "2026-12-05T04:00:00Z",
-    updated_at: "2026-12-05T04:00:00Z",
-    customer: { id: 42, full_name: "Ananya Sharma", email: "ananya@example.com", phone: "+919876500001" },
-    branch: { id: 1, name: "Hastinapuram", code: "HGR-HYD-01", city: "Hyderabad" },
-    room: { id: 105, room_number: "105", floor: 1, is_ac: true, status: "reserved", category_id: 10, category_name: "Deluxe Suite" },
-  };
-
-  const receiptHtml = renderToStaticMarkup(
+  const partialHtml = renderToStaticMarkup(
     StaffBookingCreateModalView({
-      ...sharedProps,
-      createdBookingReceipt: receiptBooking,
+      ...sharedModalProps,
+      form: partialForm,
+      evaluation: partialEval,
     })
   );
-  assert.match(receiptHtml, /HGR-WALKIN901/);
-  assert.match(receiptHtml, /Room 105/);
-  assert.match(receiptHtml, /Print Receipt/);
+  assert.match(partialHtml, /Amount Received \(₹\)/);
+  assert.match(partialHtml, /Payment Status: Partially Paid/);
+  assert.match(partialHtml, /₹300\.00/);
+  assert.match(partialHtml, /₹399\.00/);
+  assert.match(partialHtml, /Cash/);
+  assert.match(partialHtml, /UPI/);
+  assert.match(partialHtml, /Card/);
+  assert.match(partialHtml, /Bank Transfer/);
+
+  const overpayForm = { ...partialForm, offlineAmountPaid: "750" };
+  const overpayEval = evaluateStaffBookingCreateForm({
+    scope: HYD_MANAGER_SCOPE,
+    form: overpayForm,
+    selectedCustomer: SAMPLE_CUSTOMER,
+    customerSearchQuery: "",
+    walkInForm: createInitialWalkInFormState(),
+    availabilityResult: avail,
+    availabilityChecking: false,
+    availabilityError: null,
+  });
+  assert.equal(overpayEval.isReadyToSubmit, false);
+  const overpayTree = StaffBookingCreateModalView({
+    ...sharedModalProps,
+    form: overpayForm,
+    evaluation: overpayEval,
+  });
+  const overpaySubmitBtn = collectElements(
+    overpayTree,
+    (el) => typeof el.type === "function" && el.props.type === "submit"
+  )[0];
+  assert.equal(overpaySubmitBtn?.props.disabled, true);
+  assert.match(
+    renderToStaticMarkup(overpayTree),
+    /Amount received cannot exceed total booking amount/
+  );
 });

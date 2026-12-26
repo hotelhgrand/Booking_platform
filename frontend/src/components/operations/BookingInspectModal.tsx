@@ -381,6 +381,42 @@ export function BookingInspectModal({
             );
           })() : null}
 
+          {booking.status === "no_show" || booking.no_show_reason ? (
+            <div className="avail-banner avail-banner-warning" role="status">
+              <div className="avail-banner-title">
+                <AlertTriangle size={15} aria-hidden="true" />
+                <span>No-Show Audit Details</span>
+              </div>
+              <div className="ops-cell-primary" style={{ marginTop: "4px" }}>
+                {booking.no_show_reason || "Guest did not arrive for scheduled check-in."}
+              </div>
+              <div className="ops-cell-secondary" style={{ marginTop: "6px" }}>
+                <span>
+                  <strong>Booking:</strong> #{booking.id} ({booking.booking_reference})
+                </span>{" "}
+                ·{" "}
+                <span>
+                  <strong>Marked by:</strong>{" "}
+                  {booking.no_show_marked_by_user
+                    ? `${booking.no_show_marked_by_user.full_name} (${booking.no_show_initiator === "owner" ? "Owner" : "Manager"})`
+                    : booking.no_show_initiator === "owner"
+                      ? "Owner"
+                      : "Branch Manager"}
+                </span>
+                {booking.no_show_marked_at_ist || booking.no_show_marked_at ? (
+                  <>
+                    {" "}
+                    ·{" "}
+                    <span>
+                      <strong>Marked at (IST):</strong>{" "}
+                      {formatBookingDateTime(booking.no_show_marked_at_ist ?? booking.no_show_marked_at)}
+                    </span>
+                  </>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+
           {booking.special_requests ? (
             <div className="booking-review-item">
               <span className="field-label">Special Requests</span>

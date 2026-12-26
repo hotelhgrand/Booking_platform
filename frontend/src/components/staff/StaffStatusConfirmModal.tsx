@@ -9,6 +9,10 @@ export interface StaffStatusConfirmModalProps {
   branches: readonly PublicBranch[];
   submitting: boolean;
   error?: string | null;
+  reason?: string;
+  reassignBranchId?: string;
+  onReasonChange?: (reason: string) => void;
+  onReassignBranchIdChange?: (branchId: string) => void;
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -18,6 +22,10 @@ export function StaffStatusConfirmModal({
   branches,
   submitting,
   error = null,
+  reason = "",
+  reassignBranchId = "",
+  onReasonChange,
+  onReassignBranchIdChange,
   onConfirm,
   onCancel,
 }: StaffStatusConfirmModalProps) {
@@ -95,9 +103,50 @@ export function StaffStatusConfirmModal({
               Deactivating <strong>{manager.full_name}</strong> ({manager.email}) for{" "}
               <strong>{branchInfo.name}</strong> immediately blocks their access to all protected
               branch APIs and prevents refresh tokens from restoring their session. You can
-              reactivate this account later at any time.
+              You can reactivate this account later at any time.
             </span>
           </div>
+
+          {onReassignBranchIdChange ? (
+            <div className="field-group">
+              <label htmlFor="mgr-deact-reassign" className="field-label">
+                Reassign Branch Before Deactivation (Optional)
+              </label>
+              <select
+                id="mgr-deact-reassign"
+                className="select"
+                value={reassignBranchId}
+                onChange={(e) => onReassignBranchIdChange(e.target.value)}
+                disabled={submitting}
+              >
+                <option value="">Keep current branch ({branchInfo.name})</option>
+                {branches
+                  .filter((b) => b.id !== manager.branch_id)
+                  .map((b) => (
+                    <option key={b.id} value={String(b.id)}>
+                      {b.name} ({b.code})
+                    </option>
+                  ))}
+              </select>
+            </div>
+          ) : null}
+
+          {onReasonChange ? (
+            <div className="field-group">
+              <label htmlFor="mgr-deact-reason" className="field-label">
+                Deactivation Reason (Recorded in Audit Log)
+              </label>
+              <textarea
+                id="mgr-deact-reason"
+                className="textarea"
+                rows={2}
+                placeholder="Optional note for audit trail..."
+                value={reason}
+                onChange={(e) => onReasonChange(e.target.value)}
+                disabled={submitting}
+              />
+            </div>
+          ) : null}
 
           <div className="modal-footer">
             <Button

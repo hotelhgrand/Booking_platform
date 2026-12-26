@@ -289,7 +289,7 @@ test("Owner-only navigation and /manage/staff route protection enforce role boun
   );
   assert.deepEqual(
     getNavItemsForRole(true, false).map((item) => item.to),
-    ["/", "/branches", "/categories", "/manage/operations", "/manage/rooms", "/manage/media"]
+    ["/", "/branches", "/categories", "/manage/operations", "/manage/rooms"]
   );
   assert.deepEqual(
     getNavItemsForRole(true, true).map((item) => item.to),

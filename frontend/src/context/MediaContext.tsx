@@ -93,10 +93,12 @@ export function MediaProvider({ children }: { children: ReactNode }) {
       branch?: { id?: number | null; name?: string | null; code?: string | null } | null
     ): BranchVisualAsset => {
       const fallback = getBranchMedia(branch);
-      const override =
+      const branchEntry =
         branch?.id !== undefined && branch?.id !== null
-          ? manifest?.branches?.[String(branch.id)]?.branch_photo
+          ? manifest?.branches?.[String(branch.id)]
           : null;
+      const override =
+        branchEntry?.cover_photo ?? branchEntry?.branch_photo ?? branchEntry?.gallery?.[0] ?? null;
       const overrideUrl = resolveBackendMediaUrl(override?.card_url ?? override?.url);
       if (overrideUrl) {
         return {

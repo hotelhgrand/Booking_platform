@@ -8,7 +8,7 @@ from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import selectinload
 
-from app.auth.decorators import get_current_user, roles_required
+from app.auth.decorators import get_current_user, owner_required
 from app.extensions import db
 from app.models import (
     EXPENSE_CATEGORIES,
@@ -133,7 +133,7 @@ def _serialize_finance_expense(exp: Expense) -> dict:
 
 
 @finance_bp.route("/summary", methods=["GET"])
-@roles_required("owner", "branch_manager")
+@owner_required
 def get_finance_summary():
     """Return branch-scoped or company-wide daily/weekly/monthly income, collections, expenses, and P&L."""
     user = get_current_user()
@@ -464,7 +464,7 @@ def get_finance_summary():
 
 
 @finance_bp.route("/expenses", methods=["GET"])
-@roles_required("owner", "branch_manager")
+@owner_required
 def list_finance_expenses():
     """List expenses scoped by caller role (branch_manager sees strictly own branch)."""
     user = get_current_user()
@@ -555,7 +555,7 @@ def list_finance_expenses():
 
 
 @finance_bp.route("/expenses", methods=["POST"])
-@roles_required("owner", "branch_manager")
+@owner_required
 def create_finance_expense():
     """Create a branch expense safely with duplicate-submission guard and strict branch isolation."""
     user = get_current_user()

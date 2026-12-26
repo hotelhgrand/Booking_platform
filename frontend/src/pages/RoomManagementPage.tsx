@@ -342,35 +342,37 @@ export function RoomManagementPage() {
         <div className="section-header-row">
           <div className="section-header" style={{ marginBottom: 0 }}>
             <span className="eyebrow">
-              {isOwner ? "Owner Inventory Console" : "Branch Manager Console"}
+              {isOwner ? "Owner Inventory Console" : "Receptionist Room Readiness"}
             </span>
-            <h1>Room Inventory &amp; Management</h1>
+            <h1>{isOwner ? "Room Inventory & Management" : "Room Availability & Housekeeping"}</h1>
             <p style={{ maxWidth: "66ch" }}>
               {isOwner
                 ? "Configure rooms, AC/Non-AC climate options, amenities, category defaults, and room-level pricing overrides across all HotelHGrand branches."
-                : `Manage room inventory, AC/Non-AC configurations, amenities, and pricing rules for ${
+                : `View available, occupied, cleaning, and maintenance rooms and mark cleaned rooms as Available after housekeeping for ${
                     user?.branch?.name ?? "your assigned branch"
                   }.`}
             </p>
           </div>
 
-          <div className="inventory-header-actions">
-            <Button
-              variant="secondary"
-              onClick={() => {
-                setEditingCategory(null);
-                setCategoryDefaultBranchId(selectedBranchId);
-                setCategoryModalOpen(true);
-              }}
-            >
-              <Tag size={16} aria-hidden="true" />
-              Add Category
-            </Button>
-            <Button variant="primary" onClick={openCreateRoom}>
-              <Plus size={16} aria-hidden="true" />
-              Add Room
-            </Button>
-          </div>
+          {isOwner ? (
+            <div className="inventory-header-actions">
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  setEditingCategory(null);
+                  setCategoryDefaultBranchId(selectedBranchId);
+                  setCategoryModalOpen(true);
+                }}
+              >
+                <Tag size={16} aria-hidden="true" />
+                Add Category
+              </Button>
+              <Button variant="primary" onClick={openCreateRoom}>
+                <Plus size={16} aria-hidden="true" />
+                Add Room
+              </Button>
+            </div>
+          ) : null}
         </div>
 
         {/* Role & Branch Scope Banner */}
@@ -388,42 +390,44 @@ export function RoomManagementPage() {
                   <span className="badge badge-gold">{user.branch.code}</span>
                 ) : null}
                 <span>
-                  Signed in as <strong>{user?.full_name}</strong> (Branch Manager) &middot; Scoped
+                  Signed in as <strong>{user?.full_name}</strong> (Receptionist) &middot; Scoped
                   strictly to <strong>{user?.branch?.name ?? `Branch #${fixedBranchId}`}</strong>.
                 </span>
               </>
             )}
           </div>
 
-          <div className="segmented-control" role="tablist" aria-label="Inventory sections">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "rooms"}
-              className={`segment-btn ${activeTab === "rooms" ? "segment-btn-active" : ""}`}
-              onClick={() => setActiveTab("rooms")}
-            >
-              Rooms ({summary.total})
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "categories"}
-              className={`segment-btn ${activeTab === "categories" ? "segment-btn-active" : ""}`}
-              onClick={() => setActiveTab("categories")}
-            >
-              Categories ({categories.length})
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "pricing"}
-              className={`segment-btn ${activeTab === "pricing" ? "segment-btn-active" : ""}`}
-              onClick={() => setActiveTab("pricing")}
-            >
-              Pricing &amp; Specials
-            </button>
-          </div>
+          {isOwner ? (
+            <div className="segmented-control" role="tablist" aria-label="Inventory sections">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "rooms"}
+                className={`segment-btn ${activeTab === "rooms" ? "segment-btn-active" : ""}`}
+                onClick={() => setActiveTab("rooms")}
+              >
+                Rooms ({summary.total})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "categories"}
+                className={`segment-btn ${activeTab === "categories" ? "segment-btn-active" : ""}`}
+                onClick={() => setActiveTab("categories")}
+              >
+                Categories ({categories.length})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "pricing"}
+                className={`segment-btn ${activeTab === "pricing" ? "segment-btn-active" : ""}`}
+                onClick={() => setActiveTab("pricing")}
+              >
+                Pricing &amp; Specials
+              </button>
+            </div>
+          ) : null}
         </div>
 
         {(inventorySummaryState.data?.summary?.length ?? 0) > 0 && activeTab === "rooms" ? (
@@ -666,9 +670,11 @@ export function RoomManagementPage() {
                 icon={<BedDouble size={24} />}
                 title="No rooms match your current filters"
                 message={
-                  categories.length === 0
-                    ? "Create a room category (such as Standard, Deluxe, or Executive) first, then add rooms to this branch."
-                    : "Try clearing filters or add a new room to populate this branch's inventory."
+                  isOwner
+                    ? categories.length === 0
+                      ? "Create a room category (such as Standard, Deluxe, or Executive) first, then add rooms to this branch."
+                      : "Try clearing filters or add a new room to populate this branch's inventory."
+                    : "Try clearing filters to view rooms in your branch."
                 }
                 action={
                   <div className="auth-actions-row">
@@ -677,24 +683,26 @@ export function RoomManagementPage() {
                         Clear filters
                       </Button>
                     ) : null}
-                    {categories.length === 0 ? (
-                      <Button
-                        variant="primary"
-                        onClick={() => {
-                          setEditingCategory(null);
-                          setCategoryDefaultBranchId(selectedBranchId);
-                          setCategoryModalOpen(true);
-                        }}
-                      >
-                        <Plus size={16} aria-hidden="true" />
-                        Add Room Category
-                      </Button>
-                    ) : (
-                      <Button variant="primary" onClick={openCreateRoom}>
-                        <Plus size={16} aria-hidden="true" />
-                        Add Room
-                      </Button>
-                    )}
+                    {isOwner ? (
+                      categories.length === 0 ? (
+                        <Button
+                          variant="primary"
+                          onClick={() => {
+                            setEditingCategory(null);
+                            setCategoryDefaultBranchId(selectedBranchId);
+                            setCategoryModalOpen(true);
+                          }}
+                        >
+                          <Plus size={16} aria-hidden="true" />
+                          Add Room Category
+                        </Button>
+                      ) : (
+                        <Button variant="primary" onClick={openCreateRoom}>
+                          <Plus size={16} aria-hidden="true" />
+                          Add Room
+                        </Button>
+                      )
+                    ) : null}
                   </div>
                 }
               />
@@ -875,40 +883,44 @@ export function RoomManagementPage() {
                             <Eye size={14} aria-hidden="true" />
                             Details
                           </Button>
-                          <Button
-                            variant="primary"
-                            size="sm"
-                            onClick={() => openEditRoom(room)}
-                            aria-label={`Edit room ${room.room_number}`}
-                          >
-                            <Edit3 size={14} aria-hidden="true" />
-                            Edit
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            disabled={busyRoomId === room.id}
-                            onClick={() => handleToggleActive(room)}
-                            aria-label={
-                              room.is_active
-                                ? `Deactivate room ${room.room_number}`
-                                : `Activate room ${room.room_number}`
-                            }
-                            title={room.is_active ? "Deactivate room" : "Activate room"}
-                          >
-                            <Power size={14} aria-hidden="true" />
-                            {room.is_active ? "Deactivate" : "Activate"}
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            disabled={busyRoomId === room.id}
-                            onClick={() => handleDeleteRoom(room)}
-                            aria-label={`Delete room ${room.room_number}`}
-                            title="Delete room"
-                          >
-                            <Trash2 size={14} aria-hidden="true" />
-                          </Button>
+                          {isOwner ? (
+                            <>
+                              <Button
+                                variant="primary"
+                                size="sm"
+                                onClick={() => openEditRoom(room)}
+                                aria-label={`Edit room ${room.room_number}`}
+                              >
+                                <Edit3 size={14} aria-hidden="true" />
+                                Edit
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                disabled={busyRoomId === room.id}
+                                onClick={() => handleToggleActive(room)}
+                                aria-label={
+                                  room.is_active
+                                    ? `Deactivate room ${room.room_number}`
+                                    : `Activate room ${room.room_number}`
+                                }
+                                title={room.is_active ? "Deactivate room" : "Activate room"}
+                              >
+                                <Power size={14} aria-hidden="true" />
+                                {room.is_active ? "Deactivate" : "Activate"}
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                disabled={busyRoomId === room.id}
+                                onClick={() => handleDeleteRoom(room)}
+                                aria-label={`Delete room ${room.room_number}`}
+                                title="Delete room"
+                              >
+                                <Trash2 size={14} aria-hidden="true" />
+                              </Button>
+                            </>
+                          ) : null}
                         </div>
                         {hasCustomRates ? (
                           <div className="field-hint" style={{ fontSize: "0.75rem" }}>

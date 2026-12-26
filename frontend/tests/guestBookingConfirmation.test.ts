@@ -85,6 +85,8 @@ const {
   executeGuestConfirmationLoad,
   scrubConfirmationTokenQueryParams,
 } = await import("../src/pages/GuestConfirmationPage.tsx");
+const { downloadPublicGuestDocumentPdf } = await import("../src/services/publicApi.ts");
+const { isGuestDocumentDownloadEligible } = await import("../src/utils/guestDocuments.ts");
 
 function createMemoryStorage(): Storage {
   const map = new Map<string, string>();
@@ -682,4 +684,115 @@ test("Stage 5B.2D Phase 2C.1: confirmation URL cleanup strips guest_token and to
   assert.match(confSrc, /scrubConfirmationTokenQueryParams\(\)/);
   assert.equal(confSrc.includes('params.get("guest_token")'), false);
   assert.equal(confSrc.includes('params.get("token")'), false);
+});
+
+test("Verified paid bookings unlock Confirmation PDF, Payment Receipt PDF, Combined PDF, and Confirmation PNG; pending/failed stay hidden", async () => {
+  const paidBooking = buildBooking({
+    status: "confirmed",
+    payment_status: "paid",
+    paid_amount: 2250,
+    outstanding_balance: 0,
+  });
+  const verifiedPaymentStatus = {
+    booking_reference: "HGR-CONF55",
+    booking_status: "confirmed" as const,
+    currency: "INR",
+    booking_total: 2250,
+    paid_amount: 2250,
+    refunded_amount: 0,
+    outstanding_balance: 0,
+    payment_status: "paid" as const,
+    late_payment_review: false,
+    reconciliation_pending: false,
+    latest_attempt: {
+      id: 9,
+      attempt_reference: "HGR-ATT-09",
+      provider: "razorpay",
+      gateway_order_id: "order_9",
+      gateway_payment_id: "pay_Verified999",
+      amount_paise: 225000,
+      amount: 2250,
+      currency: "INR",
+      attempt_status: "succeeded" as const,
+      reconciliation_status: "verified" as const,
+      gateway_method: "upi",
+      payment_id: 14,
+      failure_code: null,
+      failure_reason: null,
+      last_reconciled_at: "2026-12-12T12:10:00+00:00",
+      created_at: "2026-12-12T12:08:00+00:00",
+      updated_at: "2026-12-12T12:10:00+00:00",
+    },
+    attempts: [],
+    verified_receipt: {
+      receipt_reference: "HGR-RCP-HGR-CONF55-000014",
+      payment_id: 14,
+      booking_reference: "HGR-CONF55",
+      transaction_id: "pay_Verified999",
+      payment_date: "2026-12-12T12:10:00+00:00",
+      payment_date_ist: "12 Dec 2026, 05:40 PM IST",
+      payment_method: "upi",
+      amount_paid: 2250,
+      currency: "INR",
+      payment_status: "paid",
+    },
+    retry_policy: {
+      configured: true,
+      unlimited_retries: true,
+      failed_attempts_count: 0,
+      max_retry_count: null,
+      retry_deadline_minutes: null,
+    },
+  };
+
+  assert.equal(isGuestDocumentDownloadEligible(paidBooking, verifiedPaymentStatus), true);
+  const paidHtml = renderConfirmationView({
+    booking: paidBooking,
+    paymentStatus: verifiedPaymentStatus,
+  });
+  assert.match(paidHtml, /Download Booking Confirmation/);
+  assert.match(paidHtml, /Download Payment Receipt/);
+  assert.match(paidHtml, /Download Both as PDF/);
+  assert.match(paidHtml, /Download Confirmation as PNG/);
+  assert.match(paidHtml, /HGR-RCP-HGR-CONF55-000014/);
+  assert.match(paidHtml, /pay_Verified999/);
+
+  // Pending/unpaid booking never renders paid receipt or download buttons
+  const unpaidStatus = {
+    ...verifiedPaymentStatus,
+    paid_amount: 0,
+    outstanding_balance: 2250,
+    payment_status: "unpaid" as const,
+    verified_receipt: null,
+  };
+  assert.equal(isGuestDocumentDownloadEligible(buildBooking(), unpaidStatus), false);
+  const unpaidHtml = renderConfirmationView({
+    booking: buildBooking(),
+    paymentStatus: unpaidStatus,
+  });
+  assert.doesNotMatch(unpaidHtml, /Download Payment Receipt/);
+  assert.doesNotMatch(unpaidHtml, /HGR-RCP-HGR-CONF55-000014/);
+
+  // PDF blob download helper attaches X-Guest-Token header cleanly
+  const originalFetch = globalThis.fetch;
+  const seenRequests: Array<{ url: string; token: string | null }> = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input.toString();
+    const headers = new Headers(init?.headers);
+    seenRequests.push({ url, token: headers.get("X-Guest-Token") });
+    return new Response(new Uint8Array([37, 80, 68, 70]), {
+      status: 200,
+      headers: { "Content-Type": "application/pdf" },
+    });
+  }) as typeof fetch;
+
+  try {
+    const blob = await downloadPublicGuestDocumentPdf("HGR-CONF55", "tok-guest-1", "combined");
+    assert.equal(blob.size, 4);
+    assert.equal(seenRequests.length, 1);
+    assert.equal(seenRequests[0].token, "tok-guest-1");
+    assert.match(seenRequests[0].url, /\/public\/bookings\/HGR-CONF55\/documents\/pdf\?doc=combined$/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

@@ -1,7 +1,7 @@
 from datetime import timedelta, timezone
 from decimal import Decimal
 
-from flask import Blueprint, current_app, jsonify, request
+from flask import Blueprint, Response, current_app, jsonify, request
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import selectinload
@@ -63,10 +63,12 @@ from app.services.booking_service import (
     validate_special_requests,
 )
 from app.services.online_payment_service import (
+    _format_ist_timestamp,
     get_guest_payment_status,
     initiate_or_resume_guest_order,
     verify_guest_payment,
 )
+from app.services.simple_pdf import build_tabular_pdf
 
 public_bp = Blueprint("public", __name__, url_prefix="/api/public")
 
@@ -1645,3 +1647,132 @@ def get_public_guest_payment_status(booking_reference: str):
     if status_err is not None:
         return status_err
     return jsonify(body), 200
+
+
+@public_bp.route("/bookings/<string:booking_reference>/documents/pdf", methods=["GET"])
+def download_public_guest_document_pdf(booking_reference: str):
+    """Download backend-verified booking confirmation and/or payment receipt PDF via X-Guest-Token."""
+    booking, claims, err = _load_authorized_guest_booking(booking_reference)
+    if err is not None:
+        return err
+
+    doc_type = (request.args.get("doc") or "combined").strip().lower()
+    if doc_type not in ("confirmation", "receipt", "combined"):
+        return json_error(
+            "validation_error",
+            "doc query parameter must be one of: confirmation, receipt, combined.",
+            400,
+        )
+
+    status_body, status_err = get_guest_payment_status(
+        booking_id=booking.id,
+        booking_reference=claims["booking_reference"],
+        reconcile=False,
+    )
+    if status_body is None or status_err is not None:
+        return status_err
+
+    verified_receipt = status_body.get("verified_receipt")
+    if (
+        booking.status not in ("confirmed", "checked_in", "checked_out")
+        or status_body.get("late_payment_review")
+        or status_body.get("payment_status") != "paid"
+        or verified_receipt is None
+    ):
+        return json_error(
+            "payment_not_verified",
+            "Official confirmation and payment receipt downloads require verified full payment.",
+            409,
+        )
+
+    branch = booking.branch
+    branch_name = branch.name if branch is not None else "HotelHGrand"
+    branch_address_parts = (
+        [
+            p
+            for p in (branch.address, branch.city, branch.state, branch.postal_code)
+            if isinstance(p, str) and p.strip()
+        ]
+        if branch is not None
+        else []
+    )
+    branch_address = ", ".join(branch_address_parts) if branch_address_parts else "Hyderabad, India"
+    guest_name = booking.guest_name or (booking.customer.full_name if booking.customer else "Guest")
+    room = booking.room
+    category_name = (
+        room.category.name if room is not None and room.category is not None else "Room Category"
+    )
+    ac_label = "AC (Air Conditioned)" if (room is not None and room.is_ac) else "Non-AC"
+    check_in_ist = _format_ist_timestamp(booking.check_in_at) or str(booking.check_in_at)
+    check_out_ist = _format_ist_timestamp(booking.check_out_at) or str(booking.check_out_at)
+    duration_label = (
+        f"{booking.duration_units} Hour{'s' if booking.duration_units != 1 else ''}"
+        if booking.booking_type == "hourly"
+        else f"{booking.duration_units} Day{'s' if booking.duration_units != 1 else ''}"
+    )
+    booking_status_label = booking.status.replace("_", " ").title()
+
+    charges_summary = f"INR {float(booking.total_amount):,.2f}"
+    if (booking.pricing_mode or "") == "package" and booking.base_package_price is not None:
+        base_txt = f"Package INR {float(booking.base_package_price):,.2f}"
+        if (booking.extra_person_count or 0) > 0:
+            extra_txt = f"Extra guests ({booking.extra_person_count}) INR {float(booking.extra_person_fee_total or 0):,.2f}"
+            charges_summary = f"{base_txt} + {extra_txt} = Total Paid INR {float(verified_receipt['amount_paid']):,.2f}"
+        else:
+            charges_summary = f"{base_txt} | Total Paid INR {float(verified_receipt['amount_paid']):,.2f}"
+
+    confirmation_rows = [
+        ["Booking Reference", booking.booking_reference],
+        ["Booking Status", booking_status_label],
+        ["Branch Name", branch_name],
+        ["Branch Address", branch_address],
+        ["Guest Name", guest_name],
+        ["Room Category & Type", f"{category_name} ({ac_label})"],
+        ["Check-In (IST)", check_in_ist],
+        ["Check-Out (IST)", check_out_ist],
+        ["Booking Duration", duration_label],
+        ["Guest Count", f"{booking.guest_count} Guest{'s' if booking.guest_count != 1 else ''}"],
+        ["Charges & Total Paid", charges_summary],
+    ]
+
+    pay_method = str(verified_receipt.get("payment_method") or "Online").replace("_", " ").upper()
+    receipt_rows = [
+        ["Receipt Reference", verified_receipt["receipt_reference"]],
+        ["Booking ID", verified_receipt["booking_reference"]],
+        ["Payment Transaction ID", verified_receipt["transaction_id"]],
+        ["Payment Date (IST)", verified_receipt.get("payment_date_ist") or "Verified"],
+        ["Payment Method", pay_method],
+        ["Amount Paid", f"INR {float(verified_receipt['amount_paid']):,.2f}"],
+        ["Payment Status", "Paid (Verified)"],
+    ]
+
+    sections: list[tuple[str, list[str], list[list[str]]]] = []
+    title_map = {
+        "confirmation": f"HotelHGrand - Booking Confirmation ({booking.booking_reference})",
+        "receipt": f"HotelHGrand - Payment Receipt ({verified_receipt['receipt_reference']})",
+        "combined": f"HotelHGrand - Confirmation & Payment Receipt ({booking.booking_reference})",
+    }
+    if doc_type in ("confirmation", "combined"):
+        sections.append(("BOOKING CONFIRMATION DETAILS", ["Field", "Verified Details"], confirmation_rows))
+    if doc_type in ("receipt", "combined"):
+        sections.append(("OFFICIAL PAYMENT RECEIPT", ["Field", "Verified Payment Record"], receipt_rows))
+
+    pdf_bytes = build_tabular_pdf(
+        title=title_map[doc_type],
+        subtitle_lines=[
+            "HotelHGrand Hospitality · Official Verified Guest Document",
+            f"Issued for Booking {booking.booking_reference} | Branch: {branch_name}",
+        ],
+        sections=sections,
+    )
+
+    filename = f"HotelHGrand-{booking.booking_reference}-{doc_type}.pdf"
+    return Response(
+        pdf_bytes,
+        status=200,
+        mimetype="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+        },
+    )

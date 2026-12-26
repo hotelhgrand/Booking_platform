@@ -110,6 +110,7 @@ export interface OwnerSmtpFormInput {
   host: string;
   port: string;
   securityMode: "starttls" | "ssl" | "none";
+  fromName?: string;
   fromEmail: string;
   username: string;
   password: string;
@@ -124,6 +125,7 @@ export function validateOwnerSmtpForm(input: OwnerSmtpFormInput):
         host: string;
         port: number;
         security_mode: "starttls" | "ssl" | "none";
+        from_name?: string;
         from_email: string;
         username: string;
         password?: string;
@@ -157,6 +159,7 @@ export function validateOwnerSmtpForm(input: OwnerSmtpFormInput):
       host,
       port: parsedPort,
       security_mode: input.securityMode,
+      ...(input.fromName?.trim() ? { from_name: input.fromName.trim() } : {}),
       from_email: emailCheck.value,
       username: input.username.trim(),
       ...(input.password.trim() ? { password: input.password } : {}),

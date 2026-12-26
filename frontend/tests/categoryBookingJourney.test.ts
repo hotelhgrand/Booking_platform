@@ -828,4 +828,12 @@ test("CategoryCard strips placeholder dev description when package pricing is co
   assert.match(globalCss, /\.room-card-body\s*\{[^}]*flex:\s*1 1 auto;/s);
   assert.doesNotMatch(globalCss, /\.room-card-body\s*\{[^}]*height:\s*100%;/s);
   assert.match(globalCss, /\.branch-card-body\s*\{[^}]*flex:\s*1 1 auto;/s);
+  assert.match(globalCss, /\.category-cards-grid/);
+
+  const categoriesSrc = fs.readFileSync(path.join(SRC_ROOT, "pages/CategoriesPage.tsx"), "utf8");
+  assert.doesNotMatch(categoriesSrc, /Check Availability for Your Time Window/);
+  assert.match(categoriesSrc, /id="filter-branch"/);
+  assert.match(categoriesSrc, /id="filter-category"/);
+  assert.match(categoriesSrc, /id="filter-ac"/);
+  assert.match(categoriesSrc, /category-cards-grid/);
 });

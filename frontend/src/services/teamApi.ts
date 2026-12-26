@@ -161,3 +161,55 @@ export async function createSalaryPayment(payload: {
 }> {
   return apiPost("/team/salary-payments", payload, { auth: true });
 }
+
+export async function updateTeamEmployeeStatus(
+  staffId: number,
+  payload: {
+    employment_status: "active" | "inactive" | "terminated";
+    reason?: string;
+    termination_date?: string;
+  }
+): Promise<{ message: string; employee: TeamEmployee }> {
+  return apiPatch(`/team/employees/${staffId}/status`, payload, { auth: true });
+}
+
+export async function voidSalaryPayment(
+  paymentId: number,
+  reason: string
+): Promise<{
+  message: string;
+  salary_payment: TeamSalaryPaymentRecord;
+  recalculated: {
+    staff_id: number;
+    pay_period: string;
+    paid_in_period: number;
+    salary_outstanding: number;
+  };
+}> {
+  return apiPost(`/team/salary-payments/${paymentId}/void`, { reason }, { auth: true });
+}
+
+export async function correctSalaryPayment(
+  paymentId: number,
+  payload: {
+    reason: string;
+    amount: number;
+    payment_method: string;
+    payment_date: string;
+    pay_period: string;
+    payment_reference?: string | null;
+    notes?: string | null;
+  }
+): Promise<{
+  message: string;
+  original_payment: TeamSalaryPaymentRecord;
+  salary_payment: TeamSalaryPaymentRecord;
+  recalculated: {
+    staff_id: number;
+    pay_period: string;
+    paid_in_period: number;
+    salary_outstanding: number;
+  };
+}> {
+  return apiPost(`/team/salary-payments/${paymentId}/correct`, payload, { auth: true });
+}

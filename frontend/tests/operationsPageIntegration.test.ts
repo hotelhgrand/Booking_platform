@@ -730,11 +730,13 @@ test("OperationsDashboardView renders Owner portfolio view, Branch Manager scope
   assert.match(managerHtml, /Assigned property: <strong>HotelHGrand Hyderabad \(HYD-01\)<\/strong>/);
   assert.match(managerHtml, /Branch-Scoped View/);
   assert.doesNotMatch(managerHtml, /ops-kpi-grid-3/);
-  assert.match(managerHtml, /Scheduled Check-Ins Today/);
-  assert.match(managerHtml, /Housekeeping &amp; Room Status Actions/);
+  assert.match(managerHtml, /Receptionist Dashboard/);
+  assert.match(managerHtml, /Today&#x27;s Bookings/);
+  assert.match(managerHtml, /New Walk-in/);
+  assert.match(managerHtml, /Offline Booking/);
   assert.doesNotMatch(managerHtml, /Room 201/);
-  assert.match(managerHtml, /Invalid check-in date filter/);
-  assert.match(managerHtml, /Check-in start date cannot be later than check-in end date\./);
+  assert.doesNotMatch(managerHtml, /\/manage\/finance/);
+  assert.doesNotMatch(managerHtml, /\/manage\/team/);
 
   // Branch manager missing branch_id sees clear configuration error and no dashboard widgets
   const misconfiguredManager: AuthUser = { ...managerUser, branch_id: null, branch: undefined };
@@ -801,7 +803,8 @@ test("OperationsDashboardView renders Owner portfolio view, Branch Manager scope
       )
     )
   );
-  assert.match(pageSmokeHtml, /Front-Desk &amp; Branch Operations/);
+  assert.match(pageSmokeHtml, /Receptionist Dashboard/);
+  assert.match(pageSmokeHtml, /Operations access unavailable/);
 });
 
 test("executeRoomStatusUpdate handles cleaning, maintenance, out_of_service, busy guards, and owner/manager sync", async () => {
@@ -3851,12 +3854,15 @@ test("Stage 3D: OperationsDashboardView exposes Create Booking by role, passes b
       null,
       React.createElement(
         OperationsDashboardView,
-        makeViewProps(ownerUser, null, { createModalOpen: true })
+        makeViewProps(ownerUser, null, {
+          createModalOpen: true,
+          createBookingInitialSource: "walk_in",
+        })
       )
     )
   );
   assert.match(ownerOpenHtml, /Create Booking/);
-  assert.match(ownerOpenHtml, /New Walk-In \/ Offline Booking/);
+  assert.match(ownerOpenHtml, /Walk-In Booking/);
   assert.match(ownerOpenHtml, /Select branch\.\.\./);
   assert.match(ownerOpenHtml, /HotelHGrand Mumbai \(MUM-01/);
 
@@ -3874,7 +3880,7 @@ test("Stage 3D: OperationsDashboardView exposes Create Booking by role, passes b
   assert.match(ownerClosedHtml, /Create Booking/);
   assert.doesNotMatch(ownerClosedHtml, /New Walk-In \/ Offline Booking/);
 
-  // 2. Branch Manager sees Create Booking and fixed read-only assigned branch (no branch select)
+  // 2. Receptionist sees Walk-in / Offline booking actions and fixed read-only assigned branch (no branch select)
   const mgrOpenHtml = renderToStaticMarkup(
     React.createElement(
       MemoryRouter,
@@ -3883,13 +3889,15 @@ test("Stage 3D: OperationsDashboardView exposes Create Booking by role, passes b
         OperationsDashboardView,
         makeViewProps(managerUser, 1, {
           createModalOpen: true,
+          createBookingInitialSource: "walk_in",
           bookingCreateError: "Room 102 is no longer available.",
         })
       )
     )
   );
-  assert.match(mgrOpenHtml, /Create Booking/);
-  assert.match(mgrOpenHtml, /New Walk-In \/ Offline Booking/);
+  assert.match(mgrOpenHtml, /New Walk-in/);
+  assert.match(mgrOpenHtml, /Offline Booking/);
+  assert.match(mgrOpenHtml, /Walk-In Booking/);
   assert.match(mgrOpenHtml, /Locked to your assigned branch/);
   assert.doesNotMatch(mgrOpenHtml, /Select branch\.\.\./);
   assert.match(mgrOpenHtml, /Room 102 is no longer available/);
@@ -3906,7 +3914,7 @@ test("Stage 3D: OperationsDashboardView exposes Create Booking by role, passes b
     )
   );
   assert.doesNotMatch(custHtml, /Create Booking/);
-  assert.doesNotMatch(custHtml, /New Walk-In \/ Offline Booking/);
+  assert.doesNotMatch(custHtml, /Choose Booking Type/);
 
   const missingBranchHtml = renderToStaticMarkup(
     React.createElement(
@@ -3919,7 +3927,7 @@ test("Stage 3D: OperationsDashboardView exposes Create Booking by role, passes b
     )
   );
   assert.doesNotMatch(missingBranchHtml, /Create Booking/);
-  assert.doesNotMatch(missingBranchHtml, /New Walk-In \/ Offline Booking/);
+  assert.doesNotMatch(missingBranchHtml, /Choose Booking Type/);
 
   // 4. Selected newly created booking remains Pending in detail lifecycle & payment views
   const newPendingBooking: StaffBooking = {

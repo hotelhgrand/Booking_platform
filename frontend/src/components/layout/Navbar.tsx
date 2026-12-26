@@ -23,6 +23,11 @@ export const PUBLIC_HEADER_NAV_ITEMS = [
   { to: "/#contact", label: "Contact", ariaLabel: "Contact", end: false },
 ];
 
+export const RECEPTIONIST_NAV_ITEMS = [
+  { to: "/manage/operations", label: "Receptionist Dashboard", end: false },
+  { to: "/manage/rooms", label: "Room Status", end: false },
+];
+
 export const STAFF_NAV_ITEMS = [
   { to: "/manage/operations", label: "Operations", end: false },
   { to: "/manage/rooms", label: "Manage Rooms", end: false },
@@ -51,7 +56,7 @@ export function getNavItemsForRole(isStaff: boolean, isOwner = false) {
   }
   return isOwner
     ? [...PUBLIC_NAV_ITEMS, ...STAFF_NAV_ITEMS, ...OWNER_NAV_ITEMS]
-    : [...PUBLIC_NAV_ITEMS, ...STAFF_NAV_ITEMS];
+    : [...PUBLIC_NAV_ITEMS, ...RECEPTIONIST_NAV_ITEMS];
 }
 
 export interface NavbarViewProps {
@@ -160,7 +165,7 @@ export function NavbarView({
               <span className="badge badge-navy header-role-badge">
                 {user.role === "owner"
                   ? `Owner · ${user.full_name}`
-                  : `Manager${user.branch?.code ? ` · ${user.branch.code}` : ""}`}
+                  : `Receptionist${user.branch?.code ? ` · ${user.branch.code}` : ""}`}
               </span>
               <Button variant="ghost" size="sm" onClick={onLogout} aria-label="Sign out">
                 <LogOut size={15} aria-hidden="true" />

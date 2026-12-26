@@ -92,6 +92,8 @@ const {
 
 const { CategoryCard } = await import("../src/components/common/CategoryCard.tsx");
 const { RoomCard } = await import("../src/components/common/RoomCard.tsx");
+const { StaffManagerTable } = await import("../src/components/staff/StaffManagerTable.tsx");
+const { ExpenseSummarySection } = await import("../src/components/expenses/ExpenseSummarySection.tsx");
 const { Layout } = await import("../src/components/layout/Layout.tsx");
 const { AuthContext } = await import("../src/context/AuthContext.tsx");
 const { ThemeProvider } = await import("../src/context/ThemeContext.tsx");
@@ -483,4 +485,126 @@ test("BookingCalendarPicker builds accurate months, navigates cleanly, and disab
   );
   assert.match(janPanelHtml, /January 2027/);
   assert.doesNotMatch(janPanelHtml, /disabled=""[^>]*aria-label="Previous month"/);
+});
+
+test("UI simplification: StaffManagerTable renders 3-dot ActionMenu, Layout renders mobile drawer trigger, and ExpenseSummarySection renders 4 overview cards", () => {
+  const staffHtml = renderToStaticMarkup(
+    React.createElement(StaffManagerTable, {
+      managers: [
+        {
+          id: 11,
+          full_name: "Kiran Rao",
+          email: "kiran@hotelhgrand.in",
+          phone: "+919900001111",
+          role: "branch_manager",
+          branch_id: 1,
+          is_active: true,
+          must_change_password: false,
+          created_at: "2026-12-01T10:00:00Z",
+          updated_at: "2026-12-01T10:00:00Z",
+          last_login_at: null,
+          branch: { id: 1, name: "Hastinapuram", code: "HGR-HST-01", city: "Hyderabad" },
+        },
+      ],
+      branches: [{ id: 1, name: "Hastinapuram", code: "HGR-HST-01", city: "Hyderabad", address: "Hyd", state: "TS", country: "India", phone: "8328441629", is_active: true }],
+      onViewDetails: () => undefined,
+      onEdit: () => undefined,
+      onRequestStatusToggle: () => undefined,
+    })
+  );
+  assert.match(staffHtml, /aria-label="More actions for Kiran Rao"/);
+  assert.match(staffHtml, /aria-haspopup="menu"/);
+  assert.match(staffHtml, /Branch Manager/);
+  assert.match(staffHtml, /Reset Password/);
+
+  const summaryHtml = renderToStaticMarkup(
+    React.createElement(ExpenseSummarySection, {
+      showProfitOverview: true,
+      summary: {
+        total_expenses: 240000,
+        branch_expenses_total: 180000,
+        company_wide_expenses_total: 60000,
+        record_count: 28,
+        branch_record_count: 20,
+        company_wide_record_count: 8,
+        type_comparison: {
+          branch_total: 180000,
+          company_wide_total: 60000,
+          branch_percentage: 75,
+          company_wide_percentage: 25,
+        },
+        by_category: [{ category: "Salaries", total_amount: 70000, count: 4 }],
+        by_branch: [{ branch_id: 1, branch_name: "Hastinapuram", branch_code: "HGR-HST-01", total_amount: 52000, count: 6 }],
+        by_payment_method: [{ payment_method: "UPI", total_amount: 100000, count: 10 }],
+        monthly_trend: [{ month: "2026-12", label: "Dec 2026", total_amount: 75000, count: 8 }],
+        monthly_category_matrix: [{ month: "2026-12", label: "Dec 2026", total_amount: 75000, categories: { Salaries: 70000 } }],
+      },
+      periodLabel: "FY 2026–27",
+      scopeLabel: "Consolidated Overall",
+    })
+  );
+  assert.match(summaryHtml, /Total Expenses/);
+  assert.match(summaryHtml, /Total Salaries/);
+  assert.match(summaryHtml, /Total Revenue/);
+  assert.match(summaryHtml, /Net Profit/);
+  assert.match(summaryHtml, /FY 2026–27/);
+  assert.match(summaryHtml, /More Analytics|Additional Breakdown/);
+
+  const ownerWorkspaceHtml = renderToStaticMarkup(
+    React.createElement(
+      ThemeProvider,
+      null,
+      React.createElement(
+        AuthContext.Provider,
+        {
+          value: {
+            user: {
+              id: 1,
+              full_name: "Srikanth",
+              email: "owner@hotelhgrand.in",
+              role: "owner",
+              branch_id: null,
+              is_active: true,
+              phone: null,
+              created_at: null,
+              branch: null,
+            },
+            isAuthenticated: true,
+            isStaff: true,
+            isOwner: true,
+            loading: false,
+            login: async () => ({
+              access_token: "",
+              refresh_token: "",
+              token_type: "Bearer",
+              expires_in: 3600,
+              user: {
+                id: 1,
+                full_name: "Srikanth",
+                email: "owner@hotelhgrand.in",
+                role: "owner",
+                branch_id: null,
+                is_active: true,
+                phone: null,
+                created_at: null,
+                branch: null,
+              },
+            }),
+            logout: async () => undefined,
+          },
+        },
+        React.createElement(
+          MemoryRouter,
+          { initialEntries: ["/manage/operations"] },
+          React.createElement(Layout, null, React.createElement("div", null, "Workspace"))
+        )
+      )
+    )
+  );
+  assert.match(ownerWorkspaceHtml, /aria-label="Open navigation menu"/);
+  assert.match(ownerWorkspaceHtml, /ops-sidebar-backdrop|ops-mobile-topbar/);
+  assert.match(ownerWorkspaceHtml, /Front Desk/);
+  assert.match(ownerWorkspaceHtml, /Business Management/);
+  assert.match(ownerWorkspaceHtml, /Website Management/);
+  assert.match(ownerWorkspaceHtml, /Administration/);
 });

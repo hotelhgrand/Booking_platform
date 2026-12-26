@@ -692,7 +692,7 @@ class TestAvailabilityAndDoubleBookingPrevention(unittest.TestCase):
         )
 
     def test_booking_update_overlap_prevention_and_room_deactivation_during_booking(self):
-        t1_in = datetime(2026, 12, 25, 10, 0, tzinfo=timezone.utc)
+        t1_in = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=1)
         t1_out = t1_in + timedelta(hours=2)
         t2_in = t1_out + timedelta(hours=2)
         t2_out = t2_in + timedelta(hours=2)

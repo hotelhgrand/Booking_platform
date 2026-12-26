@@ -7,7 +7,6 @@ import {
   Plus,
   ReceiptText,
   RefreshCw,
-  ShieldCheck,
   Sparkles,
   X,
 } from "lucide-react";
@@ -204,7 +203,6 @@ export interface ExpenseManagementViewProps {
 }
 
 export function ExpenseManagementView({
-  user,
   expenses,
   pagination,
   summary,
@@ -255,7 +253,6 @@ export function ExpenseManagementView({
   demoMode = false,
   onToggleDemoMode,
   demoMonthlyTotals = [],
-  demoSampleCategories = [],
   branchViewExpenses,
   financeSection,
   onFinanceSectionChange,
@@ -298,99 +295,157 @@ export function ExpenseManagementView({
     { id: "reports", label: "Financial Reports", icon: <FileSpreadsheet size={15} aria-hidden="true" /> },
   ];
 
+  const periodLabel = useMemo(() => {
+    if (filters.date_from && filters.date_to) {
+      return `${filters.date_from} to ${filters.date_to}`;
+    }
+    if (filters.date_from) return `From ${filters.date_from}`;
+    if (filters.date_to) return `Up to ${filters.date_to}`;
+    return demoMode ? "Sep 2026 – Dec 2026 (Demo)" : "All recorded dates";
+  }, [filters.date_from, filters.date_to, demoMode]);
+
+  const scopeLabel = useMemo(() => {
+    if (financeScope === "company_wide" || filters.expense_type === "company_wide") {
+      return "Company-Wide Expenses";
+    }
+    if (financeScope === "branch" || filters.expense_type === "branch") {
+      const targetId = selectedScopeBranchId ?? (filters.branch_id ? Number(filters.branch_id) : null);
+      if (targetId) {
+        const b = branches.find((br) => br.id === targetId);
+        return b ? `${b.name} Branch` : `Branch #${targetId}`;
+      }
+      return "All 4 Branches";
+    }
+    return "Consolidated Overall";
+  }, [financeScope, filters.expense_type, filters.branch_id, selectedScopeBranchId, branches]);
+
+  const selectedMonthValue = useMemo(() => {
+    if (
+      filters.date_from &&
+      filters.date_to &&
+      filters.date_from.slice(0, 7) === filters.date_to.slice(0, 7) &&
+      filters.date_from.endsWith("-01")
+    ) {
+      return filters.date_from.slice(0, 7);
+    }
+    return "";
+  }, [filters.date_from, filters.date_to]);
+
+  const selectedFyValue = useMemo(() => {
+    if (!filters.date_from || !filters.date_to) return "";
+    if (filters.date_from === "2026-04-01" && filters.date_to === "2027-03-31") return "2026-27";
+    if (filters.date_from === "2025-04-01" && filters.date_to === "2026-03-31") return "2025-26";
+    if (filters.date_from === "2024-04-01" && filters.date_to === "2025-03-31") return "2024-25";
+    return "";
+  }, [filters.date_from, filters.date_to]);
+
+  const handleMonthFilterChange = (monthValue: string) => {
+    if (!monthValue) {
+      onFiltersChange({ ...filters, date_from: "", date_to: "" });
+      return;
+    }
+    const [yStr, mStr] = monthValue.split("-");
+    const year = Number(yStr);
+    const month = Number(mStr);
+    if (!year || !month) return;
+    const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    const padMonth = String(month).padStart(2, "0");
+    onFiltersChange({
+      ...filters,
+      date_from: `${year}-${padMonth}-01`,
+      date_to: `${year}-${padMonth}-${String(lastDay).padStart(2, "0")}`,
+    });
+  };
+
+  const handleFinancialYearChange = (fy: string) => {
+    if (!fy) {
+      onFiltersChange({ ...filters, date_from: "", date_to: "" });
+      return;
+    }
+    const startYear = Number(fy.split("-")[0]);
+    onFiltersChange({
+      ...filters,
+      date_from: `${startYear}-04-01`,
+      date_to: `${startYear + 1}-03-31`,
+    });
+  };
+
+  const livePlSummary = profitLossReport?.summary;
+  const hasReliableRevenue = Boolean(
+    !demoMode &&
+      livePlSummary &&
+      (livePlSummary.has_reliable_revenue ??
+        (livePlSummary.payment_count > 0 || livePlSummary.gross_revenue > 0))
+  );
+  const resolvedRevenue = hasReliableRevenue && livePlSummary ? livePlSummary.net_revenue : null;
+
   return (
     <section className="section">
       <div className="container">
-        <div className="section-header-row">
+        <div className="section-header-row" style={{ marginBottom: "var(--space-3)" }}>
           <div className="section-header" style={{ marginBottom: 0 }}>
             <span className="eyebrow">Owner Financial Tracking</span>
             <h1>Expense Management</h1>
-            <p style={{ maxWidth: "66ch" }}>
-              Record and track branch-level and company-wide expenses across all HotelHGrand
-              properties. Branch and central company expenses remain cleanly separated in reports.
+            <p className="page-subtitle">
+              Track branch and company-wide expenses, payroll spend, revenue, and simplified analytics.
             </p>
           </div>
 
           <div className="inventory-header-actions">
             {onToggleDemoMode ? (
               <Button
-                variant={demoMode ? "gold" : "primary"}
+                variant={demoMode ? "gold" : "secondary"}
+                size="sm"
                 onClick={() => onToggleDemoMode(!demoMode)}
                 aria-pressed={demoMode}
               >
-                <Sparkles size={16} aria-hidden="true" />
-                {demoMode ? "Switch Back to Live Data" : "Enable Demo Mode (₹2,40,000)"}
+                <Sparkles size={15} aria-hidden="true" />
+                {demoMode ? "Switch Back to Live Data" : "Demo Data (₹2,40,000)"}
               </Button>
             ) : null}
             <Button
               variant="secondary"
+              size="sm"
               onClick={onRefresh}
               disabled={demoMode || loadingExpenses || loadingSummary}
             >
-              <RefreshCw size={16} aria-hidden="true" />
+              <RefreshCw size={15} aria-hidden="true" />
               Refresh
             </Button>
-            <Button variant="primary" onClick={onOpenCreate} disabled={demoMode}>
-              <Plus size={16} aria-hidden="true" />
+            <Button variant="primary" size="sm" onClick={onOpenCreate} disabled={demoMode}>
+              <Plus size={15} aria-hidden="true" />
               Add Expense
             </Button>
           </div>
         </div>
 
-        <div className="branch-context-banner" role="region" aria-label="Owner expense scope">
-          <div className="branch-context-meta">
-            <ShieldCheck size={17} aria-hidden="true" />
-            <span>
-              Signed in as <strong>{user?.full_name ?? "Owner"}</strong> (Owner) &middot; Manual
-              expense ledger across <strong>{branches.length || 4}</strong> active HotelHGrand
-              branch{branches.length === 1 ? "" : "es"}.
-            </span>
-          </div>
-          <span className={demoMode ? "badge badge-warning" : "badge badge-gold"}>
-            {demoMode ? "SAMPLE / DEMO" : "Owner Exclusive"}
-          </span>
-        </div>
-
-        {!demoMode &&
-        onToggleDemoMode &&
-        !loadingSummary &&
-        !summaryError &&
-        (summary?.record_count ?? 0) === 0 ? (
-          <div className="avail-banner avail-banner-info" role="status" style={{ marginBottom: "var(--space-4)" }}>
-            <div className="override-card-top">
-              <div>
-                <strong>Live PostgreSQL Finance Ledger Has ₹0.00 Recorded Expenses</strong>
-                <div className="ops-status-note">
-                  Genuine production expense and revenue tables currently contain no transactions.
-                  Enable Demo Mode to explore the reconciled ₹2,40,000 dataset across all 4 branches,
-                  company-wide overhead, interactive charts, and reports without altering live records.
-                </div>
-              </div>
-              <Button variant="gold" size="sm" onClick={() => onToggleDemoMode(true)}>
-                <Sparkles size={14} aria-hidden="true" />
-                Enable Demo Mode (₹2,40,000)
-              </Button>
-            </div>
-          </div>
-        ) : null}
-
         {demoMode ? (
-          <div className="avail-banner avail-banner-warning" role="status" style={{ marginBottom: "var(--space-4)" }}>
+          <div className="avail-banner avail-banner-warning" role="status" style={{ marginBottom: "var(--space-3)", padding: "8px 12px" }}>
             <div className="override-card-top">
-              <div>
-                <strong>DEMO DATA ACTIVE — ILLUSTRATIVE ONLY (NOT REAL FINANCIALS)</strong>
-                <div className="ops-status-note">
-                  Showing reconciled demo figures totaling ₹2,40,000 across ₹1,80,000 Branch Expenses
-                  (Hastinapuram ₹52,000, Panjagutta ₹48,000, Hayathnagar ₹42,000, LB Nagar ₹38,000) and
-                  ₹60,000 Company-Wide Expenses over {demoSampleCategories.length || 8} categories (Sep–Dec 2026).
-                  Real production financial records and Profit &amp; Loss are strictly excluded.
-                </div>
-              </div>
+              <span style={{ fontSize: "0.84rem" }}>
+                <strong>DEMO DATA ACTIVE (ILLUSTRATIVE ONLY):</strong> ₹2,40,000 sample expenses across 4 branches &amp; central overhead. Real P&amp;L is excluded.
+              </span>
               {onToggleDemoMode ? (
                 <Button variant="secondary" size="sm" onClick={() => onToggleDemoMode(false)}>
-                  Switch Back to Live Data
+                  Live Data
                 </Button>
               ) : null}
+            </div>
+          </div>
+        ) : !demoMode &&
+          onToggleDemoMode &&
+          !loadingSummary &&
+          !summaryError &&
+          (summary?.record_count ?? 0) === 0 ? (
+          <div className="avail-banner avail-banner-info" role="status" style={{ marginBottom: "var(--space-3)", padding: "8px 12px" }}>
+            <div className="override-card-top">
+              <span style={{ fontSize: "0.84rem" }}>
+                <strong>Live Finance Ledger:</strong> ₹0.00 recorded expenses in current scope. Enable Demo Mode to preview analytics, or click Add Expense.
+              </span>
+              <Button variant="gold" size="sm" onClick={() => onToggleDemoMode(true)}>
+                <Sparkles size={14} aria-hidden="true" />
+                Demo Data
+              </Button>
             </div>
           </div>
         ) : null}
@@ -629,6 +684,10 @@ export function ExpenseManagementView({
               error={summaryError}
               isDemoMode={demoMode}
               showCharts={true}
+              totalRevenue={resolvedRevenue}
+              hasReliableRevenue={hasReliableRevenue}
+              periodLabel={periodLabel}
+              scopeLabel={scopeLabel}
               onRetry={onRefresh}
             />
           </div>
@@ -640,8 +699,49 @@ export function ExpenseManagementView({
               error={summaryError}
               isDemoMode={demoMode}
               showCharts={true}
+              showProfitOverview={Boolean(onFinanceSectionChange)}
+              totalRevenue={resolvedRevenue}
+              hasReliableRevenue={hasReliableRevenue}
+              periodLabel={periodLabel}
+              scopeLabel={scopeLabel}
               onRetry={onRefresh}
             />
+
+            {onFinanceSectionChange ? (
+              <details className="exp-collapsible-panel">
+                <summary className="exp-collapsible-summary">
+                  <span>Detailed Financial Reports &amp; Profit &amp; Loss Exports</span>
+                  <FileSpreadsheet size={16} aria-hidden="true" />
+                </summary>
+                <div className="exp-collapsible-body">
+                  <FinanceReportsSection
+                    report={structuredReport}
+                    branches={branches}
+                    reportType={reportType}
+                    scope={financeScope}
+                    branchId={selectedScopeBranchId}
+                    category={reportCategory}
+                    paymentMethod={reportPaymentMethod}
+                    dateFrom={reportDateFrom}
+                    dateTo={reportDateTo}
+                    loading={structuredReportLoading}
+                    exportingFormat={reportExportingFormat}
+                    error={structuredReportError}
+                    isDemoMode={demoMode}
+                    onReportTypeChange={onReportTypeChange ?? (() => undefined)}
+                    onScopeChange={onFinanceScopeChange ?? (() => undefined)}
+                    onBranchChange={onSelectedScopeBranchChange ?? (() => undefined)}
+                    onCategoryChange={onReportCategoryChange ?? (() => undefined)}
+                    onPaymentMethodChange={onReportPaymentMethodChange ?? (() => undefined)}
+                    onDateFromChange={onReportDateFromChange ?? (() => undefined)}
+                    onDateToChange={onReportDateToChange ?? (() => undefined)}
+                    onResetFilters={onReportResetFilters ?? (() => undefined)}
+                    onRefresh={onReportRefresh ?? onRefresh}
+                    onExport={onReportExport ?? (() => undefined)}
+                  />
+                </div>
+              </details>
+            ) : null}
           </div>
         ) : (
         <div className="ops-dashboard-stack">
@@ -650,64 +750,114 @@ export function ExpenseManagementView({
             loading={loadingSummary}
             error={summaryError}
             isDemoMode={demoMode}
-            showCharts={true}
+            showCharts={!financeSection}
+            totalRevenue={resolvedRevenue}
+            hasReliableRevenue={hasReliableRevenue}
+            periodLabel={periodLabel}
+            scopeLabel={scopeLabel}
             onRetry={onRefresh}
           />
 
           {demoMode && demoMonthlyTotals.length > 0 ? (
-            <section className="ops-section-card" aria-label="Sample monthly expense overview">
-              <div className="ops-section-header">
-                <div className="ops-section-title-group">
-                  <span className="badge badge-warning">DEMO DATA · Monthly Overview</span>
-                  <h2 style={{ fontSize: "1.15rem", marginTop: "6px" }}>
-                    Illustrative Monthly Expense &amp; Category Summary
-                  </h2>
+            <details className="exp-collapsible-panel">
+              <summary className="exp-collapsible-summary">
+                <span>Illustrative Monthly Expense &amp; Category Summary (Demo)</span>
+                <span className="badge badge-warning">DEMO</span>
+              </summary>
+              <div className="exp-collapsible-body">
+                <div className="ops-summary-grid">
+                  {demoMonthlyTotals.map((m) => (
+                    <div key={m.month} className="ops-summary-tile">
+                      <span className="ops-summary-tile-label">{m.label}</span>
+                      <strong>₹{m.totalAmount.toLocaleString("en-IN")}</strong>
+                      <span className="ops-cell-secondary">
+                        {m.count} demo entr{m.count === 1 ? "y" : "ies"}
+                      </span>
+                    </div>
+                  ))}
                 </div>
               </div>
-              <div className="ops-summary-grid">
-                {demoMonthlyTotals.map((m) => (
-                  <div key={m.month} className="ops-summary-tile">
-                    <span className="ops-summary-tile-label">{m.label}</span>
-                    <strong>₹{m.totalAmount.toLocaleString("en-IN")}</strong>
-                    <span className="ops-cell-secondary">
-                      {m.count} demo entr{m.count === 1 ? "y" : "ies"}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </section>
+            </details>
           ) : null}
 
           <div className="ops-filter-bar" role="search" aria-label="Filter expenses">
             <div className="field-group">
-              <label htmlFor="exp-filter-search" className="field-label">
-                Search Name or Vendor
+              <label htmlFor="exp-filter-scope-branch" className="field-label">
+                Overall / Branch
               </label>
-              <div className="search-input-wrap">
-                <input
-                  id="exp-filter-search"
-                  type="search"
-                  className="input"
-                  placeholder="Expense name or vendor..."
-                  value={filters.q}
-                  onChange={(e) => onFiltersChange({ ...filters, q: e.target.value })}
-                />
-                {filters.q ? (
-                  <button
-                    type="button"
-                    className="search-clear-btn"
-                    onClick={() => onFiltersChange({ ...filters, q: "" })}
-                    aria-label="Clear search"
-                  >
-                    <X size={15} aria-hidden="true" />
-                  </button>
-                ) : null}
-              </div>
+              <select
+                id="exp-filter-scope-branch"
+                className="select"
+                value={
+                  filters.expense_type === "company_wide"
+                    ? "company_wide"
+                    : filters.branch_id
+                      ? `branch:${filters.branch_id}`
+                      : filters.expense_type === "branch"
+                        ? "branch_all"
+                        : ""
+                }
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (!val) {
+                    onFiltersChange({ ...filters, expense_type: "", branch_id: "" });
+                  } else if (val === "company_wide") {
+                    onFiltersChange({ ...filters, expense_type: "company_wide", branch_id: "" });
+                  } else if (val === "branch_all") {
+                    onFiltersChange({ ...filters, expense_type: "branch", branch_id: "" });
+                  } else if (val.startsWith("branch:")) {
+                    onFiltersChange({
+                      ...filters,
+                      expense_type: "branch",
+                      branch_id: val.slice("branch:".length),
+                    });
+                  }
+                }}
+              >
+                <option value="">Overall (All)</option>
+                <option value="branch_all">All Branches</option>
+                <option value="company_wide">Company-Wide Only</option>
+                {branches.map((branch) => (
+                  <option key={branch.id} value={`branch:${branch.id}`}>
+                    {branch.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="field-group">
+              <label htmlFor="exp-filter-month" className="field-label">
+                Month
+              </label>
+              <input
+                id="exp-filter-month"
+                type="month"
+                className="input"
+                value={selectedMonthValue}
+                onChange={(e) => handleMonthFilterChange(e.target.value)}
+              />
+            </div>
+
+            <div className="field-group">
+              <label htmlFor="exp-filter-fy" className="field-label">
+                Financial Year
+              </label>
+              <select
+                id="exp-filter-fy"
+                className="select"
+                value={selectedFyValue}
+                onChange={(e) => handleFinancialYearChange(e.target.value)}
+              >
+                <option value="">All Years</option>
+                <option value="2026-27">FY 2026–27</option>
+                <option value="2025-26">FY 2025–26</option>
+                <option value="2024-25">FY 2024–25</option>
+              </select>
             </div>
 
             <div className="field-group">
               <label htmlFor="exp-filter-category" className="field-label">
-                Category
+                Expense Category
               </label>
               <select
                 id="exp-filter-category"
@@ -723,125 +873,100 @@ export function ExpenseManagementView({
                 ))}
               </select>
             </div>
+          </div>
 
-            <div className="field-group">
-              <label htmlFor="exp-filter-payment-method" className="field-label">
-                Payment Method
-              </label>
-              <select
-                id="exp-filter-payment-method"
-                className="select"
-                value={filters.payment_method ?? ""}
-                onChange={(e) => onFiltersChange({ ...filters, payment_method: e.target.value })}
-              >
-                <option value="">All methods</option>
-                {EXPENSE_PAYMENT_METHODS.map((method) => (
-                  <option key={method} value={method}>
-                    {method}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="field-group">
-              <label htmlFor="exp-filter-type" className="field-label">
-                Expense Type
-              </label>
-              <select
-                id="exp-filter-type"
-                className="select"
-                value={filters.expense_type}
-                onChange={(e) =>
-                  onFiltersChange({
-                    ...filters,
-                    expense_type: e.target.value as ExpenseFilterState["expense_type"],
-                    branch_id: e.target.value === "company_wide" ? "" : filters.branch_id,
-                  })
-                }
-              >
-                <option value="">All types</option>
-                <option value="branch">Branch Expense</option>
-                <option value="company_wide">Company-Wide</option>
-              </select>
-            </div>
-
-            <div className="field-group">
-              <label htmlFor="exp-filter-branch" className="field-label">
-                Branch
-              </label>
-              <select
-                id="exp-filter-branch"
-                className="select"
-                value={filters.branch_id}
-                disabled={filters.expense_type === "company_wide"}
-                onChange={(e) => onFiltersChange({ ...filters, branch_id: e.target.value })}
-              >
-                <option value="">All branches</option>
-                {branches.map((branch) => (
-                  <option key={branch.id} value={branch.id}>
-                    {branch.name} ({branch.code})
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="field-group">
-              <label htmlFor="exp-filter-from" className="field-label">
-                From Date
-              </label>
-              <input
-                id="exp-filter-from"
-                type="date"
-                className="input"
-                value={filters.date_from}
-                onChange={(e) => onFiltersChange({ ...filters, date_from: e.target.value })}
-              />
-            </div>
-
-            <div className="field-group">
-              <label htmlFor="exp-filter-to" className="field-label">
-                To Date
-              </label>
-              <input
-                id="exp-filter-to"
-                type="date"
-                className="input"
-                value={filters.date_to}
-                onChange={(e) => onFiltersChange({ ...filters, date_to: e.target.value })}
-              />
-            </div>
-
-            <div className="field-group">
-              <label htmlFor="exp-filter-sort" className="field-label">
-                Sort By
-              </label>
-              <select
-                id="exp-filter-sort"
-                className="select"
-                value={`${filters.sort_by}:${filters.sort_dir}`}
-                onChange={(e) => {
-                  const [sortBy, sortDir] = e.target.value.split(":") as [
-                    ExpenseFilterState["sort_by"],
-                    ExpenseFilterState["sort_dir"],
-                  ];
-                  onFiltersChange({ ...filters, sort_by: sortBy, sort_dir: sortDir });
-                }}
-              >
-                <option value="expense_date:desc">Date (Newest first)</option>
-                <option value="expense_date:asc">Date (Oldest first)</option>
-                <option value="amount:desc">Amount (Highest first)</option>
-                <option value="amount:asc">Amount (Lowest first)</option>
-              </select>
-            </div>
-
-            <div className="ops-filter-actions">
+          <details className="exp-collapsible-panel">
+            <summary className="exp-collapsible-summary">
+              <span>Search, Payment Method &amp; Custom Date Filters</span>
               {filtersActive ? (
-                <Button variant="secondary" size="sm" onClick={onResetFilters}>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    onResetFilters();
+                  }}
+                >
                   Reset filters
                 </Button>
               ) : null}
+            </summary>
+            <div className="exp-collapsible-body">
+              <div className="ops-filter-bar" style={{ boxShadow: "none", border: "none", padding: 0 }}>
+                <div className="field-group">
+                  <label htmlFor="exp-filter-search" className="field-label">
+                    Search Name or Vendor
+                  </label>
+                  <div className="search-input-wrap">
+                    <input
+                      id="exp-filter-search"
+                      type="search"
+                      className="input"
+                      placeholder="Expense name or vendor..."
+                      value={filters.q}
+                      onChange={(e) => onFiltersChange({ ...filters, q: e.target.value })}
+                    />
+                    {filters.q ? (
+                      <button
+                        type="button"
+                        className="search-clear-btn"
+                        onClick={() => onFiltersChange({ ...filters, q: "" })}
+                        aria-label="Clear search"
+                      >
+                        <X size={15} aria-hidden="true" />
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+
+                <div className="field-group">
+                  <label htmlFor="exp-filter-payment-method" className="field-label">
+                    Payment Method
+                  </label>
+                  <select
+                    id="exp-filter-payment-method"
+                    className="select"
+                    value={filters.payment_method ?? ""}
+                    onChange={(e) => onFiltersChange({ ...filters, payment_method: e.target.value })}
+                  >
+                    <option value="">All methods</option>
+                    {EXPENSE_PAYMENT_METHODS.map((method) => (
+                      <option key={method} value={method}>
+                        {method}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="field-group">
+                  <label htmlFor="exp-filter-from" className="field-label">
+                    From Date
+                  </label>
+                  <input
+                    id="exp-filter-from"
+                    type="date"
+                    className="input"
+                    value={filters.date_from}
+                    onChange={(e) => onFiltersChange({ ...filters, date_from: e.target.value })}
+                  />
+                </div>
+
+                <div className="field-group">
+                  <label htmlFor="exp-filter-to" className="field-label">
+                    To Date
+                  </label>
+                  <input
+                    id="exp-filter-to"
+                    type="date"
+                    className="input"
+                    value={filters.date_to}
+                    onChange={(e) => onFiltersChange({ ...filters, date_to: e.target.value })}
+                  />
+                </div>
+              </div>
             </div>
-          </div>
+          </details>
 
           <ExpenseTable
             expenses={expenses}
@@ -1044,22 +1169,37 @@ export function ExpenseManagementPage() {
 
   const plState = useAsyncData(
     (signal) =>
-      !demoMode && financeSection === "reports" && reportsSubView === "profit_loss"
+      !demoMode &&
+      (financeSection === "overview" ||
+        financeSection === "expenses" ||
+        (financeSection === "reports" && reportsSubView === "profit_loss"))
         ? fetchProfitLossReport(
             {
-              branch_id: plBranchId,
-              date_from: plDateFrom || undefined,
-              date_to: plDateTo || undefined,
+              branch_id: financeSection === "reports" ? plBranchId : parsedBranchId,
+              date_from: (financeSection === "reports" ? plDateFrom : filters.date_from) || undefined,
+              date_to: (financeSection === "reports" ? plDateTo : filters.date_to) || undefined,
             },
             signal
           )
         : Promise.resolve(null),
-    [demoMode, financeSection, reportsSubView, plBranchId, plDateFrom, plDateTo]
+    [
+      demoMode,
+      financeSection,
+      reportsSubView,
+      plBranchId,
+      plDateFrom,
+      plDateTo,
+      parsedBranchId,
+      filters.date_from,
+      filters.date_to,
+    ]
   );
 
   const structuredReportState = useAsyncData(
     (signal) =>
-      !demoMode && financeSection === "reports" && reportsSubView === "expense_reports"
+      !demoMode &&
+      ((financeSection === "reports" && reportsSubView === "expense_reports") ||
+        financeSection === "overview")
         ? fetchStructuredExpenseReport(
             {
               report_type: reportType,

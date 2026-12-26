@@ -53,6 +53,18 @@ class HotelMediaAsset(TimestampMixin, db.Model):
         default=True,
         server_default=sa.true(),
     )
+    is_cover = db.Column(
+        db.Boolean,
+        nullable=False,
+        default=False,
+        server_default=sa.false(),
+    )
+    sort_order = db.Column(
+        db.Integer,
+        nullable=False,
+        default=0,
+        server_default=sa.text("0"),
+    )
 
     branch = db.relationship("Branch", lazy="joined")
     uploaded_by_user = db.relationship("User", foreign_keys=[uploaded_by], lazy="select")

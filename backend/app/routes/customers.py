@@ -1,5 +1,7 @@
 from datetime import datetime, timezone
 import io
+import re
+import secrets
 
 from flask import Blueprint, Response, current_app, jsonify, request
 from openpyxl import Workbook
@@ -36,6 +38,18 @@ customers_bp = Blueprint("customers", __name__, url_prefix="/api/customers")
 
 MAX_CUSTOMER_SEARCH_LENGTH = 120
 MIN_CUSTOMER_SEARCH_LENGTH = 2
+PLACEHOLDER_GUEST_EMAIL_DOMAIN = "walkin.hotelhgrand.local"
+
+
+def _build_placeholder_guest_email(canonical_phone: str) -> str:
+    digits = re.sub(r"\D", "", canonical_phone) or "guest"
+    candidate = f"walkin.{digits}@{PLACEHOLDER_GUEST_EMAIL_DOMAIN}"
+    existing = db.session.execute(
+        db.select(User.id).where(User.email == candidate)
+    ).scalar_one_or_none()
+    if existing is None:
+        return candidate
+    return f"walkin.{digits}.{secrets.token_hex(3)}@{PLACEHOLDER_GUEST_EMAIL_DOMAIN}"
 
 
 def serialize_customer(user: User) -> dict:
@@ -176,10 +190,6 @@ def create_walk_in_customer():
     if name_err:
         return json_error("validation_error", name_err, 400)
 
-    email, email_err = validate_email(payload.get("email"))
-    if email_err:
-        return json_error("validation_error", email_err, 400)
-
     phone, phone_err = validate_phone(
         payload.get("phone"),
         phone_country=payload.get("phone_country"),
@@ -188,21 +198,33 @@ def create_walk_in_customer():
     if phone_err:
         return json_error("validation_error", phone_err, 400)
 
+    raw_email = payload.get("email")
+    has_supplied_email = raw_email is not None and (
+        not isinstance(raw_email, str) or raw_email.strip() != ""
+    )
+    if has_supplied_email:
+        email, email_err = validate_email(raw_email)
+        if email_err:
+            return json_error("validation_error", email_err, 400)
+    else:
+        email = None
+
     raw_password = payload.get("password")
     if raw_password is not None:
         password_err = validate_password(raw_password)
         if password_err:
             return json_error("validation_error", password_err, 400)
 
-    existing_email = db.session.execute(
-        db.select(User.id).where(User.email == email)
-    ).scalar_one_or_none()
-    if existing_email is not None:
-        return json_error(
-            "duplicate_email",
-            "An account with this email already exists.",
-            409,
-        )
+    if email is not None:
+        existing_email = db.session.execute(
+            db.select(User.id).where(User.email == email)
+        ).scalar_one_or_none()
+        if existing_email is not None:
+            return json_error(
+                "duplicate_email",
+                "An account with this email already exists.",
+                409,
+            )
 
     if find_users_matching_canonical_phone(phone):
         return json_error(
@@ -210,6 +232,9 @@ def create_walk_in_customer():
             "An account with this phone number already exists.",
             409,
         )
+
+    if email is None:
+        email = _build_placeholder_guest_email(phone)
 
     customer = User(
         full_name=full_name,

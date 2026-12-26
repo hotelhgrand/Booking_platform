@@ -2,30 +2,38 @@ import {
   Building2,
   CalendarCheck,
   Edit3,
+  Eye,
   Plus,
+  Power,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
   Users,
   Wallet,
 } from "lucide-react";
 import { useMemo, useState, type FormEvent } from "react";
+import { ActionMenu } from "../components/common/ActionMenu";
 import { Button } from "../components/common/Button";
 import { EmptyState, ErrorState, LoadingState } from "../components/common/StateFeedback";
 import { useAuth } from "../context/AuthContext";
 import { useAsyncData } from "../hooks/useAsyncData";
 import { fetchPublicBranches } from "../services/publicApi";
 import {
+  correctSalaryPayment,
   createSalaryPayment,
   createTeamEmployee,
   fetchSalaryPayments,
+  fetchTeamEmployeeDetail,
   fetchTeamEmployees,
   fetchTeamMeta,
   fetchTeamSummary,
   recordTeamAttendance,
   updateTeamEmployee,
   updateTeamEmployeePermissions,
+  updateTeamEmployeeStatus,
+  voidSalaryPayment,
 } from "../services/teamApi";
-import type { StaffPermissions, TeamEmployee } from "../types/api";
+import type { StaffPermissions, TeamEmployee, TeamSalaryPaymentRecord } from "../types/api";
 import { formatInr } from "../utils/format";
 
 function getTodayIso(): string {
@@ -80,6 +88,31 @@ export function TeamManagementPage() {
   const [salRef, setSalRef] = useState("");
   const [salNotes, setSalNotes] = useState("");
   const [savingSalary, setSavingSalary] = useState(false);
+
+  // Offboarding / Reactivation Modal
+  const [statusTarget, setStatusTarget] = useState<TeamEmployee | null>(null);
+  const [statusNextState, setStatusNextState] = useState<"active" | "inactive" | "terminated">("inactive");
+  const [statusReason, setStatusReason] = useState("");
+  const [statusTermDate, setStatusTermDate] = useState(getTodayIso());
+  const [savingStatus, setSavingStatus] = useState(false);
+
+  // Employee Details Modal
+  const [detailTargetId, setDetailTargetId] = useState<number | null>(null);
+
+  // Salary Payment Void & Correction Modals (Owner-only)
+  const [voidTarget, setVoidTarget] = useState<TeamSalaryPaymentRecord | null>(null);
+  const [voidReason, setVoidReason] = useState("");
+  const [savingVoid, setSavingVoid] = useState(false);
+
+  const [correctTarget, setCorrectTarget] = useState<TeamSalaryPaymentRecord | null>(null);
+  const [corrAmount, setCorrAmount] = useState("");
+  const [corrMethod, setCorrMethod] = useState("Bank Transfer");
+  const [corrDate, setCorrDate] = useState(getTodayIso());
+  const [corrPeriod, setCorrPeriod] = useState(getCurrentMonthIso());
+  const [corrRef, setCorrRef] = useState("");
+  const [corrNotes, setCorrNotes] = useState("");
+  const [corrReason, setCorrReason] = useState("");
+  const [savingCorrection, setSavingCorrection] = useState(false);
 
   const effectiveBranchId = useMemo(() => {
     if (!isOwner) return user?.branch_id ?? null;
@@ -194,21 +227,136 @@ export function TeamManagementPage() {
     }
   };
 
-  const handleToggleEmployment = async (emp: TeamEmployee) => {
-    setBusyId(emp.id);
+  const employeeDetailState = useAsyncData(
+    (signal) =>
+      detailTargetId ? fetchTeamEmployeeDetail(detailTargetId, signal) : Promise.resolve(null),
+    [detailTargetId]
+  );
+
+  const openStatusModal = (emp: TeamEmployee) => {
+    setFeedback(null);
+    setStatusTarget(emp);
+    setStatusNextState(emp.employment_status === "active" ? "inactive" : "active");
+    setStatusReason("");
+    setStatusTermDate(getTodayIso());
+  };
+
+  const handleSaveEmployeeStatus = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!statusTarget) return;
+    if (statusNextState !== "active" && statusReason.trim().length < 3) {
+      setFeedback({
+        type: "error",
+        text: "Please enter a clear reason (at least 3 characters) before deactivating or terminating staff.",
+      });
+      return;
+    }
+    setSavingStatus(true);
     setFeedback(null);
     try {
-      const nextStatus = emp.is_active ? "inactive" : "active";
-      const resp = await updateTeamEmployee(emp.id, { employment_status: nextStatus });
+      const resp = await updateTeamEmployeeStatus(statusTarget.id, {
+        employment_status: statusNextState,
+        reason: statusReason.trim() || undefined,
+        termination_date: statusNextState === "terminated" ? statusTermDate : undefined,
+      });
+      setStatusTarget(null);
       setFeedback({ type: "success", text: resp.message });
       reloadAll();
+      if (detailTargetId === resp.employee.id) {
+        employeeDetailState.reload();
+      }
     } catch (err) {
       setFeedback({
         type: "error",
         text: err instanceof Error ? err.message : "Could not update employment status.",
       });
     } finally {
-      setBusyId(null);
+      setSavingStatus(false);
+    }
+  };
+
+  const handleOpenVoidModal = (sp: TeamSalaryPaymentRecord) => {
+    setFeedback(null);
+    setVoidTarget(sp);
+    setVoidReason("");
+  };
+
+  const handleConfirmVoidPayment = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!voidTarget) return;
+    if (voidReason.trim().length < 3) {
+      setFeedback({ type: "error", text: "A clear void reason (at least 3 characters) is required." });
+      return;
+    }
+    setSavingVoid(true);
+    try {
+      const resp = await voidSalaryPayment(voidTarget.id, voidReason.trim());
+      setVoidTarget(null);
+      setFeedback({
+        type: "success",
+        text: `${resp.message} Updated outstanding balance: ${formatInr(resp.recalculated.salary_outstanding)}.`,
+      });
+      reloadAll();
+      if (detailTargetId) employeeDetailState.reload();
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text: err instanceof Error ? err.message : "Could not void salary payment.",
+      });
+    } finally {
+      setSavingVoid(false);
+    }
+  };
+
+  const handleOpenCorrectModal = (sp: TeamSalaryPaymentRecord) => {
+    setFeedback(null);
+    setCorrectTarget(sp);
+    setCorrAmount(String(sp.amount));
+    setCorrMethod(sp.payment_method);
+    setCorrDate(sp.payment_date);
+    setCorrPeriod(sp.pay_period);
+    setCorrRef(sp.payment_reference ?? "");
+    setCorrNotes(sp.notes ?? "");
+    setCorrReason("");
+  };
+
+  const handleConfirmCorrectPayment = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!correctTarget) return;
+    const amt = Number(corrAmount);
+    if (!Number.isFinite(amt) || amt <= 0) {
+      setFeedback({ type: "error", text: "Replacement amount must be greater than zero." });
+      return;
+    }
+    if (corrReason.trim().length < 3) {
+      setFeedback({ type: "error", text: "A correction reason (at least 3 characters) is required." });
+      return;
+    }
+    setSavingCorrection(true);
+    try {
+      const resp = await correctSalaryPayment(correctTarget.id, {
+        reason: corrReason.trim(),
+        amount: amt,
+        payment_method: corrMethod,
+        payment_date: corrDate,
+        pay_period: corrPeriod,
+        payment_reference: corrRef.trim() || null,
+        notes: corrNotes.trim() || null,
+      });
+      setCorrectTarget(null);
+      setFeedback({
+        type: "success",
+        text: `${resp.message} Updated outstanding balance: ${formatInr(resp.recalculated.salary_outstanding)}.`,
+      });
+      reloadAll();
+      if (detailTargetId) employeeDetailState.reload();
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text: err instanceof Error ? err.message : "Could not correct salary payment.",
+      });
+    } finally {
+      setSavingCorrection(false);
     }
   };
 
@@ -410,6 +558,7 @@ export function TeamManagementPage() {
               <option value="">All (Preserves History)</option>
               <option value="active">Active only</option>
               <option value="inactive">Inactive only</option>
+              <option value="terminated">Terminated only</option>
             </select>
           </div>
 
@@ -426,42 +575,48 @@ export function TeamManagementPage() {
           </div>
         </div>
 
-        {/* KPI Cards */}
+        {/* Compact KPI Strip */}
         {summary ? (
-          <div className="grid grid-4" style={{ marginBottom: "var(--space-5)" }}>
-            <div className="ops-section-card">
-              <span className="eyebrow">Workforce</span>
-              <div className="price-figure" style={{ marginTop: "6px" }}>{summary.active_staff_count}</div>
-              <div className="ops-cell-secondary">Active ({summary.inactive_staff_count} inactive preserved)</div>
-            </div>
-            <div className="ops-section-card">
-              <span className="eyebrow">Payroll Paid ({payPeriod})</span>
-              <div className="price-figure" style={{ marginTop: "6px" }}>{formatInr(summary.salary_paid)}</div>
-              <div className="ops-cell-secondary">Monthly budget: {formatInr(summary.monthly_salary_commitment)}</div>
-            </div>
-            <div className="ops-section-card">
-              <span className="eyebrow">Salary Outstanding</span>
-              <div className="price-figure" style={{ marginTop: "6px", color: summary.salary_outstanding > 0 ? "var(--color-warning)" : "var(--color-success)" }}>
+          <div className="ops-kpi-grid" style={{ marginBottom: "var(--space-3)" }}>
+            <article className="ops-kpi-card ops-kpi-card-navy">
+              <span className="ops-kpi-label">Workforce</span>
+              <div className="ops-kpi-value">{summary.active_staff_count}</div>
+              <div className="ops-kpi-meta">{summary.inactive_staff_count} inactive preserved</div>
+            </article>
+            <article className="ops-kpi-card ops-kpi-card-gold">
+              <span className="ops-kpi-label">Payroll Paid ({payPeriod})</span>
+              <div className="ops-kpi-value">{formatInr(summary.salary_paid)}</div>
+              <div className="ops-kpi-meta">Budget: {formatInr(summary.monthly_salary_commitment)}</div>
+            </article>
+            <article className="ops-kpi-card ops-kpi-card-navy">
+              <span className="ops-kpi-label">Salary Outstanding</span>
+              <div
+                className="ops-kpi-value"
+                style={{
+                  color:
+                    summary.salary_outstanding > 0 ? "var(--color-warning)" : "var(--color-success)",
+                }}
+              >
                 {formatInr(summary.salary_outstanding)}
               </div>
-              <div className="ops-cell-secondary">Due for active staff in {payPeriod}</div>
-            </div>
-            <div className="ops-section-card">
-              <span className="eyebrow">Attendance Today</span>
-              <div className="price-figure" style={{ fontSize: "1.15rem", marginTop: "8px" }}>
+              <div className="ops-kpi-meta">Due in {payPeriod}</div>
+            </article>
+            <article className="ops-kpi-card ops-kpi-card-gold">
+              <span className="ops-kpi-label">Attendance Today</span>
+              <div className="ops-kpi-value" style={{ fontSize: "1.05rem" }}>
                 {summary.attendance_today.present} Present · {summary.attendance_today.half_day} Half ·{" "}
                 {summary.attendance_today.absent + summary.attendance_today.leave} Off
               </div>
-            </div>
+            </article>
           </div>
         ) : null}
 
         {/* Employee Directory */}
-        <div className="ops-section-card" style={{ marginBottom: "var(--space-5)" }}>
+        <div className="ops-section-card" style={{ marginBottom: "var(--space-3)" }}>
           <div className="ops-section-header">
             <div>
               <span className="eyebrow">Staff Directory</span>
-              <h2 style={{ fontSize: "1.2rem" }}>Property Team Members</h2>
+              <h2 style={{ fontSize: "1.15rem" }}>Property Team Members ({employees.length})</h2>
             </div>
             <Users size={18} aria-hidden="true" />
           </div>
@@ -477,159 +632,320 @@ export function TeamManagementPage() {
               message="Add property team members to track attendance, roles, and monthly payroll."
             />
           ) : (
-            <div className="table-scroll">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Staff Member</th>
-                    <th>Role &amp; Joining</th>
-                    <th>Contact &amp; Emergency</th>
-                    <th>Salary ({payPeriod})</th>
-                    <th>Attendance ({attendanceDate})</th>
-                    {isOwner ? <th>Permissions (Owner)</th> : null}
-                    <th>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {employees.map((emp) => {
-                    const busy = busyId === emp.id;
-                    return (
-                      <tr key={emp.id}>
-                        <td>
-                          <strong>{emp.full_name}</strong>
-                          <div className="ops-inline-badges" style={{ marginTop: "4px" }}>
-                            <span className={`badge ${emp.is_active ? "badge-success" : "badge-danger"}`}>
-                              {emp.is_active ? "Active" : "Inactive"}
-                            </span>
-                            {isOwner && emp.branch ? (
-                              <span className="badge badge-navy">{emp.branch.name}</span>
-                            ) : null}
-                          </div>
-                        </td>
-                        <td>
-                          <strong>{emp.job_role}</strong>
-                          <div className="ops-cell-secondary">Joined {emp.joining_date}</div>
-                        </td>
-                        <td>
-                          <div>{emp.phone}</div>
-                          {emp.address ? <div className="ops-cell-secondary">{emp.address}</div> : null}
-                          {emp.emergency_contact_phone ? (
-                            <div className="ops-cell-secondary">
-                              ICE: {emp.emergency_contact_name ? `${emp.emergency_contact_name} · ` : ""}
-                              {emp.emergency_contact_phone}
-                            </div>
-                          ) : null}
-                        </td>
-                        <td>
-                          <div>Base: <strong>{formatInr(emp.monthly_salary)}</strong></div>
-                          <div className="ops-cell-secondary">Paid: {formatInr(emp.paid_in_period)}</div>
-                          <div className="ops-cell-secondary">
-                            Due: <strong>{formatInr(emp.salary_outstanding)}</strong>
-                          </div>
-                        </td>
-                        <td>
-                          {emp.is_active ? (
-                            <div className="ops-inline-badges" style={{ gap: "4px" }}>
-                              {(["present", "half_day", "leave", "absent"] as const).map((st) => (
-                                <Button
-                                  key={st}
-                                  variant={emp.attendance_today === st ? "primary" : "secondary"}
-                                  size="sm"
-                                  disabled={busy}
-                                  onClick={() => void handleMarkAttendance(emp, st)}
-                                >
-                                  {st === "half_day" ? "Half" : st.charAt(0).toUpperCase() + st.slice(1)}
-                                </Button>
-                              ))}
-                            </div>
-                          ) : (
-                            <span className="ops-cell-secondary">Inactive</span>
-                          )}
-                        </td>
-                        {isOwner ? (
-                          <td>
-                            <div className="ops-inline-badges" style={{ gap: "4px" }}>
-                              {(
-                                [
-                                  ["can_manage_front_desk", "Desk"],
-                                  ["can_manage_housekeeping", "HK"],
-                                  ["can_manage_maintenance", "Maint"],
-                                  ["can_handle_cash", "Cash"],
-                                ] as const
-                              ).map(([permKey, label]) => (
-                                <Button
-                                  key={permKey}
-                                  variant={emp.permissions[permKey] ? "primary" : "ghost"}
-                                  size="sm"
-                                  disabled={busy}
-                                  onClick={() => void handleTogglePermission(emp, permKey)}
-                                >
-                                  <ShieldCheck size={12} aria-hidden="true" />
-                                  {label}
-                                </Button>
-                              ))}
-                            </div>
-                          </td>
-                        ) : null}
-                        <td>
-                          <div className="ops-inline-badges" style={{ gap: "6px" }}>
-                            <Button variant="secondary" size="sm" onClick={() => openEditEmployee(emp)}>
-                              <Edit3 size={13} aria-hidden="true" />
-                              Edit
-                            </Button>
-                            <Button variant="primary" size="sm" onClick={() => handleOpenSalaryModal(emp)}>
-                              <Wallet size={13} aria-hidden="true" />
-                              Pay Salary
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              disabled={busy}
-                              onClick={() => void handleToggleEmployment(emp)}
-                            >
-                              {emp.is_active ? "Deactivate" : "Reactivate"}
-                            </Button>
-                          </div>
-                        </td>
+            <>
+              <div className="ops-table-card ops-desktop-table-only">
+                <div className="ops-table-wrap">
+                  <table className="ops-table ops-table-compact">
+                    <thead>
+                      <tr>
+                        <th>Staff &amp; Branch</th>
+                        <th>Role &amp; Contact</th>
+                        <th>Salary ({payPeriod})</th>
+                        <th>Attendance ({attendanceDate})</th>
+                        <th className="ops-cell-num">Actions</th>
                       </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+                    </thead>
+                    <tbody>
+                      {employees.map((emp) => {
+                        const busy = busyId === emp.id;
+                        const permBadges = [
+                          emp.permissions.can_manage_front_desk ? "Desk" : null,
+                          emp.permissions.can_manage_housekeeping ? "HK" : null,
+                          emp.permissions.can_manage_maintenance ? "Maint" : null,
+                          emp.permissions.can_handle_cash ? "Cash" : null,
+                        ].filter((p): p is string => Boolean(p));
+
+                        const menuItems = [
+                          {
+                            id: "details",
+                            label: isOwner ? "View & Permissions" : "View Details",
+                            icon: <Eye size={14} />,
+                            onSelect: () => setDetailTargetId(emp.id),
+                          },
+                          {
+                            id: "edit",
+                            label: "Edit",
+                            icon: <Edit3 size={14} />,
+                            onSelect: () => openEditEmployee(emp),
+                          },
+                          {
+                            id: "status",
+                            label: emp.is_active ? "Offboard / Deactivate" : "Reactivate",
+                            icon: <Power size={14} />,
+                            danger: emp.is_active,
+                            onSelect: () => openStatusModal(emp),
+                          },
+                        ];
+
+                        return (
+                          <tr key={emp.id}>
+                            <td>
+                              <div className="ops-cell-primary">{emp.full_name}</div>
+                              <div className="ops-inline-badges" style={{ marginTop: "3px" }}>
+                                <span
+                                  className={`badge ${
+                                    emp.employment_status === "active"
+                                      ? "badge-success"
+                                      : emp.employment_status === "terminated"
+                                        ? "badge-danger"
+                                        : "badge-warning"
+                                  }`}
+                                >
+                                  {emp.employment_status === "active"
+                                    ? "Active"
+                                    : emp.employment_status === "terminated"
+                                      ? "Terminated"
+                                      : "Inactive"}
+                                </span>
+                                {isOwner && emp.branch ? (
+                                  <span className="badge badge-navy">{emp.branch.name}</span>
+                                ) : null}
+                              </div>
+                            </td>
+                            <td>
+                              <div className="ops-cell-primary">{emp.job_role}</div>
+                              <div className="ops-cell-secondary">
+                                {emp.phone} · Joined {emp.joining_date}
+                              </div>
+                              {isOwner && permBadges.length > 0 ? (
+                                <div className="ops-cell-secondary">
+                                  Access: {permBadges.join(" · ")}
+                                </div>
+                              ) : null}
+                            </td>
+                            <td>
+                              <div>
+                                Base: <strong>{formatInr(emp.monthly_salary)}</strong>
+                              </div>
+                              <div className="ops-cell-secondary">
+                                Paid {formatInr(emp.paid_in_period)} · Due{" "}
+                                <strong>{formatInr(emp.salary_outstanding)}</strong>
+                              </div>
+                            </td>
+                            <td>
+                              {emp.is_active ? (
+                                <select
+                                  aria-label={`Attendance for ${emp.full_name}`}
+                                  className="select"
+                                  style={{ minHeight: "34px", padding: "4px 8px", fontSize: "0.82rem", maxWidth: "136px" }}
+                                  disabled={busy}
+                                  value={emp.attendance_today ?? ""}
+                                  onChange={(e) => {
+                                    const next = e.target.value as "present" | "half_day" | "leave" | "absent" | "";
+                                    if (next) {
+                                      void handleMarkAttendance(emp, next);
+                                    }
+                                  }}
+                                >
+                                  <option value="">Mark today…</option>
+                                  <option value="present">Present</option>
+                                  <option value="half_day">Half Day</option>
+                                  <option value="leave">Leave</option>
+                                  <option value="absent">Absent</option>
+                                </select>
+                              ) : (
+                                <span className="ops-cell-secondary">Inactive</span>
+                              )}
+                            </td>
+                            <td className="ops-cell-num">
+                              <div
+                                className="ops-inline-badges"
+                                style={{ justifyContent: "flex-end", gap: "6px" }}
+                              >
+                                <Button
+                                  variant="primary"
+                                  size="sm"
+                                  disabled={busy}
+                                  onClick={() => handleOpenSalaryModal(emp)}
+                                >
+                                  <Wallet size={13} aria-hidden="true" />
+                                  Pay Salary
+                                </Button>
+                                <ActionMenu
+                                  label={`More actions for ${emp.full_name}`}
+                                  disabled={busy}
+                                  items={menuItems}
+                                />
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div className="ops-mobile-list" role="list" aria-label="Property team members list">
+                {employees.map((emp) => {
+                  const busy = busyId === emp.id;
+                  const menuItems = [
+                    {
+                      id: "details",
+                      label: isOwner ? "View & Permissions" : "View Details",
+                      icon: <Eye size={14} />,
+                      onSelect: () => setDetailTargetId(emp.id),
+                    },
+                    {
+                      id: "edit",
+                      label: "Edit",
+                      icon: <Edit3 size={14} />,
+                      onSelect: () => openEditEmployee(emp),
+                    },
+                    {
+                      id: "status",
+                      label: emp.is_active ? "Offboard / Deactivate" : "Reactivate",
+                      icon: <Power size={14} />,
+                      danger: emp.is_active,
+                      onSelect: () => openStatusModal(emp),
+                    },
+                  ];
+                  return (
+                    <article key={emp.id} className="ops-mobile-row-card" role="listitem">
+                      <div className="ops-mobile-row-header">
+                        <div style={{ minWidth: 0 }}>
+                          <div className="ops-cell-primary">{emp.full_name}</div>
+                          <div className="ops-cell-secondary">
+                            {emp.job_role}
+                            {isOwner && emp.branch ? ` · ${emp.branch.name}` : ""}
+                          </div>
+                        </div>
+                        <div className="ops-inline-badges" style={{ flexShrink: 0 }}>
+                          <span
+                            className={`badge ${
+                              emp.employment_status === "active"
+                                ? "badge-success"
+                                : emp.employment_status === "terminated"
+                                  ? "badge-danger"
+                                  : "badge-warning"
+                            }`}
+                          >
+                            {emp.employment_status === "active"
+                              ? "Active"
+                              : emp.employment_status === "terminated"
+                                ? "Terminated"
+                                : "Inactive"}
+                          </span>
+                          <ActionMenu
+                            label={`More actions for ${emp.full_name}`}
+                            disabled={busy}
+                            items={menuItems}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="ops-mobile-meta-grid">
+                        <div>
+                          <span className="ops-cell-secondary">Phone</span>
+                          <div style={{ fontWeight: 600 }}>{emp.phone}</div>
+                        </div>
+                        <div>
+                          <span className="ops-cell-secondary">Salary ({payPeriod})</span>
+                          <div style={{ fontWeight: 600 }}>
+                            {formatInr(emp.paid_in_period)} / {formatInr(emp.monthly_salary)}
+                          </div>
+                          <div className="ops-cell-secondary">
+                            Due: {formatInr(emp.salary_outstanding)}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="ops-inline-badges" style={{ justifyContent: "space-between", paddingTop: "4px" }}>
+                        {emp.is_active ? (
+                          <select
+                            aria-label={`Attendance for ${emp.full_name}`}
+                            className="select"
+                            style={{ minHeight: "36px", padding: "4px 8px", fontSize: "0.84rem", flex: 1, minWidth: "120px" }}
+                            disabled={busy}
+                            value={emp.attendance_today ?? ""}
+                            onChange={(e) => {
+                              const next = e.target.value as "present" | "half_day" | "leave" | "absent" | "";
+                              if (next) {
+                                void handleMarkAttendance(emp, next);
+                              }
+                            }}
+                          >
+                            <option value="">Attendance…</option>
+                            <option value="present">Present</option>
+                            <option value="half_day">Half Day</option>
+                            <option value="leave">Leave</option>
+                            <option value="absent">Absent</option>
+                          </select>
+                        ) : (
+                          <span className="ops-cell-secondary">Inactive</span>
+                        )}
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          disabled={busy}
+                          onClick={() => handleOpenSalaryModal(emp)}
+                        >
+                          <Wallet size={13} aria-hidden="true" />
+                          Pay Salary
+                        </Button>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            </>
           )}
         </div>
 
         {/* Owner-Only Branch Payroll Comparison */}
         {isOwner && (summaryState.data?.by_branch?.length ?? 0) > 0 ? (
-          <div className="ops-section-card" style={{ marginBottom: "var(--space-5)" }}>
+          <div className="ops-section-card" style={{ marginBottom: "var(--space-3)" }}>
             <span className="eyebrow">Owner Overview</span>
-            <h2 style={{ fontSize: "1.2rem", marginBottom: "var(--space-3)" }}>
+            <h2 style={{ fontSize: "1.15rem" }}>
               Salary Expenditure by Branch ({payPeriod})
             </h2>
-            <div className="table-scroll">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Branch</th>
-                    <th>Active Staff</th>
-                    <th>Monthly Commitment</th>
-                    <th>Paid</th>
-                    <th>Outstanding</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {summaryState.data!.by_branch.map((b) => (
-                    <tr key={b.branch_id}>
-                      <td><strong>{b.branch_name}</strong> ({b.branch_code})</td>
-                      <td>{b.active_staff_count}</td>
-                      <td>{formatInr(b.monthly_commitment)}</td>
-                      <td>{formatInr(b.salary_paid)}</td>
-                      <td><strong>{formatInr(b.salary_outstanding)}</strong></td>
+            <div className="ops-table-card ops-desktop-table-only">
+              <div className="ops-table-wrap">
+                <table className="ops-table ops-table-compact">
+                  <thead>
+                    <tr>
+                      <th>Branch</th>
+                      <th>Active Staff</th>
+                      <th>Monthly Commitment</th>
+                      <th>Paid</th>
+                      <th>Outstanding</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {summaryState.data!.by_branch.map((b) => (
+                      <tr key={b.branch_id}>
+                        <td><strong>{b.branch_name}</strong> ({b.branch_code})</td>
+                        <td>{b.active_staff_count}</td>
+                        <td>{formatInr(b.monthly_commitment)}</td>
+                        <td>{formatInr(b.salary_paid)}</td>
+                        <td><strong>{formatInr(b.salary_outstanding)}</strong></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            <div className="ops-mobile-list" role="list" aria-label="Branch salary summary">
+              {summaryState.data!.by_branch.map((b) => (
+                <article key={b.branch_id} className="ops-mobile-row-card" role="listitem">
+                  <div className="ops-mobile-row-header">
+                    <strong>{b.branch_name}</strong>
+                    <span className="badge badge-navy">{b.active_staff_count} staff</span>
+                  </div>
+                  <div className="ops-mobile-meta-grid">
+                    <div>
+                      <span className="ops-cell-secondary">Paid / Budget</span>
+                      <div style={{ fontWeight: 600 }}>
+                        {formatInr(b.salary_paid)} / {formatInr(b.monthly_commitment)}
+                      </div>
+                    </div>
+                    <div>
+                      <span className="ops-cell-secondary">Outstanding</span>
+                      <div style={{ fontWeight: 700 }}>{formatInr(b.salary_outstanding)}</div>
+                    </div>
+                  </div>
+                </article>
+              ))}
             </div>
           </div>
         ) : null}
@@ -639,39 +955,166 @@ export function TeamManagementPage() {
           <div className="ops-section-header">
             <div>
               <span className="eyebrow">Payroll Ledger</span>
-              <h2 style={{ fontSize: "1.2rem" }}>Salary Payment History ({payPeriod})</h2>
+              <h2 style={{ fontSize: "1.15rem" }}>Salary Payment History ({payPeriod})</h2>
             </div>
             <CalendarCheck size={18} aria-hidden="true" />
           </div>
           {(salaryLedgerState.data?.salary_payments?.length ?? 0) === 0 ? (
             <p className="field-hint">No salary payments recorded for {payPeriod} yet.</p>
           ) : (
-            <div className="table-scroll">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Date</th>
-                    <th>Employee</th>
-                    {isOwner ? <th>Branch</th> : null}
-                    <th>Period</th>
-                    <th>Method</th>
-                    <th>Amount</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {salaryLedgerState.data!.salary_payments.map((sp) => (
-                    <tr key={sp.id}>
-                      <td>{sp.payment_date}</td>
-                      <td><strong>{sp.staff_name}</strong> ({sp.job_role})</td>
-                      {isOwner ? <td>{sp.branch_name}</td> : null}
-                      <td>{sp.pay_period}</td>
-                      <td>{sp.payment_method}</td>
-                      <td><strong>{formatInr(sp.amount)}</strong></td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <>
+              <div className="ops-table-card ops-desktop-table-only">
+                <div className="ops-table-wrap">
+                  <table className="ops-table ops-table-compact">
+                    <thead>
+                      <tr>
+                        <th>Date</th>
+                        <th>Employee</th>
+                        {isOwner ? <th>Branch</th> : null}
+                        <th>Method &amp; Ref</th>
+                        <th>Status</th>
+                        <th className="ops-cell-num">Amount</th>
+                        {isOwner ? <th className="ops-cell-num">Actions</th> : null}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {salaryLedgerState.data!.salary_payments.map((sp) => {
+                        const entryStatus = sp.entry_status ?? "recorded";
+                        return (
+                          <tr key={sp.id}>
+                            <td>{sp.payment_date}</td>
+                            <td>
+                              <strong>{sp.staff_name}</strong>{" "}
+                              <span className="ops-cell-secondary">({sp.job_role})</span>
+                            </td>
+                            {isOwner ? <td>{sp.branch_name}</td> : null}
+                            <td>
+                              <div>{sp.payment_method}</div>
+                              {sp.payment_reference ? (
+                                <div className="ops-cell-secondary ops-cell-mono">{sp.payment_reference}</div>
+                              ) : null}
+                            </td>
+                            <td>
+                              <span
+                                className={`badge ${
+                                  entryStatus === "recorded"
+                                    ? "badge-success"
+                                    : entryStatus === "corrected"
+                                      ? "badge-warning"
+                                      : "badge-danger"
+                                }`}
+                              >
+                                {entryStatus === "recorded"
+                                  ? "Recorded"
+                                  : entryStatus === "corrected"
+                                    ? "Corrected"
+                                    : "Voided"}
+                              </span>
+                              {sp.void_reason ? (
+                                <div className="ops-cell-secondary" style={{ maxWidth: "180px" }}>
+                                  {sp.void_reason}
+                                </div>
+                              ) : null}
+                            </td>
+                            <td className="ops-cell-num">
+                              <strong
+                                style={{
+                                  textDecoration: entryStatus === "recorded" ? "none" : "line-through",
+                                  opacity: entryStatus === "recorded" ? 1 : 0.65,
+                                }}
+                              >
+                                {formatInr(sp.amount)}
+                              </strong>
+                            </td>
+                            {isOwner ? (
+                              <td className="ops-cell-num">
+                                {entryStatus === "recorded" ? (
+                                  <ActionMenu
+                                    label={`Audit actions for payment #${sp.id}`}
+                                    items={[
+                                      {
+                                        id: "correct",
+                                        label: "Correct Amount",
+                                        icon: <RotateCcw size={14} />,
+                                        onSelect: () => handleOpenCorrectModal(sp),
+                                      },
+                                      {
+                                        id: "void",
+                                        label: "Void Payment",
+                                        icon: <Power size={14} />,
+                                        danger: true,
+                                        onSelect: () => handleOpenVoidModal(sp),
+                                      },
+                                    ]}
+                                  />
+                                ) : (
+                                  <span className="ops-cell-secondary">Locked</span>
+                                )}
+                              </td>
+                            ) : null}
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div className="ops-mobile-list" role="list" aria-label="Salary payment history">
+                {salaryLedgerState.data!.salary_payments.map((sp) => {
+                  const entryStatus = sp.entry_status ?? "recorded";
+                  return (
+                    <article key={sp.id} className="ops-mobile-row-card" role="listitem">
+                      <div className="ops-mobile-row-header">
+                        <div>
+                          <div className="ops-cell-primary">{sp.staff_name}</div>
+                          <div className="ops-cell-secondary">
+                            {sp.payment_date} · {sp.payment_method}
+                          </div>
+                        </div>
+                        <strong>{formatInr(sp.amount)}</strong>
+                      </div>
+                      <div className="ops-inline-badges" style={{ justifyContent: "space-between" }}>
+                        <span
+                          className={`badge ${
+                            entryStatus === "recorded"
+                              ? "badge-success"
+                              : entryStatus === "corrected"
+                                ? "badge-warning"
+                                : "badge-danger"
+                          }`}
+                        >
+                          {entryStatus === "recorded"
+                            ? "Recorded"
+                            : entryStatus === "corrected"
+                              ? "Corrected"
+                              : "Voided"}
+                        </span>
+                        {isOwner && entryStatus === "recorded" ? (
+                          <div className="ops-inline-badges">
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              onClick={() => handleOpenCorrectModal(sp)}
+                            >
+                              Correct
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="ops-btn-danger-outline"
+                              onClick={() => handleOpenVoidModal(sp)}
+                            >
+                              Void
+                            </Button>
+                          </div>
+                        ) : null}
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            </>
           )}
         </div>
 
@@ -819,6 +1262,298 @@ export function TeamManagementPage() {
                   <Button type="button" variant="ghost" onClick={() => setSalaryTarget(null)}>Cancel</Button>
                   <Button type="submit" variant="primary" disabled={savingSalary}>
                     {savingSalary ? "Recording..." : "Record Salary Payment"}
+                  </Button>
+                </div>
+              </form>
+            </div>
+          </div>
+        ) : null}
+
+        {/* Staff Deactivate / Terminate / Reactivate Modal */}
+        {statusTarget ? (
+          <div className="modal-backdrop" role="presentation" onClick={(e) => { if (e.target === e.currentTarget && !savingStatus) setStatusTarget(null); }}>
+            <div className="modal-dialog modal-dialog-md" role="dialog" aria-modal="true" aria-labelledby="staff-status-modal-title">
+              <div className="modal-header">
+                <div>
+                  <span className="eyebrow">Workforce Lifecycle</span>
+                  <h2 id="staff-status-modal-title" style={{ fontSize: "1.3rem" }}>
+                    Update Status: {statusTarget.full_name}
+                  </h2>
+                </div>
+                <button type="button" className="icon-btn" onClick={() => setStatusTarget(null)} disabled={savingStatus} aria-label="Close">&times;</button>
+              </div>
+              <form onSubmit={handleSaveEmployeeStatus} className="modal-body">
+                <div className="avail-banner avail-banner-warning" role="note">
+                  <span>
+                    Deactivating or terminating staff is non-destructive. Historical attendance and payroll records remain permanently preserved for audits.
+                  </span>
+                </div>
+                <div className="field-group">
+                  <label htmlFor="staff-next-status" className="field-label">Target Employment Status</label>
+                  <select
+                    id="staff-next-status"
+                    className="select"
+                    value={statusNextState}
+                    onChange={(e) => setStatusNextState(e.target.value as "active" | "inactive" | "terminated")}
+                  >
+                    {statusTarget.employment_status === "active" ? (
+                      <>
+                        <option value="inactive">Deactivate Staff (Leave / Hold)</option>
+                        <option value="terminated">Terminate Staff (Separated)</option>
+                      </>
+                    ) : (
+                      <>
+                        <option value="active">Reactivate Staff</option>
+                        {statusTarget.employment_status === "inactive" ? (
+                          <option value="terminated">Terminate Staff (Separated)</option>
+                        ) : null}
+                      </>
+                    )}
+                  </select>
+                </div>
+                {statusNextState === "terminated" ? (
+                  <div className="field-group">
+                    <label htmlFor="staff-term-date" className="field-label">Termination Date</label>
+                    <input
+                      id="staff-term-date"
+                      type="date"
+                      className="input"
+                      value={statusTermDate}
+                      onChange={(e) => setStatusTermDate(e.target.value)}
+                      required
+                    />
+                  </div>
+                ) : null}
+                <div className="field-group">
+                  <label htmlFor="staff-status-reason" className="field-label">
+                    Reason {statusNextState === "active" ? "(Optional)" : "(Required)"}
+                  </label>
+                  <textarea
+                    id="staff-status-reason"
+                    className="textarea"
+                    rows={3}
+                    placeholder="Document reason for audit history..."
+                    value={statusReason}
+                    onChange={(e) => setStatusReason(e.target.value)}
+                    required={statusNextState !== "active"}
+                  />
+                </div>
+                <div className="modal-footer">
+                  <Button type="button" variant="ghost" onClick={() => setStatusTarget(null)} disabled={savingStatus}>Cancel</Button>
+                  <Button
+                    type="submit"
+                    variant={statusNextState === "active" ? "primary" : "secondary"}
+                    className={statusNextState === "terminated" ? "ops-btn-danger" : ""}
+                    disabled={savingStatus}
+                  >
+                    {savingStatus
+                      ? "Updating..."
+                      : statusNextState === "terminated"
+                        ? "Confirm Termination"
+                        : statusNextState === "inactive"
+                          ? "Confirm Deactivation"
+                          : "Confirm Reactivation"}
+                  </Button>
+                </div>
+              </form>
+            </div>
+          </div>
+        ) : null}
+
+        {/* Employee Details & History Modal */}
+        {detailTargetId !== null ? (
+          <div className="modal-backdrop" role="presentation" onClick={(e) => { if (e.target === e.currentTarget) setDetailTargetId(null); }}>
+            <div className="modal-dialog modal-dialog-lg" role="dialog" aria-modal="true" aria-labelledby="emp-detail-title">
+              <div className="modal-header">
+                <div>
+                  <span className="eyebrow">Staff Profile &amp; Audit History</span>
+                  <h2 id="emp-detail-title" style={{ fontSize: "1.3rem" }}>
+                    {employeeDetailState.data?.employee.full_name ?? "Employee Details"}
+                  </h2>
+                </div>
+                <button type="button" className="icon-btn" onClick={() => setDetailTargetId(null)} aria-label="Close">&times;</button>
+              </div>
+              <div className="modal-body" style={{ display: "grid", gap: "var(--space-3)" }}>
+                {employeeDetailState.loading ? (
+                  <LoadingState label="Loading staff profile and payroll history..." />
+                ) : employeeDetailState.error ? (
+                  <ErrorState title="Could not load details" message={employeeDetailState.error} onRetry={employeeDetailState.reload} />
+                ) : employeeDetailState.data ? (
+                  <>
+                    <div className="booking-review-grid">
+                      <div className="booking-review-item">
+                        <span className="field-label">Role &amp; Branch</span>
+                        <div><strong>{employeeDetailState.data.employee.job_role}</strong></div>
+                        <div className="ops-cell-secondary">{employeeDetailState.data.employee.branch?.name ?? `Branch #${employeeDetailState.data.employee.branch_id}`}</div>
+                      </div>
+                      <div className="booking-review-item">
+                        <span className="field-label">Employment Status</span>
+                        <div><strong>{employeeDetailState.data.employee.employment_status.toUpperCase()}</strong></div>
+                        {employeeDetailState.data.employee.termination_date ? (
+                          <div className="ops-cell-secondary">Terminated: {employeeDetailState.data.employee.termination_date}</div>
+                        ) : null}
+                        {employeeDetailState.data.employee.status_reason ? (
+                          <div className="ops-cell-secondary">{employeeDetailState.data.employee.status_reason}</div>
+                        ) : null}
+                      </div>
+                      <div className="booking-review-item">
+                        <span className="field-label">Current Month Salary ({employeeDetailState.data.pay_period})</span>
+                        <div>Base: <strong>{formatInr(employeeDetailState.data.employee.monthly_salary)}</strong></div>
+                        <div className="ops-cell-secondary">Paid: {formatInr(employeeDetailState.data.employee.paid_in_period)} · Due: {formatInr(employeeDetailState.data.employee.salary_outstanding)}</div>
+                      </div>
+                    </div>
+                    {isOwner ? (
+                      <div className="booking-review-item">
+                        <span className="field-label">Operational Permissions (Owner)</span>
+                        <div className="ops-inline-badges" style={{ gap: "6px", marginTop: "6px" }}>
+                          {(
+                            [
+                              ["can_manage_front_desk", "Desk"],
+                              ["can_manage_housekeeping", "Housekeeping"],
+                              ["can_manage_maintenance", "Maintenance"],
+                              ["can_handle_cash", "Cash"],
+                            ] as const
+                          ).map(([permKey, label]) => (
+                            <Button
+                              key={permKey}
+                              variant={employeeDetailState.data!.employee.permissions[permKey] ? "primary" : "ghost"}
+                              size="sm"
+                              disabled={busyId === employeeDetailState.data!.employee.id}
+                              onClick={() => void handleTogglePermission(employeeDetailState.data!.employee, permKey)}
+                            >
+                              <ShieldCheck size={12} aria-hidden="true" />
+                              {label}
+                            </Button>
+                          ))}
+                        </div>
+                      </div>
+                    ) : null}
+                    <div className="booking-review-item">
+                      <span className="field-label">Salary Ledger ({employeeDetailState.data.salary_payments.length} entries)</span>
+                      {employeeDetailState.data.salary_payments.length === 0 ? (
+                        <p className="ops-cell-secondary" style={{ marginTop: "6px" }}>No disbursements recorded yet.</p>
+                      ) : (
+                        <div className="table-scroll" style={{ marginTop: "8px" }}>
+                          <table className="data-table">
+                            <thead>
+                              <tr><th>Date</th><th>Period</th><th>Method</th><th>Status</th><th>Amount</th></tr>
+                            </thead>
+                            <tbody>
+                              {employeeDetailState.data.salary_payments.map((sp) => (
+                                <tr key={sp.id}>
+                                  <td>{sp.payment_date}</td>
+                                  <td>{sp.pay_period}</td>
+                                  <td>{sp.payment_method}</td>
+                                  <td>{sp.entry_status ?? "recorded"}</td>
+                                  <td>{formatInr(sp.amount)}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  </>
+                ) : null}
+                <div className="modal-footer">
+                  <Button variant="secondary" onClick={() => setDetailTargetId(null)}>Close</Button>
+                </div>
+              </div>
+            </div>
+          </div>
+        ) : null}
+
+        {/* Owner Void Salary Payment Modal */}
+        {voidTarget ? (
+          <div className="modal-backdrop" role="presentation" onClick={(e) => { if (e.target === e.currentTarget && !savingVoid) setVoidTarget(null); }}>
+            <div className="modal-dialog modal-dialog-md" role="dialog" aria-modal="true" aria-labelledby="void-pay-title">
+              <div className="modal-header">
+                <div>
+                  <span className="eyebrow">Owner Payroll Audit</span>
+                  <h2 id="void-pay-title" style={{ fontSize: "1.3rem" }}>Void Salary Payment #{voidTarget.id}</h2>
+                </div>
+                <button type="button" className="icon-btn" onClick={() => setVoidTarget(null)} disabled={savingVoid} aria-label="Close">&times;</button>
+              </div>
+              <form onSubmit={handleConfirmVoidPayment} className="modal-body">
+                <div className="avail-banner avail-banner-error" role="note">
+                  <span>
+                    Voiding marks this {formatInr(voidTarget.amount)} disbursement for {voidTarget.staff_name} ({voidTarget.pay_period}) as voided without deleting the historical record, and immediately recalculates salary balance due.
+                  </span>
+                </div>
+                <div className="field-group">
+                  <label htmlFor="void-pay-reason" className="field-label">Mandatory Void Reason</label>
+                  <textarea
+                    id="void-pay-reason"
+                    className="textarea"
+                    rows={3}
+                    placeholder="Example: Bank transfer reversed or duplicate entry..."
+                    value={voidReason}
+                    onChange={(e) => setVoidReason(e.target.value)}
+                    required
+                  />
+                </div>
+                <div className="modal-footer">
+                  <Button type="button" variant="ghost" onClick={() => setVoidTarget(null)} disabled={savingVoid}>Cancel</Button>
+                  <Button type="submit" variant="secondary" className="ops-btn-danger" disabled={savingVoid}>
+                    {savingVoid ? "Voiding..." : "Confirm Void Payment"}
+                  </Button>
+                </div>
+              </form>
+            </div>
+          </div>
+        ) : null}
+
+        {/* Owner Correct Salary Payment Modal */}
+        {correctTarget ? (
+          <div className="modal-backdrop" role="presentation" onClick={(e) => { if (e.target === e.currentTarget && !savingCorrection) setCorrectTarget(null); }}>
+            <div className="modal-dialog modal-dialog-md" role="dialog" aria-modal="true" aria-labelledby="corr-pay-title">
+              <div className="modal-header">
+                <div>
+                  <span className="eyebrow">Owner Payroll Correction</span>
+                  <h2 id="corr-pay-title" style={{ fontSize: "1.3rem" }}>Correct Salary Payment #{correctTarget.id}</h2>
+                </div>
+                <button type="button" className="icon-btn" onClick={() => setCorrectTarget(null)} disabled={savingCorrection} aria-label="Close">&times;</button>
+              </div>
+              <form onSubmit={handleConfirmCorrectPayment} className="modal-body">
+                <div className="avail-banner avail-banner-warning" role="note">
+                  <span>
+                    The original {formatInr(correctTarget.amount)} entry will be marked Corrected and linked in the audit trail to the new replacement entry below.
+                  </span>
+                </div>
+                <div className="booking-review-grid">
+                  <div className="field-group">
+                    <label htmlFor="corr-amt" className="field-label">Corrected Amount (INR)</label>
+                    <input id="corr-amt" type="number" step="0.01" min="0.01" className="input" value={corrAmount} onChange={(e) => setCorrAmount(e.target.value)} required />
+                  </div>
+                  <div className="field-group">
+                    <label htmlFor="corr-date" className="field-label">Payment Date</label>
+                    <input id="corr-date" type="date" className="input" value={corrDate} onChange={(e) => setCorrDate(e.target.value)} required />
+                  </div>
+                  <div className="field-group">
+                    <label htmlFor="corr-period" className="field-label">Pay Period (YYYY-MM)</label>
+                    <input id="corr-period" type="month" className="input" value={corrPeriod} onChange={(e) => setCorrPeriod(e.target.value)} required />
+                  </div>
+                  <div className="field-group">
+                    <label htmlFor="corr-method" className="field-label">Method</label>
+                    <select id="corr-method" className="select" value={corrMethod} onChange={(e) => setCorrMethod(e.target.value)}>
+                      {(metaState.data?.payment_methods ?? ["Cash", "UPI", "Bank Transfer", "Card", "Cheque"]).map((m) => (
+                        <option key={m} value={m}>{m}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                <div className="field-group">
+                  <label htmlFor="corr-ref" className="field-label">Payment Reference</label>
+                  <input id="corr-ref" className="input" value={corrRef} onChange={(e) => setCorrRef(e.target.value)} />
+                </div>
+                <div className="field-group">
+                  <label htmlFor="corr-reason" className="field-label">Mandatory Correction Reason</label>
+                  <textarea id="corr-reason" className="textarea" rows={2} placeholder="Explain what changed..." value={corrReason} onChange={(e) => setCorrReason(e.target.value)} required />
+                </div>
+                <div className="modal-footer">
+                  <Button type="button" variant="ghost" onClick={() => setCorrectTarget(null)} disabled={savingCorrection}>Cancel</Button>
+                  <Button type="submit" variant="primary" disabled={savingCorrection}>
+                    {savingCorrection ? "Saving Correction..." : "Save Corrected Payment"}
                   </Button>
                 </div>
               </form>

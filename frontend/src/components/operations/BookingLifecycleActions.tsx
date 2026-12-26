@@ -39,6 +39,7 @@ import {
   getConfirmBookingBlockReason,
   getEditBookingBlockReason,
   getMarkNoShowBlockReason,
+  getNoShowCutoffBlockReason,
   getRoomStatusLabel,
   resolveEffectiveCancellationInitiator,
 } from "../../utils/operations.ts";
@@ -79,7 +80,7 @@ export interface BookingLifecycleActionsProps {
   onConfirm?: (bookingId: number) => void | Promise<void>;
   onEdit?: (booking: StaffBooking) => void;
   onCancel?: (bookingId: number, cancellationReason?: string | null) => void | Promise<void>;
-  onMarkNoShow?: (bookingId: number) => void | Promise<void>;
+  onMarkNoShow?: (bookingId: number, noShowReason?: string | null) => void | Promise<void>;
   successMessage?: string | null;
   errorMessage?: string | null;
   onDismissSuccess?: () => void;
@@ -779,10 +780,10 @@ export function BookingLifecycleActionsView({
                 </div>
               ) : null}
 
-              {pendingAction === "cancel" ? (
+              {pendingAction === "cancel" || pendingAction === "no_show" ? (
                 <div className="field-group">
                   <label htmlFor={cancelReasonId} className="field-label">
-                    Cancellation reason (optional)
+                    {pendingAction === "no_show" ? "No-show reason (recorded in audit log)" : "Cancellation reason (optional)"}
                   </label>
                   <textarea
                     id={cancelReasonId}
@@ -790,13 +791,25 @@ export function BookingLifecycleActionsView({
                     rows={3}
                     maxLength={MAX_CANCELLATION_REASON_LENGTH}
                     disabled={isBusy}
-                    placeholder="Optional note for guest request or front-desk reference..."
+                    placeholder={
+                      pendingAction === "no_show"
+                        ? "Example: Guest did not arrive or answer call past check-in window..."
+                        : "Optional note for guest request or front-desk reference..."
+                    }
                     value={cancellationReason}
                     onChange={(event) => onCancellationReasonChange?.(event.target.value)}
                   />
-                  <span className="field-hint">
-                    Blank whitespace is omitted when sent to the server.
-                  </span>
+                  {pendingAction === "no_show" && getNoShowCutoffBlockReason(booking) ? (
+                    <span className="field-hint" style={{ color: "var(--color-danger)" }}>
+                      {getNoShowCutoffBlockReason(booking)}
+                    </span>
+                  ) : (
+                    <span className="field-hint">
+                      {pendingAction === "no_show"
+                        ? "Distinct from cancellation. Released room slots can be booked again."
+                        : "Blank whitespace is omitted when sent to the server."}
+                    </span>
+                  )}
                 </div>
               ) : null}
 
@@ -897,7 +910,7 @@ export function BookingLifecycleActions(props: BookingLifecycleActionsProps) {
         break;
       case "no_show":
         if (onMarkNoShow) {
-          void onMarkNoShow(booking.id);
+          void onMarkNoShow(booking.id, normalizedReason || "Guest did not arrive for scheduled check-in.");
         }
         break;
     }

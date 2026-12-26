@@ -6,11 +6,14 @@ import {
   CalendarCheck2,
   CalendarPlus,
   Download,
+  Footprints,
   IndianRupee,
+  Phone,
   RefreshCw,
   Users,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { Button, ButtonLink } from "../components/common/Button";
 import { ErrorState, LoadingState } from "../components/common/StateFeedback";
 import { BookingEditModal } from "../components/operations/BookingEditModal";
@@ -43,6 +46,12 @@ import {
   RoomStatusActionsPanel,
 } from "../components/operations/RoomStatusActionsPanel";
 import { RoomStatusStrip } from "../components/operations/RoomStatusStrip";
+import {
+  ReceptionistCustomerSearchPanel,
+  ReceptionistDailyOverview,
+  ReceptionistNewBookingPanel,
+  computeReceptionistDailyMetrics,
+} from "../components/operations/ReceptionistPanels";
 import { useAuth } from "../context/AuthContext";
 import { useAsyncData, type AsyncState } from "../hooks/useAsyncData";
 import { ApiError } from "../services/api";
@@ -78,6 +87,7 @@ import type {
   BookingsListResponse,
   CreateBookingPayload,
   CreatePaymentPayload,
+  CustomerSummary,
   DashboardNotificationRecord,
   DashboardNotificationType,
   OwnerFeedbackListResponse,
@@ -126,6 +136,7 @@ import {
   type OperationalQueueTab,
   type OperationsRoleScope,
   type RoomStatusSummary,
+  type StaffBookingSource,
 } from "../utils/operations";
 
 const DEFAULT_BOOKINGS_PAGE_SIZE = 20;
@@ -705,7 +716,11 @@ const BOOKING_LIFECYCLE_ACTION_DESCRIPTORS: Record<
     actionLabel: "mark this booking as no-show",
     pastTenseVerb: "marked as no-show",
     getBlockReason: (booking, scope) => getMarkNoShowBlockReason(booking, scope),
-    executeApi: (bookingId) => markBookingNoShow(bookingId),
+    executeApi: (bookingId, reason) =>
+      markBookingNoShow(bookingId, {
+        reason: reason || "Guest did not arrive for scheduled check-in.",
+        enforce_cutoff: true,
+      }),
     buildSuccessMessage: (updatedBooking) =>
       `Booking ${updatedBooking.booking_reference} marked as no-show. Its time slot is no longer blocking; existing payments remain unchanged.`,
     conflictFallback:
@@ -1023,6 +1038,7 @@ export async function executeUpdateStaffBooking(
 
 export interface StaffBookingCreateMutationInput {
   payload: CreateBookingPayload;
+  idempotencyKey?: string | null;
   scope: OperationsRoleScope;
   busyBookingId: number | null;
   isCreating: boolean;
@@ -1133,7 +1149,7 @@ export async function executeCreateStaffBooking(
   const fallbackError = "Unable to create booking.";
 
   try {
-    const createdBooking = await createBooking(payload);
+    const createdBooking = await createBooking(payload, input.idempotencyKey);
 
     try {
       await reloadData();
@@ -1873,14 +1889,24 @@ export interface OperationsDashboardViewProps {
   onDismissPaymentSuccess?: () => void;
   onDismissPaymentError?: () => void;
   createModalOpen?: boolean;
+  createBookingInitialSource?: StaffBookingSource | null;
+  createBookingInitialCustomer?: CustomerSummary | null;
   creatingBooking?: boolean;
   bookingCreateError?: string | null;
   createdBookingReceipt?: StaffBooking | null;
+  confirmingCreatedBooking?: boolean;
   availabilityInvalidationKey?: number;
-  onOpenCreateBooking?: () => void;
+  onOpenCreateBooking?: (source?: StaffBookingSource | null, customer?: CustomerSummary | null) => void;
+  activeSection?: string | null;
+  onNavigateSection?: (section: string | null) => void;
+  todayCheckInsCount?: number | null;
   onCloseCreateBooking?: () => void;
   onDoneBookingReceipt?: () => void;
-  onSubmitCreateBooking?: (payload: CreateBookingPayload) => void | Promise<void>;
+  onConfirmCreatedBooking?: (bookingId: number) => void | Promise<void>;
+  onSubmitCreateBooking?: (
+    payload: CreateBookingPayload,
+    idempotencyKey?: string | null
+  ) => void | Promise<void>;
   onDismissBookingCreateError?: () => void;
   onRefreshDashboard: () => void;
   refreshingAny: boolean;
@@ -2002,13 +2028,20 @@ export function OperationsDashboardView({
   onDismissPaymentSuccess,
   onDismissPaymentError,
   createModalOpen = false,
+  createBookingInitialSource = null,
+  createBookingInitialCustomer = null,
   creatingBooking = false,
   bookingCreateError = null,
   createdBookingReceipt = null,
+  confirmingCreatedBooking = false,
   availabilityInvalidationKey = 0,
   onOpenCreateBooking,
+  activeSection = null,
+  onNavigateSection,
+  todayCheckInsCount = null,
   onCloseCreateBooking,
   onDoneBookingReceipt,
+  onConfirmCreatedBooking,
   onSubmitCreateBooking,
   onDismissBookingCreateError,
   onRefreshDashboard,
@@ -2069,7 +2102,20 @@ export function OperationsDashboardView({
     ? selectedBranch
       ? `Owner · ${selectedBranch.name}`
       : "Owner · All Active Branches"
-    : `Branch Manager${user?.branch ? ` · ${user.branch.name}` : ""}`;
+    : `Receptionist${user?.branch ? ` · ${user.branch.name}` : ""}`;
+
+  const receptionistSection = !scope.isOwner ? activeSection || "dashboard" : null;
+  const receptionistMetrics = useMemo(
+    () =>
+      !scope.isOwner
+        ? computeReceptionistDailyMetrics({
+            bookings: queueBookings,
+            roomSummary,
+            todayCheckInsCount,
+          })
+        : null,
+    [scope.isOwner, queueBookings, roomSummary, todayCheckInsCount]
+  );
 
   const filtersActive = hasActiveBookingFilters(filters);
   const lifecycleRefreshIssue =
@@ -2094,11 +2140,18 @@ export function OperationsDashboardView({
         <header className="page-header">
           <div className="page-header-row">
             <div>
-              <span className="eyebrow">Operations Dashboard</span>
-              <h1>Front-Desk &amp; Branch Operations</h1>
+              <span className="eyebrow">
+                {scope.isOwner ? "Operations Dashboard" : "Receptionist Portal"}
+              </span>
+              <h1>
+                {scope.isOwner ? "Front-Desk & Branch Operations" : "Receptionist Dashboard"}
+              </h1>
               <p className="page-subtitle">
-                Live operational room readiness, payment collections recorded today, and booking
-                ledger in property time (Asia/Kolkata).
+                {scope.isOwner
+                  ? "Live operational room readiness, payment collections recorded today, and booking ledger in property time (Asia/Kolkata)."
+                  : `Welcome, ${user?.full_name ?? "Receptionist"} — manage walk-ins, offline bookings, check-ins, check-outs, and room availability for ${
+                      user?.branch?.name ?? "your branch"
+                    }.`}
               </p>
             </div>
 
@@ -2110,7 +2163,7 @@ export function OperationsDashboardView({
                   size="sm"
                   onClick={onToggleNotifications}
                   aria-expanded={notificationsOpen}
-                  aria-label="Toggle manager notifications"
+                  aria-label="Toggle alerts and notifications"
                 >
                   <Bell size={15} aria-hidden="true" />
                   <span>Alerts</span>
@@ -2123,18 +2176,38 @@ export function OperationsDashboardView({
                   </span>
                 </Button>
               ) : null}
-              {(scope.isOwner || scope.isBranchManager) &&
-              !scope.missingAssignedBranch &&
-              onOpenCreateBooking ? (
+              {scope.isOwner && !scope.missingAssignedBranch && onOpenCreateBooking ? (
                 <Button
                   variant="primary"
                   size="sm"
-                  onClick={onOpenCreateBooking}
+                  onClick={() => onOpenCreateBooking(null)}
                   disabled={creatingBooking}
                 >
                   <CalendarPlus size={15} aria-hidden="true" />
                   Create Booking
                 </Button>
+              ) : null}
+              {scope.isBranchManager && !scope.missingAssignedBranch && onOpenCreateBooking ? (
+                <>
+                  <Button
+                    variant="gold"
+                    size="sm"
+                    onClick={() => onOpenCreateBooking("walk_in")}
+                    disabled={creatingBooking}
+                  >
+                    <Footprints size={15} aria-hidden="true" />
+                    New Walk-in
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={() => onOpenCreateBooking("offline")}
+                    disabled={creatingBooking}
+                  >
+                    <Phone size={15} aria-hidden="true" />
+                    Offline Booking
+                  </Button>
+                </>
               ) : null}
               {(scope.isOwner || scope.isBranchManager) &&
               !scope.missingAssignedBranch &&
@@ -2158,15 +2231,23 @@ export function OperationsDashboardView({
                 <RefreshCw size={15} aria-hidden="true" />
                 {refreshingAny ? "Refreshing..." : "Refresh Dashboard"}
               </Button>
-              <ButtonLink to="/manage/rooms" variant="secondary" size="sm">
-                Manage Rooms
-              </ButtonLink>
-              <ButtonLink to="/manage/finance" variant="secondary" size="sm">
-                Finance
-              </ButtonLink>
-              <ButtonLink to="/manage/team" variant="secondary" size="sm">
-                Staff &amp; Payroll
-              </ButtonLink>
+              {scope.isOwner ? (
+                <>
+                  <ButtonLink to="/manage/rooms" variant="secondary" size="sm">
+                    Manage Rooms
+                  </ButtonLink>
+                  <ButtonLink to="/manage/finance" variant="secondary" size="sm">
+                    Finance
+                  </ButtonLink>
+                  <ButtonLink to="/manage/team" variant="secondary" size="sm">
+                    Staff &amp; Payroll
+                  </ButtonLink>
+                </>
+              ) : (
+                <ButtonLink to="/manage/rooms" variant="secondary" size="sm">
+                  Room Availability
+                </ButtonLink>
+              )}
             </div>
           </div>
         </header>
@@ -2284,212 +2365,568 @@ export function OperationsDashboardView({
               </div>
             ) : null}
 
-            {/* KPI Summary */}
-            <section aria-label="Operational KPIs">
-              {kpiWarning ? (
-                <div
-                  className="avail-banner avail-banner-warning"
-                  role="status"
-                  style={{ marginBottom: "var(--space-3)" }}
-                >
-                  <div className="avail-banner-title">
-                    <AlertTriangle size={16} aria-hidden="true" />
-                    <span>Some live metrics are unavailable</span>
-                  </div>
-                  <span>{kpiWarning} Unavailable metrics display “—”.</span>
-                </div>
-              ) : null}
-
-              {kpisLoading ? (
-                <section className="ops-section-card">
-                  <div className="ops-state-slot">
-                    <LoadingState label="Loading operational KPIs..." />
-                  </div>
-                </section>
-              ) : (
-                <OperationsKpiGrid
-                  items={kpiItems}
-                  columns={scope.isOwner ? 3 : 4}
-                  ariaLabel={
-                    scope.isOwner
-                      ? "Owner portfolio operational metrics"
-                      : "Branch manager operational metrics"
-                  }
-                />
-              )}
-            </section>
-
-            {/* Owner Portfolio Comparison */}
             {scope.isOwner ? (
               <>
-                {comparisonWarning ? (
-                  <div className="avail-banner avail-banner-warning" role="status">
+                <section aria-label="Operational KPIs">
+                  {kpiWarning ? (
+                    <div
+                      className="avail-banner avail-banner-warning"
+                      role="status"
+                      style={{ marginBottom: "var(--space-3)" }}
+                    >
+                      <div className="avail-banner-title">
+                        <AlertTriangle size={16} aria-hidden="true" />
+                        <span>Some live metrics are unavailable</span>
+                      </div>
+                      <span>{kpiWarning} Unavailable metrics display “—”.</span>
+                    </div>
+                  ) : null}
+
+                  {kpisLoading ? (
+                    <section className="ops-section-card">
+                      <div className="ops-state-slot">
+                        <LoadingState label="Loading operational KPIs..." />
+                      </div>
+                    </section>
+                  ) : (
+                    <OperationsKpiGrid
+                      items={kpiItems}
+                      columns={3}
+                      ariaLabel="Owner portfolio operational metrics"
+                    />
+                  )}
+                </section>
+
+                {/* Owner Portfolio Comparison */}
+                <>
+                  {comparisonWarning ? (
+                    <div className="avail-banner avail-banner-warning" role="status">
+                      <div className="avail-banner-title">
+                        <AlertTriangle size={16} aria-hidden="true" />
+                        <span>Portfolio room comparison is partially unavailable</span>
+                      </div>
+                      <div className="ops-inline-badges">
+                        <span>{comparisonWarning} Unavailable branch metrics display “—”.</span>
+                        <Button variant="secondary" size="sm" onClick={onRetryComparison}>
+                          Retry comparison
+                        </Button>
+                      </div>
+                    </div>
+                  ) : null}
+                  <BranchComparisonTable
+                    rows={comparisonRows}
+                    selectedBranchId={scope.effectiveBranchId}
+                    onSelectBranch={(branchId) =>
+                      onBranchChange(selectedBranchId === branchId ? null : branchId)
+                    }
+                    loading={comparisonLoading}
+                    error={comparisonError}
+                    onRetry={onRetryComparison}
+                  />
+                </>
+
+                {/* Live Physical Room Readiness */}
+                {roomsError && !roomSummary ? (
+                  <section className="ops-section-card">
+                    <div className="ops-state-slot">
+                      <ErrorState
+                        title="Unable to load room operational status"
+                        message={roomsError}
+                        onRetry={onRetryRooms}
+                      />
+                    </div>
+                  </section>
+                ) : roomsLoading && !roomSummary ? (
+                  <section className="ops-section-card">
+                    <div className="ops-state-slot">
+                      <LoadingState label="Loading live room readiness..." />
+                    </div>
+                  </section>
+                ) : roomSummary ? (
+                  <RoomStatusStrip
+                    summary={roomSummary}
+                    reservedRooms={countReservedAvailableRooms(rooms)}
+                    action={
+                      <ButtonLink to="/manage/rooms" variant="secondary" size="sm">
+                        Open Room Inventory
+                      </ButtonLink>
+                    }
+                  />
+                ) : null}
+
+                {/* Room Status & Housekeeping Actions */}
+                <RoomStatusActionsPanel
+                  rooms={rooms}
+                  loading={roomsLoading && rooms.length === 0}
+                  error={rooms.length === 0 ? roomsError : null}
+                  busyRoomId={busyRoomId}
+                  onUpdateStatus={onUpdateRoomStatus}
+                  onRetry={onRetryRooms}
+                  successMessage={roomsError ? null : roomStatusSuccess}
+                  errorMessage={
+                    roomStatusError ??
+                    (rooms.length > 0 && roomsError
+                      ? `Unable to refresh live room data: ${roomsError}`
+                      : null)
+                  }
+                  onDismissSuccess={onDismissRoomStatusSuccess}
+                  onDismissError={onDismissRoomStatusError}
+                />
+
+                {/* Operational Queues (Arrivals, Departures, Pending, No-Show) */}
+                {onQueueTabChange && onRetryQueue && onSelectBooking ? (
+                  <OperationalQueuesSection
+                    bookings={queueBookings}
+                    activeTab={queueTab}
+                    loading={queueLoading}
+                    error={queueError}
+                    busyBookingId={busyBookingId}
+                    onTabChange={onQueueTabChange}
+                    onRetry={onRetryQueue}
+                    onSelectBooking={onSelectBooking}
+                    onConfirmBooking={(booking) => {
+                      void onConfirmBooking?.(booking.id);
+                    }}
+                    onCheckInBooking={(booking) => {
+                      void onCheckInBooking?.(booking.id);
+                    }}
+                    onCheckOutBooking={(booking) => {
+                      void onCheckOutBooking?.(booking.id);
+                    }}
+                    onCancelBooking={(booking) => {
+                      void onCancelBooking?.(booking.id);
+                    }}
+                    onMarkNoShow={(booking) => {
+                      void onMarkNoShowBooking?.(booking.id);
+                    }}
+                  />
+                ) : null}
+
+                {/* Bookings Filters + Table */}
+                <BookingOverviewFilters
+                  value={filters}
+                  onChange={onFiltersChange}
+                  onReset={onResetFilters}
+                  onRefresh={onRefreshBookings}
+                  refreshing={bookingsLoading}
+                />
+
+                {dateRangeError ? (
+                  <div className="filter-alert-banner" role="alert">
                     <div className="avail-banner-title">
                       <AlertTriangle size={16} aria-hidden="true" />
-                      <span>Portfolio room comparison is partially unavailable</span>
+                      <span>Invalid check-in date filter</span>
                     </div>
-                    <div className="ops-inline-badges">
-                      <span>{comparisonWarning} Unavailable branch metrics display “—”.</span>
-                      <Button variant="secondary" size="sm" onClick={onRetryComparison}>
-                        Retry comparison
-                      </Button>
-                    </div>
+                    <span>{dateRangeError}</span>
                   </div>
                 ) : null}
-                <BranchComparisonTable
-                  rows={comparisonRows}
-                  selectedBranchId={scope.effectiveBranchId}
-                  onSelectBranch={(branchId) =>
-                    onBranchChange(selectedBranchId === branchId ? null : branchId)
-                  }
-                  loading={comparisonLoading}
-                  error={comparisonError}
-                  onRetry={onRetryComparison}
+
+                <BookingOverviewTable
+                  bookings={bookingsData?.bookings ?? []}
+                  pagination={bookingsData?.pagination ?? null}
+                  loading={!dateRangeError && bookingsLoading}
+                  error={dateRangeError ? null : bookingsError}
+                  onRetry={onRetryBookings}
+                  onPageChange={onPageChange}
+                  selectedBookingId={selectedBooking?.id ?? null}
+                  onSelectBooking={onSelectBooking}
+                  hasActiveFilters={filtersActive}
+                  onClearFilters={onResetFilters}
+                />
+
+                <BookingLifecycleActions
+                  booking={selectedBooking}
+                  busyBookingId={busyBookingId}
+                  onCheckIn={onCheckInBooking ?? (() => {})}
+                  onCheckOut={onCheckOutBooking ?? (() => {})}
+                  onConfirm={onConfirmBooking}
+                  onEdit={onEditBooking}
+                  onCancel={onCancelBooking}
+                  onMarkNoShow={onMarkNoShowBooking}
+                  successMessage={displayedLifecycleSuccess}
+                  errorMessage={displayedLifecycleError}
+                  onDismissSuccess={onDismissLifecycleSuccess}
+                  onDismissError={onDismissLifecycleError}
+                  onClose={onClearSelectedBooking}
+                />
+
+                <BookingPaymentsPanel
+                  booking={selectedBooking}
+                  bookingPayments={bookingPayments}
+                  loading={bookingPaymentsLoading}
+                  error={bookingPaymentsError}
+                  onRetry={onRetryBookingPayments}
+                  busyBookingId={busyBookingId}
+                  busyPaymentId={busyPaymentId}
+                  onCreatePayment={onCreatePayment ?? (() => {})}
+                  onUpdatePaymentStatus={onUpdatePaymentStatus ?? (() => {})}
+                  onRefundPayment={onRefundPayment ?? (() => {})}
+                  successMessage={displayedPaymentSuccess}
+                  errorMessage={displayedPaymentError}
+                  onDismissSuccess={onDismissPaymentSuccess}
+                  onDismissError={onDismissPaymentError}
                 />
               </>
-            ) : null}
+            ) : (
+              /* Receptionist Portal Focused Views */
+              <>
+                {receptionistSection === "dashboard" && receptionistMetrics ? (
+                  <>
+                    <ReceptionistDailyOverview
+                      metrics={receptionistMetrics}
+                      loading={queueLoading || roomsLoading}
+                      onNewWalkIn={() => onOpenCreateBooking?.("walk_in")}
+                      onNewOffline={() => onOpenCreateBooking?.("offline")}
+                      onQuickCheckIn={() => {
+                        onQueueTabChange?.("arrivals");
+                        onNavigateSection?.("checkin-checkout");
+                      }}
+                      onQuickCheckOut={() => {
+                        onQueueTabChange?.("departures");
+                        onNavigateSection?.("checkin-checkout");
+                      }}
+                    />
 
-            {/* Live Physical Room Readiness */}
-            {roomsError && !roomSummary ? (
-              <section className="ops-section-card">
-                <div className="ops-state-slot">
-                  <ErrorState
-                    title="Unable to load room operational status"
-                    message={roomsError}
-                    onRetry={onRetryRooms}
+                    {onQueueTabChange && onRetryQueue && onSelectBooking ? (
+                      <OperationalQueuesSection
+                        bookings={queueBookings}
+                        activeTab={queueTab}
+                        loading={queueLoading}
+                        error={queueError}
+                        busyBookingId={busyBookingId}
+                        onTabChange={onQueueTabChange}
+                        onRetry={onRetryQueue}
+                        onSelectBooking={onSelectBooking}
+                        onConfirmBooking={(booking) => {
+                          void onConfirmBooking?.(booking.id);
+                        }}
+                        onCheckInBooking={(booking) => {
+                          void onCheckInBooking?.(booking.id);
+                        }}
+                        onCheckOutBooking={(booking) => {
+                          void onCheckOutBooking?.(booking.id);
+                        }}
+                        onCancelBooking={(booking) => {
+                          void onCancelBooking?.(booking.id);
+                        }}
+                        onMarkNoShow={(booking) => {
+                          void onMarkNoShowBooking?.(booking.id);
+                        }}
+                      />
+                    ) : null}
+
+                    {selectedBooking ? (
+                      <>
+                        <BookingLifecycleActions
+                          booking={selectedBooking}
+                          busyBookingId={busyBookingId}
+                          onCheckIn={onCheckInBooking ?? (() => {})}
+                          onCheckOut={onCheckOutBooking ?? (() => {})}
+                          onConfirm={onConfirmBooking}
+                          onEdit={onEditBooking}
+                          onCancel={onCancelBooking}
+                          onMarkNoShow={onMarkNoShowBooking}
+                          successMessage={displayedLifecycleSuccess}
+                          errorMessage={displayedLifecycleError}
+                          onDismissSuccess={onDismissLifecycleSuccess}
+                          onDismissError={onDismissLifecycleError}
+                          onClose={onClearSelectedBooking}
+                        />
+                        <BookingPaymentsPanel
+                          booking={selectedBooking}
+                          bookingPayments={bookingPayments}
+                          loading={bookingPaymentsLoading}
+                          error={bookingPaymentsError}
+                          onRetry={onRetryBookingPayments}
+                          busyBookingId={busyBookingId}
+                          busyPaymentId={busyPaymentId}
+                          onCreatePayment={onCreatePayment ?? (() => {})}
+                          onUpdatePaymentStatus={onUpdatePaymentStatus ?? (() => {})}
+                          onRefundPayment={onRefundPayment ?? (() => {})}
+                          successMessage={displayedPaymentSuccess}
+                          errorMessage={displayedPaymentError}
+                          onDismissSuccess={onDismissPaymentSuccess}
+                          onDismissError={onDismissPaymentError}
+                        />
+                      </>
+                    ) : null}
+
+                    {roomSummary ? (
+                      <RoomStatusStrip
+                        summary={roomSummary}
+                        reservedRooms={countReservedAvailableRooms(rooms)}
+                        action={
+                          <ButtonLink to="/manage/operations?section=availability" variant="secondary" size="sm">
+                            Room Availability &amp; Cleaning
+                          </ButtonLink>
+                        }
+                      />
+                    ) : null}
+                  </>
+                ) : null}
+
+                {receptionistSection === "new-booking" ? (
+                  <ReceptionistNewBookingPanel
+                    onSelectWalkIn={() => onOpenCreateBooking?.("walk_in")}
+                    onSelectOffline={() => onOpenCreateBooking?.("offline")}
                   />
-                </div>
-              </section>
-            ) : roomsLoading && !roomSummary ? (
-              <section className="ops-section-card">
-                <div className="ops-state-slot">
-                  <LoadingState label="Loading live room readiness..." />
-                </div>
-              </section>
-            ) : roomSummary ? (
-              <RoomStatusStrip
-                summary={roomSummary}
-                reservedRooms={countReservedAvailableRooms(rooms)}
-                action={
-                  <ButtonLink to="/manage/rooms" variant="secondary" size="sm">
-                    Open Room Inventory
-                  </ButtonLink>
-                }
-              />
-            ) : null}
+                ) : null}
 
-            {/* Room Status & Housekeeping Actions */}
-            <RoomStatusActionsPanel
-              rooms={rooms}
-              loading={roomsLoading && rooms.length === 0}
-              error={rooms.length === 0 ? roomsError : null}
-              busyRoomId={busyRoomId}
-              onUpdateStatus={onUpdateRoomStatus}
-              onRetry={onRetryRooms}
-              successMessage={roomsError ? null : roomStatusSuccess}
-              errorMessage={
-                roomStatusError ??
-                (rooms.length > 0 && roomsError
-                  ? `Unable to refresh live room data: ${roomsError}`
-                  : null)
-              }
-              onDismissSuccess={onDismissRoomStatusSuccess}
-              onDismissError={onDismissRoomStatusError}
-            />
+                {receptionistSection === "customers" ? (
+                  <ReceptionistCustomerSearchPanel
+                    onStartBookingForMode={(mode, customer) =>
+                      onOpenCreateBooking?.(mode, customer ?? null)
+                    }
+                  />
+                ) : null}
 
-            {/* Operational Queues (Arrivals, Departures, Pending, No-Show) */}
-            {onQueueTabChange && onRetryQueue && onSelectBooking ? (
-              <OperationalQueuesSection
-                bookings={queueBookings}
-                activeTab={queueTab}
-                loading={queueLoading}
-                error={queueError}
-                busyBookingId={busyBookingId}
-                onTabChange={onQueueTabChange}
-                onRetry={onRetryQueue}
-                onSelectBooking={onSelectBooking}
-                onConfirmBooking={(booking) => {
-                  void onConfirmBooking?.(booking.id);
-                }}
-                onCheckInBooking={(booking) => {
-                  void onCheckInBooking?.(booking.id);
-                }}
-                onCheckOutBooking={(booking) => {
-                  void onCheckOutBooking?.(booking.id);
-                }}
-                onCancelBooking={(booking) => {
-                  void onCancelBooking?.(booking.id);
-                }}
-                onMarkNoShow={(booking) => {
-                  void onMarkNoShowBooking?.(booking.id);
-                }}
-              />
-            ) : null}
+                {receptionistSection === "availability" ? (
+                  <>
+                    <div
+                      className="branch-context-banner"
+                      role="region"
+                      aria-label="Room availability quick actions"
+                    >
+                      <div className="branch-context-meta">
+                        <BedDouble size={18} aria-hidden="true" />
+                        <span>
+                          Check live branch room status and mark cleaned rooms as{" "}
+                          <strong>Available</strong> after housekeeping.
+                        </span>
+                      </div>
+                      <div className="ops-inline-badges">
+                        <Button
+                          variant="gold"
+                          size="sm"
+                          onClick={() => onOpenCreateBooking?.("walk_in")}
+                        >
+                          <Footprints size={14} aria-hidden="true" />
+                          Walk-In Booking
+                        </Button>
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          onClick={() => onOpenCreateBooking?.("offline")}
+                        >
+                          <Phone size={14} aria-hidden="true" />
+                          Offline Booking
+                        </Button>
+                      </div>
+                    </div>
 
-            {/* Bookings Filters + Table */}
-            <BookingOverviewFilters
-              value={filters}
-              onChange={onFiltersChange}
-              onReset={onResetFilters}
-              onRefresh={onRefreshBookings}
-              refreshing={bookingsLoading}
-            />
+                    {roomSummary ? (
+                      <RoomStatusStrip
+                        summary={roomSummary}
+                        reservedRooms={countReservedAvailableRooms(rooms)}
+                        action={
+                          <ButtonLink to="/manage/rooms" variant="secondary" size="sm">
+                            Full Room View
+                          </ButtonLink>
+                        }
+                      />
+                    ) : null}
 
-            {dateRangeError ? (
-              <div className="filter-alert-banner" role="alert">
-                <div className="avail-banner-title">
-                  <AlertTriangle size={16} aria-hidden="true" />
-                  <span>Invalid check-in date filter</span>
-                </div>
-                <span>{dateRangeError}</span>
-              </div>
-            ) : null}
+                    <RoomStatusActionsPanel
+                      rooms={rooms}
+                      loading={roomsLoading && rooms.length === 0}
+                      error={rooms.length === 0 ? roomsError : null}
+                      busyRoomId={busyRoomId}
+                      onUpdateStatus={onUpdateRoomStatus}
+                      onRetry={onRetryRooms}
+                      successMessage={roomsError ? null : roomStatusSuccess}
+                      errorMessage={
+                        roomStatusError ??
+                        (rooms.length > 0 && roomsError
+                          ? `Unable to refresh live room data: ${roomsError}`
+                          : null)
+                      }
+                      onDismissSuccess={onDismissRoomStatusSuccess}
+                      onDismissError={onDismissRoomStatusError}
+                    />
+                  </>
+                ) : null}
 
-            <BookingOverviewTable
-              bookings={bookingsData?.bookings ?? []}
-              pagination={bookingsData?.pagination ?? null}
-              loading={!dateRangeError && bookingsLoading}
-              error={dateRangeError ? null : bookingsError}
-              onRetry={onRetryBookings}
-              onPageChange={onPageChange}
-              selectedBookingId={selectedBooking?.id ?? null}
-              onSelectBooking={onSelectBooking}
-              hasActiveFilters={filtersActive}
-              onClearFilters={onResetFilters}
-            />
+                {receptionistSection === "checkin-checkout" ? (
+                  <>
+                    {onQueueTabChange && onRetryQueue && onSelectBooking ? (
+                      <OperationalQueuesSection
+                        bookings={queueBookings}
+                        activeTab={queueTab}
+                        loading={queueLoading}
+                        error={queueError}
+                        busyBookingId={busyBookingId}
+                        onTabChange={onQueueTabChange}
+                        onRetry={onRetryQueue}
+                        onSelectBooking={onSelectBooking}
+                        onConfirmBooking={(booking) => {
+                          void onConfirmBooking?.(booking.id);
+                        }}
+                        onCheckInBooking={(booking) => {
+                          void onCheckInBooking?.(booking.id);
+                        }}
+                        onCheckOutBooking={(booking) => {
+                          void onCheckOutBooking?.(booking.id);
+                        }}
+                        onCancelBooking={(booking) => {
+                          void onCancelBooking?.(booking.id);
+                        }}
+                        onMarkNoShow={(booking) => {
+                          void onMarkNoShowBooking?.(booking.id);
+                        }}
+                      />
+                    ) : null}
 
-            <BookingLifecycleActions
-              booking={selectedBooking}
-              busyBookingId={busyBookingId}
-              onCheckIn={onCheckInBooking ?? (() => {})}
-              onCheckOut={onCheckOutBooking ?? (() => {})}
-              onConfirm={onConfirmBooking}
-              onEdit={onEditBooking}
-              onCancel={onCancelBooking}
-              onMarkNoShow={onMarkNoShowBooking}
-              successMessage={displayedLifecycleSuccess}
-              errorMessage={displayedLifecycleError}
-              onDismissSuccess={onDismissLifecycleSuccess}
-              onDismissError={onDismissLifecycleError}
-              onClose={onClearSelectedBooking}
-            />
+                    <BookingOverviewFilters
+                      value={filters}
+                      onChange={onFiltersChange}
+                      onReset={onResetFilters}
+                      onRefresh={onRefreshBookings}
+                      refreshing={bookingsLoading}
+                    />
 
-            <BookingPaymentsPanel
-              booking={selectedBooking}
-              bookingPayments={bookingPayments}
-              loading={bookingPaymentsLoading}
-              error={bookingPaymentsError}
-              onRetry={onRetryBookingPayments}
-              busyBookingId={busyBookingId}
-              busyPaymentId={busyPaymentId}
-              onCreatePayment={onCreatePayment ?? (() => {})}
-              onUpdatePaymentStatus={onUpdatePaymentStatus ?? (() => {})}
-              onRefundPayment={onRefundPayment ?? (() => {})}
-              successMessage={displayedPaymentSuccess}
-              errorMessage={displayedPaymentError}
-              onDismissSuccess={onDismissPaymentSuccess}
-              onDismissError={onDismissPaymentError}
-            />
+                    <BookingOverviewTable
+                      bookings={bookingsData?.bookings ?? []}
+                      pagination={bookingsData?.pagination ?? null}
+                      loading={!dateRangeError && bookingsLoading}
+                      error={dateRangeError ? null : bookingsError}
+                      onRetry={onRetryBookings}
+                      onPageChange={onPageChange}
+                      selectedBookingId={selectedBooking?.id ?? null}
+                      onSelectBooking={onSelectBooking}
+                      hasActiveFilters={filtersActive}
+                      onClearFilters={onResetFilters}
+                    />
+
+                    <BookingLifecycleActions
+                      booking={selectedBooking}
+                      busyBookingId={busyBookingId}
+                      onCheckIn={onCheckInBooking ?? (() => {})}
+                      onCheckOut={onCheckOutBooking ?? (() => {})}
+                      onConfirm={onConfirmBooking}
+                      onEdit={onEditBooking}
+                      onCancel={onCancelBooking}
+                      onMarkNoShow={onMarkNoShowBooking}
+                      successMessage={displayedLifecycleSuccess}
+                      errorMessage={displayedLifecycleError}
+                      onDismissSuccess={onDismissLifecycleSuccess}
+                      onDismissError={onDismissLifecycleError}
+                      onClose={onClearSelectedBooking}
+                    />
+                  </>
+                ) : null}
+
+                {receptionistSection === "bookings" ||
+                receptionistSection === "walk-in" ||
+                receptionistSection === "offline" ||
+                receptionistSection === "payments" ? (
+                  <>
+                    {receptionistSection === "walk-in" ? (
+                      <div className="branch-context-banner" role="region" aria-label="Walk-in bookings">
+                        <div className="branch-context-meta">
+                          <Footprints size={18} aria-hidden="true" />
+                          <span>
+                            <strong>Walk-In Bookings</strong> — Guests arriving physically at the
+                            reception desk.
+                          </span>
+                        </div>
+                        <Button
+                          variant="gold"
+                          size="sm"
+                          onClick={() => onOpenCreateBooking?.("walk_in")}
+                        >
+                          <Footprints size={14} aria-hidden="true" />
+                          New Walk-In Booking
+                        </Button>
+                      </div>
+                    ) : receptionistSection === "offline" ? (
+                      <div className="branch-context-banner" role="region" aria-label="Offline bookings">
+                        <div className="branch-context-meta">
+                          <Phone size={18} aria-hidden="true" />
+                          <span>
+                            <strong>Offline Bookings</strong> — Phone, WhatsApp, and direct front-desk
+                            reservations.
+                          </span>
+                        </div>
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          onClick={() => onOpenCreateBooking?.("offline")}
+                        >
+                          <Phone size={14} aria-hidden="true" />
+                          New Offline Booking
+                        </Button>
+                      </div>
+                    ) : null}
+
+                    <BookingOverviewFilters
+                      value={filters}
+                      onChange={onFiltersChange}
+                      onReset={onResetFilters}
+                      onRefresh={onRefreshBookings}
+                      refreshing={bookingsLoading}
+                    />
+
+                    {dateRangeError ? (
+                      <div className="filter-alert-banner" role="alert">
+                        <div className="avail-banner-title">
+                          <AlertTriangle size={16} aria-hidden="true" />
+                          <span>Invalid check-in date filter</span>
+                        </div>
+                        <span>{dateRangeError}</span>
+                      </div>
+                    ) : null}
+
+                    <BookingOverviewTable
+                      bookings={bookingsData?.bookings ?? []}
+                      pagination={bookingsData?.pagination ?? null}
+                      loading={!dateRangeError && bookingsLoading}
+                      error={dateRangeError ? null : bookingsError}
+                      onRetry={onRetryBookings}
+                      onPageChange={onPageChange}
+                      selectedBookingId={selectedBooking?.id ?? null}
+                      onSelectBooking={onSelectBooking}
+                      hasActiveFilters={filtersActive}
+                      onClearFilters={onResetFilters}
+                    />
+
+                    {receptionistSection !== "payments" ? (
+                      <BookingLifecycleActions
+                        booking={selectedBooking}
+                        busyBookingId={busyBookingId}
+                        onCheckIn={onCheckInBooking ?? (() => {})}
+                        onCheckOut={onCheckOutBooking ?? (() => {})}
+                        onConfirm={onConfirmBooking}
+                        onEdit={onEditBooking}
+                        onCancel={onCancelBooking}
+                        onMarkNoShow={onMarkNoShowBooking}
+                        successMessage={displayedLifecycleSuccess}
+                        errorMessage={displayedLifecycleError}
+                        onDismissSuccess={onDismissLifecycleSuccess}
+                        onDismissError={onDismissLifecycleError}
+                        onClose={onClearSelectedBooking}
+                      />
+                    ) : null}
+
+                    <BookingPaymentsPanel
+                      booking={selectedBooking}
+                      bookingPayments={bookingPayments}
+                      loading={bookingPaymentsLoading}
+                      error={bookingPaymentsError}
+                      onRetry={onRetryBookingPayments}
+                      busyBookingId={busyBookingId}
+                      busyPaymentId={busyPaymentId}
+                      onCreatePayment={onCreatePayment ?? (() => {})}
+                      onUpdatePaymentStatus={onUpdatePaymentStatus ?? (() => {})}
+                      onRefundPayment={onRefundPayment ?? (() => {})}
+                      successMessage={displayedPaymentSuccess}
+                      errorMessage={displayedPaymentError}
+                      onDismissSuccess={onDismissPaymentSuccess}
+                      onDismissError={onDismissPaymentError}
+                    />
+                  </>
+                ) : null}
+              </>
+            )}
           </div>
         )}
 
@@ -2559,13 +2996,20 @@ export function OperationsDashboardView({
             scope={scope}
             user={user}
             branches={branches}
+            initialBookingSource={createBookingInitialSource}
+            initialCustomer={createBookingInitialCustomer}
+            lockBookingSource={
+              createBookingInitialSource === "walk_in" || createBookingInitialSource === "offline"
+            }
             isSubmitting={creatingBooking}
             serverError={bookingCreateError}
             createdBookingReceipt={createdBookingReceipt}
+            confirmingCreatedBooking={confirmingCreatedBooking}
             availabilityInvalidationKey={availabilityInvalidationKey}
             onDismissServerError={onDismissBookingCreateError}
             onClose={onCloseCreateBooking ?? (() => {})}
             onDoneReceipt={onDoneBookingReceipt}
+            onConfirmCreatedBooking={onConfirmCreatedBooking}
             onSubmit={onSubmitCreateBooking ?? (() => {})}
           />
         ) : null}
@@ -2576,6 +3020,8 @@ export function OperationsDashboardView({
 
 export function OperationsPage() {
   const { user } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const rawSection = searchParams.get("section");
 
   const [selectedBranchId, setSelectedBranchId] = useState<number | null>(null);
   const [filters, setFilters] = useState<BookingFilterState>(EMPTY_BOOKING_FILTERS);
@@ -2588,6 +3034,10 @@ export function OperationsPage() {
   const roomMutationInFlightRef = useRef<number | null>(null);
   const [selectedBooking, setSelectedBooking] = useState<StaffBooking | null>(null);
   const [createModalOpen, setCreateModalOpen] = useState<boolean>(false);
+  const [createBookingInitialSource, setCreateBookingInitialSource] =
+    useState<StaffBookingSource | null>(null);
+  const [createBookingInitialCustomer, setCreateBookingInitialCustomer] =
+    useState<CustomerSummary | null>(null);
   const [creatingBooking, setCreatingBooking] = useState<boolean>(false);
   const [bookingCreateError, setBookingCreateError] = useState<string | null>(null);
   const [createdBookingReceipt, setCreatedBookingReceipt] = useState<StaffBooking | null>(null);
@@ -2759,16 +3209,28 @@ export function OperationsPage() {
     [filters.check_in_from, filters.check_in_to]
   );
 
+  const effectiveFilters = useMemo<BookingFilterState>(() => {
+    if (!scope.isOwner) {
+      if (rawSection === "walk-in") {
+        return { ...filters, booking_source: "walk_in" };
+      }
+      if (rawSection === "offline") {
+        return { ...filters, booking_source: "offline" };
+      }
+    }
+    return filters;
+  }, [scope.isOwner, rawSection, filters]);
+
   const bookingsQueryFilters = useMemo(
     () =>
       buildOperationsBookingQueryFilters({
-        filters,
+        filters: effectiveFilters,
         debouncedSearch,
         branchId: scope.effectiveBranchId,
         page,
         limit: DEFAULT_BOOKINGS_PAGE_SIZE,
       }),
-    [filters, debouncedSearch, scope.effectiveBranchId, page]
+    [effectiveFilters, debouncedSearch, scope.effectiveBranchId, page]
   );
 
   const bookingsState = useTrackedAsyncData<BookingsListResponse | null>(
@@ -3537,6 +3999,43 @@ export function OperationsPage() {
     [scope, resolvedSelectedBooking, bookingsState.data, queueBookingsState.data, busyBookingId, reloadLifecycleSyncedData]
   );
 
+  const handleConfirmCreatedBooking = useCallback(
+    async (bookingId: number) => {
+      const updated = await executeBookingLifecycleAction({
+        bookingId,
+        action: "confirm",
+        scope,
+        booking: createdBookingReceipt ?? resolvedSelectedBooking,
+        bookings: [
+          ...(bookingsState.data?.bookings ?? []),
+          ...(queueBookingsState.data?.bookings ?? []),
+        ],
+        busyBookingId,
+        inFlightRef: lifecycleMutationInFlightRef,
+        setBusyBookingId,
+        setSuccessMessage: setLifecycleSuccess,
+        setErrorMessage: setBookingCreateError,
+        reloadData: reloadLifecycleSyncedData,
+        onBookingUpdated: (updatedBooking) => {
+          setSelectedBooking(updatedBooking);
+          setCreatedBookingReceipt(updatedBooking);
+        },
+      });
+      if (updated) {
+        setBookingCreateError(null);
+      }
+    },
+    [
+      scope,
+      createdBookingReceipt,
+      resolvedSelectedBooking,
+      bookingsState.data,
+      queueBookingsState.data,
+      busyBookingId,
+      reloadLifecycleSyncedData,
+    ]
+  );
+
   const handleConfirmBooking = useCallback(
     async (bookingId: number) => runLifecycleTransition(bookingId, "confirm"),
     [runLifecycleTransition]
@@ -3559,7 +4058,8 @@ export function OperationsPage() {
   );
 
   const handleMarkNoShowBooking = useCallback(
-    async (bookingId: number) => runLifecycleTransition(bookingId, "no_show"),
+    async (bookingId: number, noShowReason?: string | null) =>
+      runLifecycleTransition(bookingId, "no_show", noShowReason),
     [runLifecycleTransition]
   );
 
@@ -3614,14 +4114,30 @@ export function OperationsPage() {
     ]
   );
 
-  const handleOpenCreateBooking = useCallback(() => {
-    if ((!scope.isOwner && !scope.isBranchManager) || scope.missingAssignedBranch) {
-      return;
-    }
-    setBookingCreateError(null);
-    setCreatedBookingReceipt(null);
-    setCreateModalOpen(true);
-  }, [scope.isOwner, scope.isBranchManager, scope.missingAssignedBranch]);
+  const handleOpenCreateBooking = useCallback(
+    (source: StaffBookingSource | null = null, customer: CustomerSummary | null = null) => {
+      if ((!scope.isOwner && !scope.isBranchManager) || scope.missingAssignedBranch) {
+        return;
+      }
+      setCreateBookingInitialSource(source ?? null);
+      setCreateBookingInitialCustomer(customer ?? null);
+      setBookingCreateError(null);
+      setCreatedBookingReceipt(null);
+      setCreateModalOpen(true);
+    },
+    [scope.isOwner, scope.isBranchManager, scope.missingAssignedBranch]
+  );
+
+  const handleNavigateSection = useCallback(
+    (section: string | null) => {
+      if (!section || section === "dashboard") {
+        setSearchParams({});
+      } else {
+        setSearchParams({ section });
+      }
+    },
+    [setSearchParams]
+  );
 
   const handleCloseCreateBooking = useCallback(() => {
     if (creatingBooking) {
@@ -3633,9 +4149,10 @@ export function OperationsPage() {
   }, [creatingBooking]);
 
   const handleCreateBooking = useCallback(
-    async (payload: CreateBookingPayload) => {
+    async (payload: CreateBookingPayload, idempotencyKey?: string | null) => {
       const result = await executeCreateStaffBooking({
         payload,
+        idempotencyKey,
         scope,
         busyBookingId,
         isCreating: creatingBooking,
@@ -4027,9 +4544,17 @@ export function OperationsPage() {
       onDismissPaymentSuccess={() => setPaymentSuccess(null)}
       onDismissPaymentError={() => setPaymentError(null)}
       createModalOpen={createModalOpen}
+      createBookingInitialSource={createBookingInitialSource}
+      createBookingInitialCustomer={createBookingInitialCustomer}
+      activeSection={!scope.isOwner ? rawSection || "dashboard" : rawSection}
+      onNavigateSection={handleNavigateSection}
+      todayCheckInsCount={bookingCountsState.data?.todayCheckInsCount ?? null}
       creatingBooking={creatingBooking}
       bookingCreateError={bookingCreateError}
       createdBookingReceipt={createdBookingReceipt}
+      confirmingCreatedBooking={
+        createdBookingReceipt !== null && busyBookingId === createdBookingReceipt.id
+      }
       availabilityInvalidationKey={availabilityInvalidationNonce}
       onOpenCreateBooking={handleOpenCreateBooking}
       onCloseCreateBooking={handleCloseCreateBooking}
@@ -4037,6 +4562,7 @@ export function OperationsPage() {
         setCreatedBookingReceipt(null);
         setCreateModalOpen(false);
       }}
+      onConfirmCreatedBooking={handleConfirmCreatedBooking}
       onSubmitCreateBooking={handleCreateBooking}
       onDismissBookingCreateError={() => setBookingCreateError(null)}
       onRefreshDashboard={handleRefreshDashboard}

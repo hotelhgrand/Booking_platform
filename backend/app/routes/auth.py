@@ -1,6 +1,8 @@
+from datetime import datetime, timedelta, timezone
+import hashlib
+from urllib.parse import quote
 import secrets
 import string
-from datetime import datetime, timezone
 
 from flask import Blueprint, current_app, jsonify, request
 from flask_jwt_extended import (
@@ -24,8 +26,8 @@ from app.auth.validators import (
     validate_phone,
 )
 from app.extensions import db
-from app.models import Branch, TokenBlocklist, User
-from app.models.base import utcnow
+from app.models import AdminAuditLog, Branch, OwnerInvitation, TokenBlocklist, User
+from app.models.base import ensure_utc, format_utc_iso, utcnow
 from app.routes.helpers import (
     build_user_phone_search_clauses,
     check_rate_limit_buckets,
@@ -36,9 +38,18 @@ from app.routes.helpers import (
     parse_bool,
     parse_int,
     parse_optional_bool_query,
+    parse_pagination_params,
+    paginate_select,
     record_rate_limit_buckets,
 )
+from app.services.audit_service import record_admin_audit, serialize_admin_audit
 from app.services.booking_service import find_users_matching_canonical_phone
+from app.services.email_service import (
+    EmailDeliveryFailedError,
+    EmailDeliveryNotConfiguredError,
+    is_email_delivery_configured,
+    send_owner_invitation_email,
+)
 
 auth_bp = Blueprint("auth", __name__, url_prefix="/api/auth")
 STAFF_PORTAL_ROLES = ("owner", "branch_manager")
@@ -973,8 +984,37 @@ def update_branch_manager_status(manager_id: int):
 
     previous_is_active = bool(manager.is_active)
     manager.is_active = is_active_val
+    reassigned_branch = None
+    if "reassign_branch_id" in payload and payload.get("reassign_branch_id") is not None:
+        reassigned_branch, branch_err = _resolve_active_branch(payload.get("reassign_branch_id"))
+        if branch_err is not None:
+            return branch_err
+        manager.branch_id = reassigned_branch.id
+        manager.branch = reassigned_branch
+
+    raw_reason = payload.get("reason")
+    reason_text = raw_reason.strip()[:500] if isinstance(raw_reason, str) and raw_reason.strip() else None
+
     if bool(is_active_val) != previous_is_active or not is_active_val:
         manager.token_version = (manager.token_version or 1) + 1
+
+    actor = get_current_user()
+    action_type = "branch_manager_activated" if is_active_val else "branch_manager_deactivated"
+    record_admin_audit(
+        actor_user_id=actor.id if actor else None,
+        action_type=action_type,
+        target_type="user",
+        target_id=manager.id,
+        branch_id=manager.branch_id,
+        reason=reason_text,
+        summary=(
+            f"{'Activated' if is_active_val else 'Deactivated'} branch manager "
+            f"{manager.full_name} ({manager.email}) and revoked active tokens."
+        ),
+        details={
+            "reassigned_branch_id": reassigned_branch.id if reassigned_branch else None,
+        },
+    )
     db.session.commit()
 
     action_label = "activated" if is_active_val else "deactivated"
@@ -982,6 +1022,42 @@ def update_branch_manager_status(manager_id: int):
         jsonify(
             {
                 "message": f"Branch manager {action_label} successfully.",
+                "branch_manager": _serialize_branch_manager(manager),
+            }
+        ),
+        200,
+    )
+
+
+@auth_bp.route("/branch-managers/<int:manager_id>/revoke-sessions", methods=["POST"])
+@owner_required
+def revoke_branch_manager_sessions(manager_id: int):
+    """Owner-only endpoint to immediately revoke all active JWT sessions for a branch manager."""
+    manager, err = _load_target_branch_manager(manager_id)
+    if err is not None:
+        return err
+
+    payload = request.get_json(silent=True) or {}
+    raw_reason = payload.get("reason") if isinstance(payload, dict) else None
+    reason_text = raw_reason.strip()[:500] if isinstance(raw_reason, str) and raw_reason.strip() else None
+
+    manager.token_version = (manager.token_version or 1) + 1
+    actor = get_current_user()
+    record_admin_audit(
+        actor_user_id=actor.id if actor else None,
+        action_type="branch_manager_sessions_revoked",
+        target_type="user",
+        target_id=manager.id,
+        branch_id=manager.branch_id,
+        reason=reason_text or "Session revocation triggered by Owner",
+        summary=f"Revoked active sessions for branch manager {manager.full_name} ({manager.email}).",
+    )
+    db.session.commit()
+
+    return (
+        jsonify(
+            {
+                "message": "Active sessions revoked for branch manager.",
                 "branch_manager": _serialize_branch_manager(manager),
             }
         ),
@@ -1041,3 +1117,530 @@ def reset_branch_manager_password(manager_id: int):
     if generated:
         response_payload["temporary_password"] = temp_password
     return jsonify(response_payload), 200
+
+
+OWNER_INVITE_TTL_HOURS = 48
+
+
+def _hash_invitation_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _serialize_owner_account(owner: User, current_user_id: int | None = None) -> dict:
+    return {
+        "id": owner.id,
+        "full_name": owner.full_name,
+        "email": owner.email,
+        "phone": owner.phone,
+        "role": owner.role,
+        "is_active": bool(owner.is_active),
+        "must_change_password": bool(owner.must_change_password),
+        "token_version": owner.token_version,
+        "last_login_at": format_utc_iso(owner.last_login_at),
+        "password_changed_at": format_utc_iso(owner.password_changed_at),
+        "created_at": format_utc_iso(owner.created_at),
+        "is_self": owner.id == current_user_id,
+    }
+
+
+def _serialize_owner_invitation(inv: OwnerInvitation) -> dict:
+    now_utc = utcnow()
+    expires_utc = ensure_utc(inv.expires_at)
+    effective_status = inv.status
+    if inv.status == "pending" and expires_utc is not None and expires_utc <= now_utc:
+        effective_status = "expired"
+
+    return {
+        "id": inv.id,
+        "email": inv.email,
+        "full_name": inv.full_name,
+        "status": effective_status,
+        "invited_by": inv.invited_by,
+        "invited_by_user": (
+            {
+                "id": inv.inviter.id,
+                "full_name": inv.inviter.full_name,
+                "email": inv.inviter.email,
+            }
+            if inv.inviter is not None
+            else None
+        ),
+        "accepted_user_id": inv.accepted_user_id,
+        "accepted_at": format_utc_iso(inv.accepted_at),
+        "revoked_at": format_utc_iso(inv.revoked_at),
+        "expires_at": format_utc_iso(inv.expires_at),
+        "created_at": format_utc_iso(inv.created_at),
+    }
+
+
+@auth_bp.route("/owners", methods=["GET"])
+@owner_required
+def list_owners_and_invitations():
+    """Owner-only listing of all Owner accounts and multi-owner invitations."""
+    current_user = get_current_user()
+    owners = db.session.execute(
+        db.select(User)
+        .where(User.role == "owner")
+        .order_by(User.is_active.desc(), User.id.asc())
+    ).scalars().all()
+    invitations = db.session.execute(
+        db.select(OwnerInvitation)
+        .options(selectinload(OwnerInvitation.inviter))
+        .order_by(OwnerInvitation.created_at.desc(), OwnerInvitation.id.desc())
+        .limit(50)
+    ).scalars().all()
+
+    active_owner_count = sum(1 for o in owners if o.is_active)
+    return (
+        jsonify(
+            {
+                "owners": [_serialize_owner_account(o, current_user.id) for o in owners],
+                "invitations": [_serialize_owner_invitation(i) for i in invitations],
+                "summary": {
+                    "total_owners": len(owners),
+                    "active_owners": active_owner_count,
+                    "pending_invitations": sum(
+                        1 for i in invitations if _serialize_owner_invitation(i)["status"] == "pending"
+                    ),
+                },
+            }
+        ),
+        200,
+    )
+
+
+@auth_bp.route("/owners/invite", methods=["POST"])
+@owner_required
+def invite_owner():
+    """Owner-only endpoint to invite an additional Owner by email with a 48h token-gated invite."""
+    current_user = get_current_user()
+    payload, err = _get_json_body()
+    if err is not None:
+        return err
+
+    full_name, name_err = validate_full_name(payload.get("full_name"))
+    if name_err:
+        return _json_error("validation_error", name_err, 400)
+
+    email, email_err = validate_email(payload.get("email"))
+    if email_err or not email:
+        return _json_error("validation_error", email_err or "Valid email is required.", 400)
+
+    existing_user = db.session.execute(
+        db.select(User).where(User.email == email)
+    ).scalar_one_or_none()
+    if existing_user is not None:
+        return _json_error(
+            "duplicate_email",
+            "An account with this email address already exists.",
+            409,
+        )
+
+    now_utc = utcnow()
+    existing_invites = db.session.execute(
+        db.select(OwnerInvitation).where(
+            OwnerInvitation.email == email,
+            OwnerInvitation.status == "pending",
+        )
+    ).scalars().all()
+    for prev in existing_invites:
+        prev.status = "revoked"
+        prev.revoked_at = now_utc
+
+    raw_token = secrets.token_urlsafe(32)
+    invitation = OwnerInvitation(
+        email=email,
+        full_name=full_name,
+        token_hash=_hash_invitation_token(raw_token),
+        status="pending",
+        invited_by=current_user.id,
+        expires_at=now_utc + timedelta(hours=OWNER_INVITE_TTL_HOURS),
+    )
+    db.session.add(invitation)
+    db.session.flush()
+
+    frontend_base = str(current_app.config.get("FRONTEND_BASE_URL") or "http://localhost:5173").rstrip("/")
+    invite_url = f"{frontend_base}/accept-owner-invite?token={quote(raw_token, safe='')}"
+
+    email_sent = False
+    delivery_note = None
+    if is_email_delivery_configured():
+        try:
+            send_owner_invitation_email(
+                to_email=email,
+                invitee_name=full_name,
+                invited_by_name=current_user.full_name,
+                invite_url=invite_url,
+                invite_token=raw_token,
+                expires_hours=OWNER_INVITE_TTL_HOURS,
+            )
+            email_sent = True
+        except (EmailDeliveryNotConfiguredError, EmailDeliveryFailedError) as exc:
+            db.session.rollback()
+            return _json_error("email_delivery_failed", str(exc), 502)
+    else:
+        delivery_note = (
+            "SMTP is not configured, so no email was sent automatically. "
+            "Share this secure one-time invitation link directly or configure SMTP in Account Settings."
+        )
+
+    record_admin_audit(
+        actor_user_id=current_user.id,
+        action_type="owner_invited",
+        target_type="owner_invitation",
+        target_id=invitation.id,
+        summary=f"Invited {full_name} ({email}) as an Owner.",
+        details={
+            "email": email,
+            "email_sent": email_sent,
+            "expires_hours": OWNER_INVITE_TTL_HOURS,
+        },
+    )
+    db.session.commit()
+
+    refreshed = db.session.execute(
+        db.select(OwnerInvitation)
+        .options(selectinload(OwnerInvitation.inviter))
+        .where(OwnerInvitation.id == invitation.id)
+    ).scalar_one()
+
+    response_data = {
+        "message": (
+            f"Owner invitation sent to {email}."
+            if email_sent
+            else "Owner invitation created (email not sent because SMTP is not configured)."
+        ),
+        "invitation": _serialize_owner_invitation(refreshed),
+        "email_sent": email_sent,
+    }
+    if not email_sent:
+        response_data["manual_invite_url"] = invite_url
+        response_data["delivery_note"] = delivery_note
+    return jsonify(response_data), 201
+
+
+@auth_bp.route("/owners/invitations/<int:invitation_id>/revoke", methods=["POST"])
+@owner_required
+def revoke_owner_invitation(invitation_id: int):
+    """Owner-only endpoint to revoke a pending Owner invitation."""
+    current_user = get_current_user()
+    invitation = db.session.execute(
+        db.select(OwnerInvitation)
+        .options(selectinload(OwnerInvitation.inviter))
+        .where(OwnerInvitation.id == invitation_id)
+    ).scalar_one_or_none()
+    if invitation is None:
+        return _json_error("not_found", "Owner invitation was not found.", 404)
+    if invitation.status != "pending":
+        return _json_error(
+            "invalid_transition",
+            f"Invitation is already {invitation.status!r} and cannot be revoked.",
+            409,
+        )
+
+    invitation.status = "revoked"
+    invitation.revoked_at = utcnow()
+    record_admin_audit(
+        actor_user_id=current_user.id,
+        action_type="owner_invitation_revoked",
+        target_type="owner_invitation",
+        target_id=invitation.id,
+        summary=f"Revoked pending Owner invitation for {invitation.email}.",
+    )
+    db.session.commit()
+
+    return (
+        jsonify(
+            {
+                "message": "Owner invitation revoked.",
+                "invitation": _serialize_owner_invitation(invitation),
+            }
+        ),
+        200,
+    )
+
+
+@auth_bp.route("/owner-invitations/validate", methods=["GET"])
+def validate_owner_invitation_token():
+    """Public token-gated verification endpoint used by the Owner invitation acceptance page."""
+    raw_token = (request.args.get("token") or "").strip()
+    if not raw_token:
+        return _json_error("validation_error", "Invitation token is required.", 400)
+
+    token_hash = _hash_invitation_token(raw_token)
+    invitation = db.session.execute(
+        db.select(OwnerInvitation).where(OwnerInvitation.token_hash == token_hash)
+    ).scalar_one_or_none()
+    if invitation is None:
+        return _json_error("invalid_invitation_token", "Owner invitation link is invalid.", 404)
+    if invitation.status == "accepted":
+        return _json_error("invitation_already_accepted", "This Owner invitation has already been accepted.", 409)
+    if invitation.status == "revoked":
+        return _json_error("invitation_revoked", "This Owner invitation has been revoked.", 410)
+
+    exp_utc = ensure_utc(invitation.expires_at)
+    if exp_utc is None or exp_utc <= utcnow():
+        return _json_error("invitation_expired", "This Owner invitation has expired.", 410)
+
+    return (
+        jsonify(
+            {
+                "valid": True,
+                "invitation": {
+                    "email": invitation.email,
+                    "full_name": invitation.full_name,
+                    "expires_at": format_utc_iso(invitation.expires_at),
+                },
+            }
+        ),
+        200,
+    )
+
+
+@auth_bp.route("/owner-invitations/accept", methods=["POST"])
+def accept_owner_invitation():
+    """Complete a pending Owner invitation by validating its token and setting an initial password."""
+    payload, err = _get_json_body()
+    if err is not None:
+        return err
+
+    raw_token = str(payload.get("token") or "").strip()
+    if not raw_token:
+        return _json_error("validation_error", "Invitation token is required.", 400)
+
+    token_hash = _hash_invitation_token(raw_token)
+    invitation = db.session.execute(
+        db.select(OwnerInvitation).where(OwnerInvitation.token_hash == token_hash)
+    ).scalar_one_or_none()
+    if invitation is None:
+        return _json_error("invalid_invitation_token", "Owner invitation link is invalid.", 404)
+    if invitation.status == "accepted":
+        return _json_error("invitation_already_accepted", "This Owner invitation has already been accepted.", 409)
+    if invitation.status == "revoked":
+        return _json_error("invitation_revoked", "This Owner invitation has been revoked.", 410)
+
+    exp_utc = ensure_utc(invitation.expires_at)
+    if exp_utc is None or exp_utc <= utcnow():
+        invitation.status = "expired"
+        db.session.commit()
+        return _json_error("invitation_expired", "This Owner invitation has expired.", 410)
+
+    existing_user = db.session.execute(
+        db.select(User).where(User.email == invitation.email)
+    ).scalar_one_or_none()
+    if existing_user is not None:
+        return _json_error(
+            "duplicate_email",
+            "An account with this email address already exists.",
+            409,
+        )
+
+    chosen_name = invitation.full_name
+    if "full_name" in payload and payload.get("full_name"):
+        chosen_name, name_err = validate_full_name(payload.get("full_name"))
+        if name_err:
+            return _json_error("validation_error", name_err, 400)
+
+    new_password = payload.get("password")
+    pw_err = validate_password(new_password)
+    if pw_err:
+        return _json_error("validation_error", pw_err, 400)
+    confirm_password = payload.get("confirm_password")
+    if not isinstance(confirm_password, str) or confirm_password != new_password:
+        return _json_error("validation_error", "Password and confirmation do not match.", 400)
+
+    now_utc = utcnow()
+    new_owner = User(
+        full_name=chosen_name,
+        email=invitation.email,
+        role="owner",
+        branch_id=None,
+        is_active=True,
+        must_change_password=False,
+        password_changed_at=now_utc,
+        token_version=1,
+    )
+    new_owner.set_password(new_password)
+    db.session.add(new_owner)
+    db.session.flush()
+
+    invitation.status = "accepted"
+    invitation.accepted_at = now_utc
+    invitation.accepted_user_id = new_owner.id
+
+    record_admin_audit(
+        actor_user_id=new_owner.id,
+        action_type="owner_invitation_accepted",
+        target_type="user",
+        target_id=new_owner.id,
+        summary=f"Owner account activated for {new_owner.full_name} ({new_owner.email}) via verified invitation.",
+        details={"invitation_id": invitation.id, "invited_by": invitation.invited_by},
+    )
+    db.session.commit()
+
+    return (
+        jsonify(
+            {
+                "message": "Owner account created cleanly. You may now sign in to the Owner Portal.",
+                "user": _serialize_owner_account(new_owner),
+            }
+        ),
+        201,
+    )
+
+
+@auth_bp.route("/owners/<int:owner_id>/deactivate", methods=["POST"])
+@owner_required
+def deactivate_owner_account(owner_id: int):
+    """Owner-only deactivation with strict self-lockout and last-active-Owner protection."""
+    current_user = get_current_user()
+    if current_user.id == owner_id:
+        return _json_error(
+            "forbidden",
+            "You cannot deactivate your own active Owner account.",
+            403,
+        )
+
+    target = db.session.execute(
+        db.select(User).where(User.id == owner_id, User.role == "owner")
+    ).scalar_one_or_none()
+    if target is None:
+        return _json_error("not_found", "Owner account was not found.", 404)
+    if not target.is_active:
+        return _json_error("invalid_transition", "Owner account is already deactivated.", 409)
+
+    active_count = db.session.execute(
+        db.select(db.func.count())
+        .select_from(User)
+        .where(User.role == "owner", User.is_active.is_(True))
+    ).scalar_one()
+    if active_count <= 1:
+        return _json_error(
+            "last_active_owner_protected",
+            "Cannot deactivate the last remaining active Owner account.",
+            409,
+        )
+
+    payload = request.get_json(silent=True) or {}
+    raw_reason = payload.get("reason") if isinstance(payload, dict) else None
+    reason_text = raw_reason.strip()[:500] if isinstance(raw_reason, str) and raw_reason.strip() else None
+
+    target.is_active = False
+    target.token_version = (target.token_version or 1) + 1
+    record_admin_audit(
+        actor_user_id=current_user.id,
+        action_type="owner_deactivated",
+        target_type="user",
+        target_id=target.id,
+        reason=reason_text or "Deactivated by peer Owner",
+        summary=f"Deactivated Owner account {target.full_name} ({target.email}) and revoked all sessions.",
+    )
+    db.session.commit()
+
+    return (
+        jsonify(
+            {
+                "message": "Owner account deactivated and active sessions revoked.",
+                "owner": _serialize_owner_account(target, current_user.id),
+            }
+        ),
+        200,
+    )
+
+
+@auth_bp.route("/owners/<int:owner_id>/activate", methods=["POST"])
+@owner_required
+def activate_owner_account(owner_id: int):
+    """Owner-only reactivation of a previously deactivated Owner account."""
+    current_user = get_current_user()
+    target = db.session.execute(
+        db.select(User).where(User.id == owner_id, User.role == "owner")
+    ).scalar_one_or_none()
+    if target is None:
+        return _json_error("not_found", "Owner account was not found.", 404)
+    if target.is_active:
+        return _json_error("invalid_transition", "Owner account is already active.", 409)
+
+    target.is_active = True
+    record_admin_audit(
+        actor_user_id=current_user.id,
+        action_type="owner_activated",
+        target_type="user",
+        target_id=target.id,
+        summary=f"Reactivated Owner account {target.full_name} ({target.email}).",
+    )
+    db.session.commit()
+
+    return (
+        jsonify(
+            {
+                "message": "Owner account reactivated.",
+                "owner": _serialize_owner_account(target, current_user.id),
+            }
+        ),
+        200,
+    )
+
+
+@auth_bp.route("/owners/<int:owner_id>/revoke-sessions", methods=["POST"])
+@owner_required
+def revoke_owner_sessions(owner_id: int):
+    """Owner-only session revocation for another Owner account."""
+    current_user = get_current_user()
+    target = db.session.execute(
+        db.select(User).where(User.id == owner_id, User.role == "owner")
+    ).scalar_one_or_none()
+    if target is None:
+        return _json_error("not_found", "Owner account was not found.", 404)
+
+    target.token_version = (target.token_version or 1) + 1
+    record_admin_audit(
+        actor_user_id=current_user.id,
+        action_type="owner_sessions_revoked",
+        target_type="user",
+        target_id=target.id,
+        summary=f"Revoked active JWT sessions for Owner {target.full_name} ({target.email}).",
+    )
+    db.session.commit()
+
+    return (
+        jsonify(
+            {
+                "message": "All active sessions revoked for Owner account.",
+                "owner": _serialize_owner_account(target, current_user.id),
+            }
+        ),
+        200,
+    )
+
+
+@auth_bp.route("/owners/audit-logs", methods=["GET"])
+@owner_required
+def list_admin_audit_logs():
+    """Owner-only audit log feed covering Owner, Manager, Staff, Payroll, Media, and No-Show actions."""
+    page, limit, page_err = parse_pagination_params(default_limit=40, max_limit=100)
+    if page_err is not None:
+        return page_err
+
+    stmt = (
+        db.select(AdminAuditLog)
+        .options(selectinload(AdminAuditLog.actor))
+        .order_by(AdminAuditLog.created_at.desc(), AdminAuditLog.id.desc())
+    )
+    action_filter = (request.args.get("action_type") or request.args.get("action") or "").strip()
+    if action_filter:
+        stmt = stmt.where(AdminAuditLog.action == action_filter)
+    target_filter = (request.args.get("target_type") or "").strip()
+    if target_filter:
+        stmt = stmt.where(AdminAuditLog.target_type == target_filter)
+
+    items, pagination = paginate_select(stmt, page, limit)
+    return (
+        jsonify(
+            {
+                "audit_logs": [serialize_admin_audit(item) for item in items],
+                "pagination": pagination,
+            }
+        ),
+        200,
+    )

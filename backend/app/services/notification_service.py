@@ -189,3 +189,41 @@ def notify_room_status_event(
         )
 
     return None
+
+
+def notify_booking_no_show(booking: Booking, room: Room | None = None) -> DashboardNotification | None:
+    """Notify branch staff when a confirmed booking is marked as no-show."""
+    room_label = f"Room {room.room_number}" if room is not None else f"Room #{booking.room_id}"
+    reason_suffix = f" Reason: {booking.no_show_reason}" if booking.no_show_reason else ""
+    return create_branch_notification_if_absent(
+        branch_id=booking.branch_id,
+        booking_id=booking.id,
+        room_id=booking.room_id,
+        event_key=f"booking_no_show:{booking.id}",
+        notification_type="booking_no_show",
+        title=f"Guest Marked No-Show - {booking.booking_reference}",
+        message=(
+            f"Booking {booking.booking_reference} ({room_label}) was marked no-show "
+            f"and the room slot was released.{reason_suffix}"
+        ),
+    )
+
+
+def notify_partially_paid_no_show_review(
+    booking: Booking,
+    *,
+    paid_amount,
+) -> DashboardNotification | None:
+    """Flag a no-show booking that has received payments so finance/staff can review refund policy."""
+    return create_branch_notification_if_absent(
+        branch_id=booking.branch_id,
+        booking_id=booking.id,
+        room_id=booking.room_id,
+        event_key=f"partially_paid_no_show_review:{booking.id}",
+        notification_type="partially_paid_no_show_review",
+        title=f"Paid No-Show Review Needed - {booking.booking_reference}",
+        message=(
+            f"Booking {booking.booking_reference} was marked no-show with INR {paid_amount} already paid. "
+            f"Review settlement/refund policy manually."
+        ),
+    )

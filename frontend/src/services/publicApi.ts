@@ -1,4 +1,4 @@
-import { ApiError, apiGet, apiPatch, apiPost } from "./api.ts";
+import { ApiError, apiGet, apiGetBlob, apiPatch, apiPost } from "./api.ts";
 import type {
   BookingType,
   CancelGuestBookingPayload,
@@ -373,6 +373,29 @@ export async function retrievePublicGuestBooking(
 ): Promise<RetrieveGuestBookingResponse> {
   return apiPost<RetrieveGuestBookingResponse>("/public/bookings/retrieve", payload, {
     auth: false,
+    signal,
+  });
+}
+
+export type GuestDocumentPdfType = "confirmation" | "receipt" | "combined";
+
+/** Download backend-verified confirmation and/or payment receipt PDF via X-Guest-Token. */
+export async function downloadPublicGuestDocumentPdf(
+  bookingReference: string,
+  guestToken: string,
+  docType: GuestDocumentPdfType = "combined",
+  signal?: AbortSignal
+): Promise<Blob> {
+  const { normalizedRef, cleanedToken } = normalizeRequiredGuestReferenceAndToken(
+    bookingReference,
+    guestToken
+  );
+  return apiGetBlob(`/public/bookings/${encodeURIComponent(normalizedRef)}/documents/pdf`, {
+    auth: false,
+    params: { doc: docType },
+    headers: {
+      "X-Guest-Token": cleanedToken,
+    },
     signal,
   });
 }

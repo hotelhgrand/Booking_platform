@@ -4,6 +4,7 @@ import {
   formatManagerBranchLabel,
   formatManagerCreatedDate,
 } from "../../utils/staffManagement.ts";
+import { ActionMenu } from "../common/ActionMenu.tsx";
 import { Button } from "../common/Button.tsx";
 import { EmptyState, ErrorState, LoadingState } from "../common/StateFeedback.tsx";
 
@@ -102,7 +103,7 @@ export function StaffManagerTable({
 
       {!loading && !error && managers.length > 0 ? (
         <>
-          {/* Desktop & Tablet Table */}
+          {/* Desktop & Tablet Compact Table */}
           <div className="ops-table-card ops-desktop-table-only">
             <div
               className="ops-table-wrap"
@@ -110,14 +111,13 @@ export function StaffManagerTable({
               role="region"
               aria-label="Branch managers directory table"
             >
-              <table className="ops-table">
+              <table className="ops-table ops-table-compact">
                 <thead>
                   <tr>
-                    <th scope="col">Manager Name</th>
-                    <th scope="col">Email Address</th>
-                    <th scope="col">Assigned Branch</th>
-                    <th scope="col">Account Status</th>
-                    <th scope="col">Created Date</th>
+                    <th scope="col">Name &amp; Email</th>
+                    <th scope="col">Branch &amp; Role</th>
+                    <th scope="col">Status</th>
+                    <th scope="col">Created</th>
                     <th scope="col" className="ops-cell-num">
                       Actions
                     </th>
@@ -128,23 +128,52 @@ export function StaffManagerTable({
                     const branchInfo = formatManagerBranchLabel(manager, branches);
                     const createdLabel = formatManagerCreatedDate(manager.created_at);
                     const isBusy = busyManagerId === manager.id;
+                    const menuItems = [
+                      {
+                        id: "view",
+                        label: "View",
+                        icon: <Eye size={14} />,
+                        onSelect: () => onViewDetails(manager),
+                      },
+                      {
+                        id: "edit",
+                        label: "Edit",
+                        icon: <Edit3 size={14} />,
+                        onSelect: () => onEdit(manager),
+                      },
+                      {
+                        id: "reset",
+                        label: "Reset Password",
+                        icon: <KeyRound size={14} />,
+                        onSelect: () => (onResetPassword ?? onViewDetails)(manager),
+                      },
+                      {
+                        id: "toggle-status",
+                        label: isBusy
+                          ? "Updating..."
+                          : manager.is_active
+                            ? "Deactivate"
+                            : "Activate",
+                        icon: <Power size={14} />,
+                        danger: manager.is_active,
+                        onSelect: () => onRequestStatusToggle(manager),
+                      },
+                    ];
 
                     return (
                       <tr key={manager.id}>
                         <td>
                           <div className="ops-cell-primary">{manager.full_name}</div>
+                          <div className="ops-cell-secondary ops-cell-mono">{manager.email}</div>
                           {manager.phone ? (
                             <div className="ops-cell-secondary">{manager.phone}</div>
                           ) : null}
                         </td>
                         <td>
-                          <span className="ops-cell-mono">{manager.email}</span>
-                        </td>
-                        <td>
                           <div className="ops-cell-primary">{branchInfo.name}</div>
-                          {branchInfo.meta ? (
-                            <div className="ops-cell-secondary">{branchInfo.meta}</div>
-                          ) : null}
+                          <div className="ops-cell-secondary">
+                            Branch Manager{branchInfo.meta ? ` · ${branchInfo.meta}` : ""}
+                          </div>
                         </td>
                         <td>
                           <span
@@ -158,11 +187,11 @@ export function StaffManagerTable({
                         <td>{createdLabel}</td>
                         <td className="ops-cell-num">
                           <div
-                            className="ops-lifecycle-action-bar"
-                            style={{ justifyContent: "flex-end" }}
+                            className="ops-inline-badges"
+                            style={{ justifyContent: "flex-end", gap: "6px" }}
                           >
                             <Button
-                              variant="ghost"
+                              variant="secondary"
                               size="sm"
                               disabled={isBusy}
                               onClick={() => onViewDetails(manager)}
@@ -171,45 +200,11 @@ export function StaffManagerTable({
                               <Eye size={14} aria-hidden="true" />
                               View
                             </Button>
-                            <Button
-                              variant="secondary"
-                              size="sm"
+                            <ActionMenu
+                              label={`More actions for ${manager.full_name}`}
                               disabled={isBusy}
-                              onClick={() => (onResetPassword ?? onViewDetails)(manager)}
-                              aria-label={`Reset password for ${manager.full_name}`}
-                            >
-                              <KeyRound size={14} aria-hidden="true" />
-                              Reset Password
-                            </Button>
-                            <Button
-                              variant="secondary"
-                              size="sm"
-                              disabled={isBusy}
-                              onClick={() => onEdit(manager)}
-                              aria-label={`Edit ${manager.full_name}`}
-                            >
-                              <Edit3 size={14} aria-hidden="true" />
-                              Edit
-                            </Button>
-                            <Button
-                              variant="secondary"
-                              size="sm"
-                              disabled={isBusy}
-                              className={manager.is_active ? "ops-btn-danger-outline" : undefined}
-                              onClick={() => onRequestStatusToggle(manager)}
-                              aria-label={
-                                manager.is_active
-                                  ? `Deactivate ${manager.full_name}`
-                                  : `Activate ${manager.full_name}`
-                              }
-                            >
-                              <Power size={14} aria-hidden="true" />
-                              {isBusy
-                                ? "Updating..."
-                                : manager.is_active
-                                  ? "Deactivate"
-                                  : "Activate"}
-                            </Button>
+                              items={menuItems}
+                            />
                           </div>
                         </td>
                       </tr>
@@ -220,30 +215,73 @@ export function StaffManagerTable({
             </div>
           </div>
 
-          {/* Mobile Responsive Card List */}
+          {/* Mobile Responsive Compact Card List */}
           <div className="ops-mobile-list" role="list" aria-label="Branch managers list">
             {managers.map((manager) => {
               const branchInfo = formatManagerBranchLabel(manager, branches);
               const createdLabel = formatManagerCreatedDate(manager.created_at);
               const isBusy = busyManagerId === manager.id;
+              const menuItems = [
+                {
+                  id: "view",
+                  label: "View",
+                  icon: <Eye size={14} />,
+                  onSelect: () => onViewDetails(manager),
+                },
+                {
+                  id: "edit",
+                  label: "Edit",
+                  icon: <Edit3 size={14} />,
+                  onSelect: () => onEdit(manager),
+                },
+                {
+                  id: "reset",
+                  label: "Reset Password",
+                  icon: <KeyRound size={14} />,
+                  onSelect: () => (onResetPassword ?? onViewDetails)(manager),
+                },
+                {
+                  id: "toggle-status",
+                  label: isBusy
+                    ? "Updating..."
+                    : manager.is_active
+                      ? "Deactivate"
+                      : "Activate",
+                  icon: <Power size={14} />,
+                  danger: manager.is_active,
+                  onSelect: () => onRequestStatusToggle(manager),
+                },
+              ];
 
               return (
                 <article key={manager.id} className="ops-mobile-row-card" role="listitem">
                   <div className="ops-mobile-row-header">
-                    <div>
+                    <div style={{ minWidth: 0 }}>
                       <div className="ops-cell-primary">{manager.full_name}</div>
-                      <div className="ops-cell-secondary ops-cell-mono">{manager.email}</div>
+                      <div
+                        className="ops-cell-secondary ops-cell-mono"
+                        style={{ overflowWrap: "anywhere" }}
+                      >
+                        {manager.email}
+                      </div>
                     </div>
-                    <span
-                      className={`badge ${manager.is_active ? "badge-success" : "badge-danger"}`}
-                    >
-                      {manager.is_active ? "Active" : "Inactive"}
-                    </span>
+                    <div className="ops-inline-badges" style={{ flexShrink: 0 }}>
+                      <span
+                        className={`badge ${manager.is_active ? "badge-success" : "badge-danger"}`}
+                      >
+                        {manager.is_active ? "Active" : "Inactive"}
+                      </span>
+                      <ActionMenu
+                        label={`More actions for ${manager.full_name}`}
+                        disabled={isBusy}
+                        items={menuItems}
+                      />
+                    </div>
                   </div>
 
                   <div className="ops-mobile-meta-grid">
                     <div>
-                      <div className="ops-cell-secondary">Assigned Branch</div>
+                      <div className="ops-cell-secondary">Branch &amp; Role</div>
                       <div
                         style={{
                           display: "inline-flex",
@@ -255,61 +293,17 @@ export function StaffManagerTable({
                         <Building2 size={13} aria-hidden="true" />
                         <span>{branchInfo.name}</span>
                       </div>
-                      {branchInfo.meta ? (
-                        <div className="ops-cell-secondary">{branchInfo.meta}</div>
-                      ) : null}
+                      <div className="ops-cell-secondary">
+                        Branch Manager{branchInfo.meta ? ` · ${branchInfo.meta}` : ""}
+                      </div>
                     </div>
                     <div>
-                      <div className="ops-cell-secondary">Created Date</div>
+                      <div className="ops-cell-secondary">Created · Phone</div>
                       <div style={{ fontWeight: 600 }}>{createdLabel}</div>
                       {manager.phone ? (
                         <div className="ops-cell-secondary">{manager.phone}</div>
                       ) : null}
                     </div>
-                  </div>
-
-                  <div className="ops-lifecycle-action-bar" style={{ paddingTop: "6px" }}>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      disabled={isBusy}
-                      onClick={() => onViewDetails(manager)}
-                    >
-                      <Eye size={14} aria-hidden="true" />
-                      View
-                    </Button>
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      disabled={isBusy}
-                      onClick={() => (onResetPassword ?? onViewDetails)(manager)}
-                    >
-                      <KeyRound size={14} aria-hidden="true" />
-                      Reset Password
-                    </Button>
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      disabled={isBusy}
-                      onClick={() => onEdit(manager)}
-                    >
-                      <Edit3 size={14} aria-hidden="true" />
-                      Edit
-                    </Button>
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      disabled={isBusy}
-                      className={manager.is_active ? "ops-btn-danger-outline" : undefined}
-                      onClick={() => onRequestStatusToggle(manager)}
-                    >
-                      <Power size={14} aria-hidden="true" />
-                      {isBusy
-                        ? "Updating..."
-                        : manager.is_active
-                          ? "Deactivate"
-                          : "Activate"}
-                    </Button>
                   </div>
                 </article>
               );

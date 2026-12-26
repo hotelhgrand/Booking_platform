@@ -344,7 +344,11 @@ export function BookingOverviewTable({
                               aria-pressed={isSelected}
                               onClick={() => onSelectBooking(booking)}
                             >
-                              {isSelected ? "Viewing" : "Details"}
+                              {isSelected
+                                ? "Viewing"
+                                : booking.status === "checked_out"
+                                  ? "View Details"
+                                  : "Details"}
                             </Button>
                           </td>
                         ) : null}

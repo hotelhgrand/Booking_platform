@@ -35,6 +35,7 @@ from app.services.availability import (
     find_available_rooms,
     lock_room_for_update,
     parse_utc_datetime,
+    resolve_room_booking_pricing,
     validate_booking_type,
     validate_room_booking_consistency,
 )
@@ -268,6 +269,7 @@ def _serialize_available_room(
     booking_type: str | None = None,
     check_in_at=None,
     check_out_at=None,
+    guest_count: int = 1,
 ) -> dict:
     """Serialize a bookable available room without exposing internal staff notes."""
     data = {
@@ -295,17 +297,45 @@ def _serialize_available_room(
             "min_booking_hours": room.category.min_booking_hours,
         }
     if booking_type is not None and check_in_at is not None and check_out_at is not None:
-        duration_units, unit_rate, estimated_total, pricing_err = compute_duration_and_pricing(
+        resolved, pricing_err = resolve_room_booking_pricing(
             booking_type,
             check_in_at,
             check_out_at,
             room,
+            guest_count=guest_count,
         )
-        if pricing_err is None:
+        if pricing_err is None and resolved is not None:
+            snapshot = resolved.pricing_snapshot if isinstance(resolved.pricing_snapshot, dict) else {}
             data["booking_type"] = booking_type
-            data["duration_units"] = duration_units
-            data["unit_rate"] = float(unit_rate)
-            data["estimated_total"] = float(estimated_total)
+            data["duration_units"] = resolved.duration_units
+            data["unit_rate"] = float(resolved.unit_rate)
+            data["estimated_total"] = float(resolved.total_amount)
+            data["pricing_mode"] = resolved.pricing_mode
+            data["base_package_price"] = (
+                float(resolved.base_package_price)
+                if resolved.base_package_price is not None
+                else None
+            )
+            data["extra_person_count"] = resolved.extra_person_count
+            data["extra_person_fee_total"] = float(resolved.extra_person_fee_total)
+            data["applied_offer"] = snapshot.get("special_name")
+            data["pricing_error"] = None
+            data["pricing_error_code"] = None
+        elif pricing_err is not None:
+            err_body = pricing_err[0].get_json(silent=True) or {}
+            if not isinstance(err_body, dict):
+                err_body = {}
+            data["booking_type"] = booking_type
+            if isinstance(err_body.get("error"), dict):
+                data["pricing_error_code"] = err_body["error"].get("code") or "pricing_not_configured"
+                data["pricing_error"] = (
+                    err_body["error"].get("message") or "Pricing is not configured for this room."
+                )
+            else:
+                data["pricing_error_code"] = err_body.get("error") or "pricing_not_configured"
+                data["pricing_error"] = (
+                    err_body.get("message") or "Pricing is not configured for this room."
+                )
     return data
 
 
@@ -465,6 +495,7 @@ def get_room_availability():
                         booking_type=booking_type,
                         check_in_at=check_in_at,
                         check_out_at=check_out_at,
+                        guest_count=guest_count or 1,
                     )
                     for r in available_rooms
                 ],

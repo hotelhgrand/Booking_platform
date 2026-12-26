@@ -35,7 +35,6 @@ export function CategoryCard({
   const fullDayRate = getConfiguredCategoryRateForBookingType(option, "full_day");
   const amenities = option.amenities ?? [];
   const visibleAmenities = amenities.slice(0, 3);
-  const extraAmenitiesCount = Math.max(0, amenities.length - visibleAmenities.length);
 
   const hasConfiguredPrice = isPackageMode
     ? packages.length > 0 || option.is_price_configured
@@ -90,72 +89,65 @@ export function CategoryCard({
             {option.name}
             {option.ac_label ? ` · ${option.ac_label}` : ""}
           </h3>
-        </div>
 
-        <div className="room-card-divider" aria-hidden="true" />
-
-        {branch ? (
-          <div className="meta-item">
-            <MapPin size={16} style={{ flexShrink: 0, marginTop: "3px" }} aria-hidden="true" />
-            <span>
-              {branch.name} &middot; {branch.city}
+          <div className="room-specs-row">
+            {branch ? (
+              <span className="room-spec-item">
+                <MapPin size={14} aria-hidden="true" />
+                {branch.name} &middot; {branch.city}
+              </span>
+            ) : null}
+            <span className="room-spec-item">
+              <Users size={14} aria-hidden="true" />
+              Up to {option.max_occupancy} guest{option.max_occupancy === 1 ? "" : "s"}
+            </span>
+            <span className="room-spec-item">
+              <Clock size={14} aria-hidden="true" />
+              Min {option.min_booking_hours} hr{option.min_booking_hours === 1 ? "" : "s"}
             </span>
           </div>
-        ) : null}
+        </div>
 
         {visibleAmenities.length > 0 ? (
           <div className="amenities-list" aria-label="Included category amenities">
-            {visibleAmenities.map((item) => (
+            {visibleAmenities.slice(0, 2).map((item) => (
               <span key={item} className="amenity-chip">
                 {item}
               </span>
             ))}
-            {extraAmenitiesCount > 0 ? (
-              <span className="amenity-chip amenity-chip-more">+{extraAmenitiesCount} more</span>
+            {amenities.length > 2 ? (
+              <span className="amenity-chip amenity-chip-more">+{amenities.length - 2} more</span>
             ) : null}
           </div>
         ) : null}
 
-        <div className="room-specs-row">
-          <span className="room-spec-item">
-            <Users size={15} aria-hidden="true" />
-            Up to {option.max_occupancy} guest{option.max_occupancy === 1 ? "" : "s"}
-          </span>
-          <span className="room-spec-item">
-            <Clock size={15} aria-hidden="true" />
-            Min {option.min_booking_hours} hr{option.min_booking_hours === 1 ? "" : "s"}
-          </span>
-        </div>
-
         {isPackageMode && packages.length > 0 ? (
-          <div className="pricing-tile">
-            <div className="field-label">Duration Packages</div>
-            <div className="amenities-list" style={{ marginTop: "6px" }}>
-              {packages.slice(0, 6).map((pkg) => (
-                <span key={pkg.id} className="amenity-chip">
-                  {pkg.duration_hours}h · {formatInr(pkg.package_price)}
-                  {pkg.is_special && pkg.special_name ? ` (${pkg.special_name})` : ""}
-                </span>
-              ))}
-              {packages.length > 6 ? (
-                <span className="amenity-chip amenity-chip-more">
-                  +{packages.length - 6} more
+          <div className="pricing-tile" style={{ padding: "8px 10px" }}>
+            <div className="override-card-top">
+              <span className="field-label" style={{ margin: 0 }}>Duration Packages</span>
+              {packages[0]?.extra_person_fee !== null && packages[0]?.extra_person_fee !== undefined ? (
+                <span className="rate-subtext" style={{ whiteSpace: "nowrap" }}>
+                  Incl. {packages[0].included_occupancy} · +{formatInr(packages[0].extra_person_fee)}/extra
                 </span>
               ) : null}
             </div>
-            {packages[0]?.extra_person_fee !== null && packages[0]?.extra_person_fee !== undefined ? (
-              <div className="rate-subtext" style={{ marginTop: "6px" }}>
-                Includes {packages[0].included_occupancy} guest
-                {packages[0].included_occupancy === 1 ? "" : "s"} · Extra person{" "}
-                {formatInr(packages[0].extra_person_fee)}
-              </div>
-            ) : null}
+            <div className="room-pkg-grid">
+              {packages.slice(0, 6).map((pkg) => (
+                <div
+                  key={pkg.id}
+                  className={`room-pkg-pill${pkg.is_special ? " room-pkg-pill-special" : ""}`}
+                >
+                  <span>
+                    {pkg.duration_hours}h
+                    {pkg.is_special && pkg.special_name ? ` · ${pkg.special_name}` : ""}
+                  </span>
+                  <strong>{formatInr(pkg.package_price)}</strong>
+                </div>
+              ))}
+            </div>
             {weekdayOffers.length > 0 ? (
-              <div
-                className="rate-subtext"
-                style={{ marginTop: "4px", color: "var(--color-accent-text)" }}
-              >
-                Weekday offers (Non-AC):{" "}
+              <div className="room-offer-inline">
+                Weekday offers:{" "}
                 {weekdayOffers
                   .map(
                     (o) =>

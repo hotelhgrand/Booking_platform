@@ -1,6 +1,6 @@
 import { Building2, Calendar, Check, Copy, Edit3, KeyRound, Mail, Phone, Power, ShieldCheck, X } from "lucide-react";
 import { useEffect, useState } from "react";
-import { fetchBranchManager, resetBranchManagerPassword } from "../../services/staffApi.ts";
+import { fetchBranchManager, resetBranchManagerPassword, revokeBranchManagerSessions } from "../../services/staffApi.ts";
 import type { BranchManagerRecord, PublicBranch } from "../../types/api";
 import {
   formatManagerBranchLabel,
@@ -38,6 +38,7 @@ export function StaffManagerDetailModalView({
   const [generatedTempPw, setGeneratedTempPw] = useState<string | null>(null);
   const [copiedTempPw, setCopiedTempPw] = useState(false);
   const [resetError, setResetError] = useState<string | null>(null);
+  const [revokeBusy, setRevokeBusy] = useState(false);
 
   useEffect(() => {
     setCustomTempPw("");
@@ -88,6 +89,21 @@ export function StaffManagerDetailModalView({
       setCopiedTempPw(true);
     } catch {
       setCopiedTempPw(false);
+    }
+  };
+
+  const handleRevokeSessions = async () => {
+    setRevokeBusy(true);
+    setResetError(null);
+    setResetMessage(null);
+    try {
+      const resp = await revokeBranchManagerSessions(manager.id, "Manual session revocation by Owner");
+      setResetMessage(resp.message);
+      onPasswordResetSuccess?.(resp.branch_manager);
+    } catch (err) {
+      setResetError(err instanceof Error ? err.message : "Could not revoke manager active sessions.");
+    } finally {
+      setRevokeBusy(false);
     }
   };
 
@@ -190,10 +206,21 @@ export function StaffManagerDetailModalView({
 
           <div className="booking-review-item">
             <span className="field-label">Security &amp; Scope</span>
-            <span style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "0.875rem" }}>
-              <ShieldCheck size={15} aria-hidden="true" />
-              Scoped strictly to {branchInfo.name}. Cannot access Owner staff management or other branches.
-            </span>
+            <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: "10px" }}>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "0.875rem" }}>
+                <ShieldCheck size={15} aria-hidden="true" />
+                Scoped strictly to {branchInfo.name}. Session token version v{manager.token_version ?? 1}.
+              </span>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={revokeBusy || resetBusy}
+                onClick={() => void handleRevokeSessions()}
+              >
+                {revokeBusy ? "Revoking..." : "Revoke Active Sessions"}
+              </Button>
+            </div>
           </div>
 
           <div className="booking-review-item" style={{ marginTop: "var(--space-2)" }}>

@@ -113,6 +113,18 @@ export function OperationalQueuesSection({
         })}
       </div>
 
+      {activeTab === "no_show" ? (
+        <div className="avail-banner avail-banner-warning" style={{ marginTop: "var(--space-3)" }} role="note">
+          <div className="avail-banner-title">
+            <AlertTriangle size={15} aria-hidden="true" />
+            <span>No-Show Policy &amp; Cutoff Distinction</span>
+          </div>
+          <span>
+            No-Show applies only to confirmed reservations whose scheduled check-in time has elapsed and the guest never arrived. Unlike Cancellation, it records dedicated no-show audit metadata, frees the room time slot, and leaves any collected payment for manual settlement review.
+          </span>
+        </div>
+      ) : null}
+
       {loading && bookings.length === 0 ? (
         <div className="ops-state-slot">
           <LoadingState label="Loading operational queues..." />
@@ -189,7 +201,7 @@ export function OperationalQueuesSection({
                           size="sm"
                           onClick={() => onSelectBooking(booking)}
                         >
-                          Inspect
+                          {booking.status === "checked_out" ? "View Details" : "Inspect"}
                         </Button>
                         {canConfirmBooking(booking) ? (
                           <Button
