@@ -384,6 +384,4 @@ The following items must be verified in the current deployment rather than assum
 
 **GitHub:** [https://github.com/hotelhgrand/Booking_platform](https://github.com/hotelhgrand/Booking_platform)
 
-## License
 
-No license is specified here. Add a `LICENSE` file and update this section only after the project owner has selected the intended license.
