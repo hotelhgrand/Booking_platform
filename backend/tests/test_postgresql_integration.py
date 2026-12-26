@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 from flask_migrate import downgrade, upgrade
 from sqlalchemy import inspect as sa_inspect, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, ProgrammingError
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 if str(BACKEND_DIR) not in sys.path:
@@ -242,12 +242,13 @@ class PostgreSQLIntegrationTestCase(unittest.TestCase):
             self._reset_schema_and_replay_migrations()
 
             rev = db.session.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-            self.assertEqual(rev, "d8b4f1a92e30")
+            self.assertEqual(rev, "e6f4a9c21b08")
 
             insp = sa_inspect(db.engine)
             self.assertEqual(insp.dialect.name, "postgresql")
             tables = set(insp.get_table_names())
             expected_tables = {
+                "admin_audit_logs",
                 "alembic_version",
                 "booking_idempotency_records",
                 "bookings",
@@ -257,12 +258,15 @@ class PostgreSQLIntegrationTestCase(unittest.TestCase):
                 "customer_feedbacks",
                 "dashboard_notifications",
                 "expenses",
+                "hotel_media_assets",
+                "owner_invitations",
                 "payment_attempts",
                 "payment_webhook_events",
                 "payments",
                 "pricing_audit_logs",
                 "room_categories",
                 "rooms",
+                "smtp_settings",
                 "staff_attendance",
                 "staff_salary_payments",
                 "token_blocklist",
@@ -301,7 +305,7 @@ class PostgreSQLIntegrationTestCase(unittest.TestCase):
             upgrade(directory=_MIGRATIONS_DIR, revision="head")
             self.assertEqual(
                 db.session.execute(text("SELECT version_num FROM alembic_version")).scalar_one(),
-                "d8b4f1a92e30",
+                "e6f4a9c21b08",
             )
 
     def test_02_case_insensitive_functional_unique_indexes_reject_variants(self):
@@ -823,7 +827,7 @@ class PostgreSQLIntegrationTestCase(unittest.TestCase):
 
         # Rollback verification & explicit-ID sequence synchronization (e.g. baseline migration with gaps)
         with self.app.app_context():
-            with self.assertRaises(IntegrityError):
+            with self.assertRaises((IntegrityError, ProgrammingError)) as chk_ctx:
                 db.session.execute(
                     text(
                         "INSERT INTO expenses (expense_name, category, expense_type, branch_id, amount, expense_date, created_by, created_at, updated_at) "
@@ -832,6 +836,7 @@ class PostgreSQLIntegrationTestCase(unittest.TestCase):
                     {"bid": b1_id},
                 )
                 db.session.commit()
+            self.assertIn("ck_expenses_type_branch_assignment", str(chk_ctx.exception))
             db.session.rollback()
             # Ensure session remains usable after PG rollback
             self.assertEqual(db.session.execute(text("SELECT COUNT(*) FROM expenses")).scalar_one(), 2)

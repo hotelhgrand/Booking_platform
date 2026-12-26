@@ -516,6 +516,7 @@ def create_booking():
             inline_guest_contact[2],
             branch_id=supplied_branch_id,
             room_id=room_id,
+            allow_password_protected=True,
         )
         if resolve_err is not None:
             return None, resolve_err
@@ -595,9 +596,17 @@ def create_booking():
                 phone=hash_contact[2],
             )
         else:
+            idempotency_branch_id = supplied_branch_id
+            if idempotency_branch_id is None and room_id is not None:
+                idempotency_branch_id = (
+                    db.session.execute(
+                        db.select(Room.branch_id).where(Room.id == room_id)
+                    ).scalar_one_or_none()
+                    or 0
+                )
             request_hash = compute_public_booking_request_hash(
                 room_id=room_id,
-                branch_id=supplied_branch_id,
+                branch_id=idempotency_branch_id,
                 booking_type=booking_type,
                 booking_source=booking_source,
                 check_in_at=check_in_at,

@@ -504,13 +504,22 @@ def _reject_guest_contact(
     *,
     branch_id: int | None = None,
     room_id: int | None = None,
+    category_id: int | None = None,
+    email_match_count: int = 0,
+    phone_match_count: int = 0,
+    matched_roles: str = "none",
 ) -> tuple[None, tuple]:
     """Log safe non-PII diagnostics and return a uniform non-enumerating 409 response."""
     current_app.logger.warning(
-        "Public guest booking contact rejected: reason=%s branch_id=%s room_id=%s",
+        "Public guest booking contact rejected: reason=%s branch_id=%s room_id=%s "
+        "category_id=%s email_matches=%s phone_matches=%s matched_roles=%s",
         reason_code,
         branch_id,
         room_id,
+        category_id,
+        email_match_count,
+        phone_match_count,
+        matched_roles,
     )
     return None, json_error(
         "guest_contact_unavailable",
@@ -574,6 +583,8 @@ def resolve_or_create_guest_customer(
     phone_country: str | None = None,
     branch_id: int | None = None,
     room_id: int | None = None,
+    category_id: int | None = None,
+    allow_password_protected: bool = False,
 ) -> tuple[User | None, tuple | None]:
     """Resolve an eligible customer or create a new passwordless guest record.
 
@@ -611,61 +622,99 @@ def resolve_or_create_guest_customer(
             seen_ids.add(candidate.id)
             all_matched.append(candidate)
 
+    matched_roles_summary = (
+        ",".join(sorted({(u.role or "unknown") for u in all_matched}))
+        if all_matched
+        else "none"
+    )
+
     for matched in all_matched:
         if matched.role != "customer":
             return _reject_guest_contact(
                 "staff_account_match",
                 branch_id=branch_id,
                 room_id=room_id,
+                category_id=category_id,
+                email_match_count=len(email_matches),
+                phone_match_count=len(phone_matches),
+                matched_roles=matched_roles_summary,
             )
 
-    eligible_passwordless: list[User] = [
-        u
+    if any(not u.is_active for u in all_matched):
+        return _reject_guest_contact(
+            "inactive_account_match",
+            branch_id=branch_id,
+            room_id=room_id,
+            category_id=category_id,
+            email_match_count=len(email_matches),
+            phone_match_count=len(phone_matches),
+            matched_roles=matched_roles_summary,
+        )
+
+    if not allow_password_protected and any(
+        u.password_hash is not None and str(u.password_hash).strip() != ""
         for u in all_matched
-        if u.is_active and (u.password_hash is None or str(u.password_hash).strip() == "")
-    ]
-
-    if not eligible_passwordless and all_matched:
-        if any(not u.is_active for u in all_matched):
-            return _reject_guest_contact(
-                "inactive_account_match",
-                branch_id=branch_id,
-                room_id=room_id,
-            )
+    ):
         return _reject_guest_contact(
             "password_protected_customer_match",
             branch_id=branch_id,
             room_id=room_id,
+            category_id=category_id,
+            email_match_count=len(email_matches),
+            phone_match_count=len(phone_matches),
+            matched_roles=matched_roles_summary,
         )
 
-    if eligible_passwordless:
-        # Pick the primary matching passwordless customer record:
+    eligible_customers: list[User] = list(all_matched)
+
+    if eligible_customers:
+        # Pick the primary matching active customer record:
         # 1) Exact match on both email & phone if available
         # 2) Email match
         # 3) Phone match
         email_ids = {u.id for u in email_matches}
         phone_ids = {u.id for u in phone_matches}
         both_match = next(
-            (u for u in eligible_passwordless if u.id in email_ids and u.id in phone_ids),
+            (u for u in eligible_customers if u.id in email_ids and u.id in phone_ids),
             None,
         )
-        email_only = next((u for u in eligible_passwordless if u.id in email_ids), None)
-        phone_only = next((u for u in eligible_passwordless if u.id in phone_ids), None)
-        chosen = both_match or email_only or phone_only or eligible_passwordless[0]
+        email_only = next((u for u in eligible_customers if u.id in email_ids), None)
+        phone_only = next((u for u in eligible_customers if u.id in phone_ids), None)
+        chosen = both_match or email_only or phone_only or eligible_customers[0]
 
-        # Only persist contact updates when email or phone genuinely changed to a free value
+        is_passwordless = chosen.password_hash is None or str(chosen.password_hash).strip() == ""
+        # Only persist contact updates on passwordless guest profiles when email or phone genuinely changed to a free value
         updated_contact = False
-        if not phone_matches:
-            chosen.phone = canonical_phone
-            chosen.phone_e164 = canonical_phone
-            updated_contact = True
-        if not email_matches:
-            chosen.email = normalized_email
-            updated_contact = True
-        if updated_contact:
-            if chosen.password_hash == "":
-                chosen.password_hash = None
-            db.session.flush()
+        if is_passwordless:
+            if not phone_matches:
+                # Guard against unnormalized legacy/whitespace User.phone collisions before mutating unique columns.
+                existing_phone_holder = db.session.execute(
+                    db.select(User.id).where(
+                        User.id != chosen.id,
+                        or_(
+                            User.phone_e164 == canonical_phone,
+                            db.func.trim(User.phone) == canonical_phone,
+                        ),
+                    )
+                ).first()
+                if existing_phone_holder is None:
+                    chosen.phone = canonical_phone
+                    chosen.phone_e164 = canonical_phone
+                    updated_contact = True
+            if not email_matches:
+                existing_email_holder = db.session.execute(
+                    db.select(User.id).where(
+                        User.id != chosen.id,
+                        db.func.lower(db.func.trim(User.email)) == normalized_email,
+                    )
+                ).first()
+                if existing_email_holder is None:
+                    chosen.email = normalized_email
+                    updated_contact = True
+            if updated_contact:
+                if chosen.password_hash == "":
+                    chosen.password_hash = None
+                db.session.flush()
         return chosen, None
 
     guest_user = User(
@@ -709,8 +758,8 @@ def build_confirmed_booking_notification(
     )
 
 
-def _is_user_uniqueness_integrity_error(exc: IntegrityError) -> bool:
-    """Identify IntegrityError originating from users email/phone/phone_e164 unique constraints."""
+def _classify_integrity_constraint(exc: IntegrityError) -> str:
+    """Return a non-PII constraint tag for diagnostic logging and retry classification."""
     orig = getattr(exc, "orig", None)
     pgcode = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
     diag = getattr(orig, "diag", None)
@@ -719,12 +768,17 @@ def _is_user_uniqueness_integrity_error(exc: IntegrityError) -> bool:
     if isinstance(orig_args, (tuple, list)) and orig_args and isinstance(orig_args[0], dict):
         pgcode = pgcode or orig_args[0].get("C")
         constraint_name = constraint_name or (orig_args[0].get("n") or "").strip().lower()
-    user_constraints = frozenset(
-        {"uq_users_phone_e164", "uq_users_phone", "ix_users_email", "uq_users_email_lower"}
-    )
 
-    if pgcode == "23505" and constraint_name:
-        return constraint_name in user_constraints
+    known_constraints = (
+        "uq_users_phone_e164",
+        "uq_users_phone",
+        "uq_users_email_lower",
+        "ix_users_email",
+        "uq_bookings_booking_reference",
+        "uq_booking_idempotency_key",
+    )
+    if pgcode == "23505" and constraint_name in known_constraints:
+        return constraint_name
 
     text_parts = [str(exc).lower()]
     if orig is not None:
@@ -732,16 +786,29 @@ def _is_user_uniqueness_integrity_error(exc: IntegrityError) -> bool:
     if constraint_name:
         text_parts.append(constraint_name)
     combined = " ".join(text_parts)
-    markers = (
+
+    marker_map = (
+        ("uq_users_phone_e164", ("uq_users_phone_e164", "users.phone_e164")),
+        ("uq_users_phone", ("uq_users_phone", "users.phone")),
+        ("uq_users_email_lower", ("uq_users_email_lower",)),
+        ("ix_users_email", ("ix_users_email", "users.email")),
+        ("uq_bookings_booking_reference", ("uq_bookings_booking_reference", "bookings.booking_reference")),
+        ("uq_booking_idempotency_key", ("uq_booking_idempotency_key", "booking_idempotency")),
+    )
+    for tag, markers in marker_map:
+        if any(marker in combined for marker in markers):
+            return tag
+    return "other"
+
+
+def _is_user_uniqueness_integrity_error(exc: IntegrityError) -> bool:
+    """Identify IntegrityError originating from users email/phone/phone_e164 unique constraints."""
+    return _classify_integrity_constraint(exc) in {
         "uq_users_phone_e164",
         "uq_users_phone",
         "ix_users_email",
         "uq_users_email_lower",
-        "users.phone_e164",
-        "users.phone",
-        "users.email",
-    )
-    return any(marker in combined for marker in markers)
+    }
 
 
 def _persist_locked_booking_attempt(
@@ -862,13 +929,30 @@ def _persist_locked_booking_attempt(
                     idempotency_meta["idempotent_replay"] = True
                     idempotency_meta["token_expires_at"] = replay_exp
                 return replay_booking, None, False
+        constraint_tag = _classify_integrity_constraint(exc)
         if (
             stage == "customer_resolve"
             and attempt < 2
             and _is_user_uniqueness_integrity_error(exc)
         ):
             # Full transaction rolled back & locks released above; retry on fresh snapshot.
+            current_app.logger.info(
+                "Retrying booking customer resolution after concurrent integrity conflict: "
+                "attempt=%s branch_id=%s room_id=%s constraint=%s",
+                attempt,
+                room.branch_id,
+                room.id,
+                constraint_tag,
+            )
             return None, None, True
+        current_app.logger.warning(
+            "Booking persistence integrity conflict: stage=%s attempt=%s branch_id=%s room_id=%s constraint=%s",
+            stage,
+            attempt,
+            room.branch_id,
+            room.id,
+            constraint_tag,
+        )
         return None, json_error("conflict", "Could not create booking due to a conflict.", 409), False
     except SQLAlchemyError:
         db.session.rollback()

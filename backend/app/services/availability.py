@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 from sqlalchemy import func
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import contains_eager, selectinload
 
 from app.auth.decorators import _error_response as json_error
 from app.extensions import db
@@ -23,6 +23,7 @@ from app.services.pricing_service import (
     has_active_package_rules_for_option,
     list_public_pricing_packages_for_option,
     list_public_weekday_offers_for_option,
+    prefetch_branch_pricing_rules,
 )
 
 MAX_CURRENCY_AMOUNT = Decimal("99999999.99")
@@ -273,6 +274,7 @@ def resolve_room_booking_pricing(
     *,
     guest_count: int = 1,
     computed_at: datetime | None = None,
+    prefetched_pricing_rules=None,
 ) -> tuple[ResolvedBookingPricing | None, tuple | None]:
     """Resolve authoritative booking pricing from branch package rules or room fallback rates."""
     if check_out_at <= check_in_at:
@@ -318,6 +320,7 @@ def resolve_room_booking_pricing(
         branch_id=room.branch_id,
         category_id=room.category_id,
         is_ac=bool(room.is_ac),
+        prefetched_rules=prefetched_pricing_rules,
     ):
         matched_rule = find_matching_pricing_rule(
             branch_id=room.branch_id,
@@ -325,6 +328,7 @@ def resolve_room_booking_pricing(
             is_ac=bool(room.is_ac),
             duration_hours=duration_hours,
             check_in_at=check_in_at,
+            prefetched_rules=prefetched_pricing_rules,
         )
         if matched_rule is None:
             return None, json_error(
@@ -340,6 +344,7 @@ def resolve_room_booking_pricing(
                 is_ac=bool(room.is_ac),
                 check_in_at=None,
                 guest_count=1,
+                prefetched_rules=prefetched_pricing_rules,
             )
             for item in std_pkgs:
                 if item["duration_hours"] == duration_hours:
@@ -636,7 +641,7 @@ def find_available_rooms(
         db.select(Room)
         .join(Branch, Room.branch_id == Branch.id)
         .join(RoomCategory, Room.category_id == RoomCategory.id)
-        .options(selectinload(Room.category), selectinload(Room.branch))
+        .options(contains_eager(Room.branch), contains_eager(Room.category))
         .where(
             Branch.is_active.is_(True),
             Room.is_active.is_(True),
@@ -675,6 +680,7 @@ def resolve_public_room_availability_pricing(
     *,
     booking_type: str | None = None,
     guest_count: int | None = None,
+    prefetched_pricing_rules=None,
 ) -> tuple[bool, ResolvedBookingPricing | None]:
     """Evaluate authoritative public bookability and pricing for an available room."""
     effective_guest_count = guest_count if guest_count is not None else 1
@@ -686,6 +692,7 @@ def resolve_public_room_availability_pricing(
             check_out_at,
             room,
             guest_count=effective_guest_count,
+            prefetched_pricing_rules=prefetched_pricing_rules,
         )
         if pricing_err is not None or pricing_result is None:
             return False, None
@@ -699,6 +706,7 @@ def resolve_public_room_availability_pricing(
             check_out_at,
             room,
             guest_count=effective_guest_count,
+            prefetched_pricing_rules=prefetched_pricing_rules,
         )
         if hourly_err is None:
             return True, None
@@ -710,6 +718,7 @@ def resolve_public_room_availability_pricing(
             check_out_at,
             room,
             guest_count=effective_guest_count,
+            prefetched_pricing_rules=prefetched_pricing_rules,
         )
         if full_day_err is None:
             return True, None
@@ -851,6 +860,8 @@ def find_public_category_options(
         )
         overlapping_room_ids = set(db.session.execute(overlap_stmt).scalars().all())
 
+    prefetched_pricing_rules = prefetch_branch_pricing_rules(c.branch_id for c in categories)
+
     options: list[dict] = []
     for category in categories:
         cat_rooms = rooms_by_cat.get(category.id, [])
@@ -878,6 +889,7 @@ def find_public_category_options(
                     branch_id=category.branch_id,
                     category_id=category.id,
                     is_ac=bool(ac_flag),
+                    prefetched_rules=prefetched_pricing_rules,
                 )
             )
             pricing_packages = (
@@ -888,6 +900,7 @@ def find_public_category_options(
                     check_in_at=check_in_at,
                     guest_count=guest_count or 1,
                     fallback_max_occupancy=category.max_occupancy,
+                    prefetched_rules=prefetched_pricing_rules,
                 )
                 if has_pkg_mode and ac_flag is not None
                 else []
@@ -899,6 +912,7 @@ def find_public_category_options(
                     is_ac=bool(ac_flag),
                     guest_count=guest_count or 1,
                     fallback_max_occupancy=category.max_occupancy,
+                    prefetched_rules=prefetched_pricing_rules,
                 )
                 if has_pkg_mode and ac_flag is not None
                 else []

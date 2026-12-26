@@ -35,6 +35,7 @@ from app.services.availability import (
     find_available_rooms,
     lock_room_for_update,
     parse_utc_datetime,
+    prefetch_branch_pricing_rules,
     resolve_room_booking_pricing,
     validate_booking_type,
     validate_room_booking_consistency,
@@ -270,6 +271,7 @@ def _serialize_available_room(
     check_in_at=None,
     check_out_at=None,
     guest_count: int = 1,
+    prefetched_pricing_rules=None,
 ) -> dict:
     """Serialize a bookable available room without exposing internal staff notes."""
     data = {
@@ -303,6 +305,7 @@ def _serialize_available_room(
             check_out_at,
             room,
             guest_count=guest_count,
+            prefetched_pricing_rules=prefetched_pricing_rules,
         )
         if pricing_err is None and resolved is not None:
             snapshot = resolved.pricing_snapshot if isinstance(resolved.pricing_snapshot, dict) else {}
@@ -481,6 +484,12 @@ def get_room_availability():
         exclude_booking_id=exclude_booking_id,
     )
 
+    prefetched_pricing_rules = (
+        prefetch_branch_pricing_rules(r.branch_id for r in available_rooms)
+        if (booking_type is not None and available_rooms)
+        else None
+    )
+
     return (
         jsonify(
             {
@@ -496,6 +505,7 @@ def get_room_availability():
                         check_in_at=check_in_at,
                         check_out_at=check_out_at,
                         guest_count=guest_count or 1,
+                        prefetched_pricing_rules=prefetched_pricing_rules,
                     )
                     for r in available_rooms
                 ],

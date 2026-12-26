@@ -40,6 +40,7 @@ from app.services.availability import (
     find_public_category_options,
     is_room_operationally_bookable,
     parse_utc_datetime,
+    prefetch_branch_pricing_rules,
     resolve_public_room_availability_pricing,
     sanitize_public_category_description,
     validate_booking_type,
@@ -608,6 +609,12 @@ def get_public_availability():
         is_ac=is_ac_filter,
     )
 
+    prefetched_pricing_rules = (
+        prefetch_branch_pricing_rules(r.branch_id for r in candidate_rooms)
+        if candidate_rooms
+        else None
+    )
+
     available_rooms_payload: list[dict] = []
     for room in candidate_rooms:
         is_bookable, pricing_result = resolve_public_room_availability_pricing(
@@ -616,6 +623,7 @@ def get_public_availability():
             check_out_at,
             booking_type=booking_type,
             guest_count=guest_count,
+            prefetched_pricing_rules=prefetched_pricing_rules,
         )
         if not is_bookable:
             continue
@@ -1176,6 +1184,7 @@ def create_public_guest_booking():
             phone,
             branch_id=branch_id,
             room_id=room_id,
+            category_id=category_id,
         )
         if g_err is not None:
             return None, g_err

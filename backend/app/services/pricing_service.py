@@ -1,3 +1,4 @@
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -88,22 +89,95 @@ def _fetch_candidate_rules(
     return [r for r in rules if is_pricing_rule_valid_at(r, ref)]
 
 
+def prefetch_branch_pricing_rules(
+    branch_ids: Iterable[int],
+    *,
+    reference_time: datetime | None = None,
+) -> dict[tuple[int, bool], list[BranchPricingRule]]:
+    """Load all active valid pricing rules for the given branches in one SQL query."""
+    unique_ids = sorted({int(bid) for bid in branch_ids if bid is not None})
+    grouped: dict[tuple[int, bool], list[BranchPricingRule]] = {
+        (bid, ac): [] for bid in unique_ids for ac in (True, False)
+    }
+    if not unique_ids:
+        return grouped
+
+    ref = reference_time or utcnow()
+    stmt = (
+        db.select(BranchPricingRule)
+        .where(
+            BranchPricingRule.branch_id.in_(unique_ids),
+            BranchPricingRule.is_active.is_(True),
+        )
+        .order_by(BranchPricingRule.duration_hours.asc(), BranchPricingRule.id.desc())
+    )
+    for rule in db.session.execute(stmt).scalars().all():
+        if is_pricing_rule_valid_at(rule, ref):
+            grouped.setdefault((rule.branch_id, bool(rule.is_ac)), []).append(rule)
+    return grouped
+
+
+def _resolve_candidate_rules(
+    *,
+    branch_id: int,
+    category_id: int | None,
+    is_ac: bool,
+    duration_hours: int | None = None,
+    reference_time: datetime | None = None,
+    prefetched_rules: dict[tuple[int, bool], list[BranchPricingRule]] | list[BranchPricingRule] | None = None,
+) -> list[BranchPricingRule]:
+    if prefetched_rules is None:
+        return _fetch_candidate_rules(
+            branch_id=branch_id,
+            category_id=category_id,
+            is_ac=is_ac,
+            duration_hours=duration_hours,
+            reference_time=reference_time,
+        )
+
+    if isinstance(prefetched_rules, dict):
+        bucket = prefetched_rules.get((branch_id, bool(is_ac)), [])
+    else:
+        bucket = [
+            r
+            for r in prefetched_rules
+            if r.branch_id == branch_id and bool(r.is_ac) == bool(is_ac)
+        ]
+
+    matched: list[BranchPricingRule] = []
+    for rule in bucket:
+        if category_id is not None:
+            if rule.category_id != category_id and rule.category_id is not None:
+                continue
+        elif rule.category_id is not None:
+            continue
+        if duration_hours is not None and rule.duration_hours != duration_hours:
+            continue
+        matched.append(rule)
+    return matched
+
+
 def has_active_package_rules_for_option(
     *,
     branch_id: int,
     category_id: int | None,
     is_ac: bool,
     reference_time: datetime | None = None,
+    prefetched_rules: dict[tuple[int, bool], list[BranchPricingRule]] | list[BranchPricingRule] | None = None,
 ) -> bool:
     """Return True when any active duration-package rule is configured for this branch/AC option."""
-    return len(
-        _fetch_candidate_rules(
-            branch_id=branch_id,
-            category_id=category_id,
-            is_ac=is_ac,
-            reference_time=reference_time,
+    return (
+        len(
+            _resolve_candidate_rules(
+                branch_id=branch_id,
+                category_id=category_id,
+                is_ac=is_ac,
+                reference_time=reference_time,
+                prefetched_rules=prefetched_rules,
+            )
         )
-    ) > 0
+        > 0
+    )
 
 
 def find_matching_pricing_rule(
@@ -114,14 +188,16 @@ def find_matching_pricing_rule(
     duration_hours: int,
     check_in_at: datetime,
     reference_time: datetime | None = None,
+    prefetched_rules: dict[tuple[int, bool], list[BranchPricingRule]] | list[BranchPricingRule] | None = None,
 ) -> BranchPricingRule | None:
     """Select the highest-precedence valid rule matching branch, category, AC, duration, and IST weekday."""
-    candidates = _fetch_candidate_rules(
+    candidates = _resolve_candidate_rules(
         branch_id=branch_id,
         category_id=category_id,
         is_ac=is_ac,
         duration_hours=duration_hours,
         reference_time=reference_time,
+        prefetched_rules=prefetched_rules,
     )
     if not candidates:
         return None
@@ -155,14 +231,16 @@ def list_public_pricing_packages_for_option(
     guest_count: int = 1,
     fallback_max_occupancy: int | None = None,
     reference_time: datetime | None = None,
+    prefetched_rules: dict[tuple[int, bool], list[BranchPricingRule]] | list[BranchPricingRule] | None = None,
 ) -> list[dict]:
     """Return effective active duration packages sorted by duration_hours for customer display."""
     ref = reference_time or utcnow()
-    candidates = _fetch_candidate_rules(
+    candidates = _resolve_candidate_rules(
         branch_id=branch_id,
         category_id=category_id,
         is_ac=is_ac,
         reference_time=ref,
+        prefetched_rules=prefetched_rules,
     )
     if not candidates:
         return []
@@ -260,14 +338,16 @@ def list_public_weekday_offers_for_option(
     guest_count: int = 1,
     fallback_max_occupancy: int | None = None,
     reference_time: datetime | None = None,
+    prefetched_rules: dict[tuple[int, bool], list[BranchPricingRule]] | list[BranchPricingRule] | None = None,
 ) -> list[dict]:
     """Return active weekday-specific offer packages sorted by weekday and duration."""
     ref = reference_time or utcnow()
-    candidates = _fetch_candidate_rules(
+    candidates = _resolve_candidate_rules(
         branch_id=branch_id,
         category_id=category_id,
         is_ac=is_ac,
         reference_time=ref,
+        prefetched_rules=prefetched_rules,
     )
     if not candidates:
         return []

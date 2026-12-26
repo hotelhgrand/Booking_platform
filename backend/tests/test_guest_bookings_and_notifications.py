@@ -735,9 +735,12 @@ class TestGuestBookingsAndNotifications(unittest.TestCase):
         self.assertEqual(walkin_conflict.status_code, 409)
 
     def test_guest_access_token_scope_expiry_query_rejection_and_safe_cancel(self):
-        ci_1 = datetime(2026, 12, 26, 10, 0, tzinfo=timezone.utc)
+        base_future = datetime.now(timezone.utc).replace(
+            hour=10, minute=0, second=0, microsecond=0
+        )
+        ci_1 = base_future + timedelta(days=1)
         co_1 = ci_1 + timedelta(hours=2)
-        ci_2 = datetime(2026, 12, 27, 10, 0, tzinfo=timezone.utc)
+        ci_2 = base_future + timedelta(days=2)
         co_2 = ci_2 + timedelta(hours=2)
 
         resp1 = self.client.post(
@@ -894,7 +897,9 @@ class TestGuestBookingsAndNotifications(unittest.TestCase):
         self.assertEqual(paid_cancel.get_json()["error"], "payment_refund_required")
 
     def test_dashboard_notifications_branch_isolation_unread_count_and_mark_read(self):
-        ci = datetime(2026, 12, 28, 10, 0, tzinfo=timezone.utc)
+        ci = datetime.now(timezone.utc).replace(
+            hour=10, minute=0, second=0, microsecond=0
+        ) + timedelta(days=2)
         co = ci + timedelta(hours=2)
 
         # Create 1 guest booking in HYD and 1 in LBN

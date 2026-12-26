@@ -7,7 +7,7 @@ from flask import Blueprint, Response, current_app, jsonify, request
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
-from sqlalchemy import or_
+from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 
@@ -217,7 +217,7 @@ def create_walk_in_customer():
 
     if email is not None:
         existing_email = db.session.execute(
-            db.select(User.id).where(User.email == email)
+            db.select(User.id).where(func.lower(func.trim(User.email)) == email)
         ).scalar_one_or_none()
         if existing_email is not None:
             return json_error(
@@ -253,10 +253,11 @@ def create_walk_in_customer():
     try:
         db.session.add(customer)
         db.session.commit()
-    except ValueError:
+    except ValueError as exc:
         db.session.rollback()
-        current_app.logger.warning("Validation error creating customer")
-        return json_error("validation_error", "Provided customer details are invalid.", 400)
+        current_app.logger.warning("Validation error creating customer: %s", exc)
+        detail = str(exc).strip()
+        return json_error("validation_error", detail or "Provided customer details are invalid.", 400)
     except IntegrityError:
         db.session.rollback()
         return json_error(

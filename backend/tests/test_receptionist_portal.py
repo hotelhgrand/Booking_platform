@@ -1,5 +1,6 @@
 import sys
 import unittest
+import uuid
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -525,6 +526,419 @@ class TestReceptionistPortalRBACAndWorkflow(unittest.TestCase):
         self.assertEqual(full_res.get_json()["booking"]["payment_status"], "paid")
         self.assertEqual(float(full_res.get_json()["booking"]["outstanding_balance"]), 0.0)
         self.assertIsNotNone(db.session.get(Booking, full_res.get_json()["booking"]["id"]))
+
+    def test_availability_query_count_and_weekday_pricing_parity(self):
+        from urllib.parse import quote
+        from sqlalchemy import event
+        from app.models import BranchPricingRule
+
+        # Add 25 extra rooms plus package & weekday pricing rules to verify no N+1 query scaling
+        extra_rooms = [
+            Room(
+                branch_id=self.b1.id,
+                category_id=self.cat_b1.id,
+                room_number=f"1{idx:02d}",
+                floor=1,
+                status="available",
+                is_active=True,
+                is_ac=True,
+            )
+            for idx in range(10, 35)
+        ]
+        db.session.add_all(extra_rooms)
+
+        ci = (datetime.now(timezone.utc) + timedelta(days=2)).replace(
+            hour=10, minute=0, second=0, microsecond=0
+        )
+        co = ci + timedelta(hours=2)
+        ist_weekday = (ci + timedelta(hours=5, minutes=30)).weekday()
+        db.session.add_all(
+            [
+                BranchPricingRule(
+                    branch_id=self.b1.id,
+                    category_id=self.cat_b1.id,
+                    is_ac=True,
+                    duration_hours=2,
+                    weekday=None,
+                    package_price=Decimal("799.00"),
+                    included_occupancy=2,
+                    extra_person_fee=Decimal("300.00"),
+                    max_occupancy=4,
+                    is_active=True,
+                ),
+                BranchPricingRule(
+                    branch_id=self.b1.id,
+                    category_id=self.cat_b1.id,
+                    is_ac=True,
+                    duration_hours=2,
+                    weekday=ist_weekday,
+                    package_price=Decimal("699.00"),
+                    included_occupancy=2,
+                    extra_person_fee=Decimal("300.00"),
+                    max_occupancy=4,
+                    special_name="Weekday Offer",
+                    is_active=True,
+                ),
+            ]
+        )
+        db.session.commit()
+
+        queries = []
+
+        def _capture_query(conn, cursor, statement, parameters, context, executemany):
+            queries.append(statement)
+
+        event.listen(db.engine, "before_cursor_execute", _capture_query)
+        try:
+            res = self.client.get(
+                f"/api/rooms/availability?branch_id={self.b1.id}&booking_type=hourly"
+                f"&check_in_at={quote(ci.isoformat())}&check_out_at={quote(co.isoformat())}&guest_count=3",
+                headers=self._auth(self.rec1_tok),
+            )
+            pub_res = self.client.get(
+                f"/api/public/availability?branch_id={self.b1.id}&booking_type=hourly"
+                f"&check_in_at={quote(ci.isoformat())}&check_out_at={quote(co.isoformat())}&guest_count=3"
+            )
+            cat_res = self.client.get(
+                f"/api/public/categories?branch_id={self.b1.id}&booking_type=hourly"
+                f"&check_in_at={quote(ci.isoformat())}&check_out_at={quote(co.isoformat())}&guest_count=3"
+            )
+        finally:
+            event.remove(db.engine, "before_cursor_execute", _capture_query)
+
+        self.assertEqual(res.status_code, 200, res.get_json())
+        body = res.get_json()
+        self.assertEqual(body["available_count"], 26)
+        self.assertEqual(float(body["available_rooms"][0]["estimated_total"]), 999.0)
+        self.assertEqual(body["available_rooms"][0]["applied_offer"], "Weekday Offer")
+        self.assertEqual(pub_res.status_code, 200, pub_res.get_json())
+        self.assertEqual(pub_res.get_json()["available_count"], 26)
+        self.assertEqual(cat_res.status_code, 200, cat_res.get_json())
+
+        # Bounded query count across all 3 endpoints combined (no 26x N+1 pricing queries)
+        bpr_queries = [q for q in queries if "branch_pricing_rules" in q.lower()]
+        self.assertLessEqual(len(bpr_queries), 3, f"Unexpected N+1 pricing queries: {len(bpr_queries)}")
+
+    def test_walkin_customer_validation_duplicates_inline_guest_and_rollback(self):
+        from app.models import Booking
+
+        hdrs = self._auth(self.rec1_tok)
+        now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+        ci = (now + timedelta(hours=2)).isoformat()
+        co = (now + timedelta(hours=4)).isoformat()
+
+        # 1. Invalid name/phone/email rejected cleanly with 400
+        for bad in (
+            {"full_name": "", "phone": "9876543210", "phone_country": "IN"},
+            {"full_name": "Bad Phone", "phone": "123", "phone_country": "IN"},
+            {"full_name": "Bad Email", "phone": "9876543210", "phone_country": "IN", "email": "not-valid"},
+        ):
+            r = self.client.post("/api/customers", headers=hdrs, json=bad)
+            self.assertEqual(r.status_code, 400, r.get_json())
+
+        # 2. Missing customer profile in POST /api/bookings rejected cleanly
+        miss_bk = self.client.post(
+            "/api/bookings",
+            headers=hdrs,
+            json={
+                "branch_id": self.b1.id,
+                "room_id": self.r_101.id,
+                "booking_type": "hourly",
+                "booking_source": "walk_in",
+                "check_in_at": ci,
+                "check_out_at": co,
+                "guest_count": 1,
+            },
+        )
+        self.assertEqual(miss_bk.status_code, 400)
+        self.assertEqual(miss_bk.get_json()["error"], "validation_error")
+
+        # 3. Unknown user_id rejected with 404
+        unknown_bk = self.client.post(
+            "/api/bookings",
+            headers=hdrs,
+            json={
+                "user_id": 999999,
+                "branch_id": self.b1.id,
+                "room_id": self.r_101.id,
+                "booking_type": "hourly",
+                "booking_source": "walk_in",
+                "check_in_at": ci,
+                "check_out_at": co,
+                "guest_count": 1,
+            },
+        )
+        self.assertEqual(unknown_bk.status_code, 404)
+
+        # 4. Duplicate email (case-insensitive) rejected cleanly with duplicate_email (409)
+        dup_email = self.client.post(
+            "/api/customers",
+            headers=hdrs,
+            json={
+                "full_name": "Dup Email Test",
+                "phone": "9800099999",
+                "phone_country": "IN",
+                "email": "  KIRAN@EXAMPLE.COM ",
+            },
+        )
+        self.assertEqual(dup_email.status_code, 409)
+        self.assertEqual(dup_email.get_json()["error"], "duplicate_email")
+
+        # 5. Inline guest booking by receptionist for existing password-protected customer (self.cust) succeeds
+        inline_res = self.client.post(
+            "/api/bookings",
+            headers=hdrs,
+            json={
+                "guest": {
+                    "full_name": "Kiran Rao",
+                    "email": "kiran@example.com",
+                    "phone": "+919800011223",
+                },
+                "branch_id": self.b1.id,
+                "room_id": self.r_101.id,
+                "booking_type": "hourly",
+                "booking_source": "walk_in",
+                "check_in_at": ci,
+                "check_out_at": co,
+                "guest_count": 1,
+            },
+        )
+        self.assertEqual(inline_res.status_code, 201, inline_res.get_json())
+        self.assertEqual(inline_res.get_json()["booking"]["user_id"], self.cust.id)
+        self.assertEqual(inline_res.get_json()["booking"]["booking_source"], "walk_in")
+
+        # 6. Transaction rollback: failing overpayment on inline new guest leaves 0 new bookings & 0 new customers
+        users_before = db.session.execute(db.select(User)).scalars().all()
+        bookings_before = db.session.execute(db.select(Booking)).scalars().all()
+        fail_res = self.client.post(
+            "/api/bookings",
+            headers=hdrs,
+            json={
+                "guest": {
+                    "full_name": "Rollback Guest",
+                    "email": "rollback.guest@example.com",
+                    "phone": "+919800055566",
+                },
+                "branch_id": self.b1.id,
+                "room_id": self.r_101.id,
+                "booking_type": "hourly",
+                "booking_source": "offline",
+                "check_in_at": (now + timedelta(hours=6)).isoformat(),
+                "check_out_at": (now + timedelta(hours=8)).isoformat(),
+                "guest_count": 1,
+                "initial_payment": {"payment_method": "cash", "amount_paid": 9999},
+            },
+        )
+        self.assertEqual(fail_res.status_code, 409)
+        self.assertEqual(fail_res.get_json()["error"], "overpayment")
+        self.assertEqual(len(db.session.execute(db.select(User)).scalars().all()), len(users_before))
+        self.assertEqual(len(db.session.execute(db.select(Booking)).scalars().all()), len(bookings_before))
+
+    def test_receptionist_customer_all_five_resolution_cases(self):
+        hdrs = self._auth(self.rec1_tok)
+        now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+        ci = (now + timedelta(hours=10)).isoformat()
+        co = (now + timedelta(hours=12)).isoformat()
+
+        # Give branch manager a personal phone to verify staff-phone collision protection too
+        staff_with_phone = User(
+            full_name="Staff Contact Mgr",
+            email="staff.contact@gmail.com",
+            phone="+919845000099",
+            phone_e164="+919845000099",
+            role="branch_manager",
+            branch_id=self.b2.id,
+            is_active=True,
+        )
+        staff_with_phone.set_password("StaffStrong!123")
+        db.session.add(staff_with_phone)
+        db.session.commit()
+
+        # Case 1: New customer with unique phone/email -> 201 + booking 201
+        new_c = self.client.post(
+            "/api/customers",
+            headers=hdrs,
+            json={
+                "full_name": "Unique Guest",
+                "phone": "9845011199",
+                "phone_country": "IN",
+                "email": "unique.guest@example.com",
+            },
+        )
+        self.assertEqual(new_c.status_code, 201, new_c.get_json())
+        new_cid = new_c.get_json()["customer"]["id"]
+        bk_new = self.client.post(
+            "/api/bookings",
+            headers=hdrs,
+            json={
+                "user_id": new_cid,
+                "branch_id": self.b1.id,
+                "room_id": self.r_101.id,
+                "booking_type": "hourly",
+                "booking_source": "walk_in",
+                "check_in_at": ci,
+                "check_out_at": co,
+                "guest_count": 1,
+            },
+        )
+        self.assertEqual(bk_new.status_code, 201, bk_new.get_json())
+
+        # Case 2: Existing customer retrieved by lookup-phone & reused for second booking
+        lookup_existing = self.client.get(
+            "/api/customers/lookup-phone?phone=9845011199&phone_country=IN",
+            headers=hdrs,
+        )
+        self.assertEqual(lookup_existing.status_code, 200)
+        self.assertEqual(lookup_existing.get_json()["customer"]["id"], new_cid)
+        bk_existing = self.client.post(
+            "/api/bookings",
+            headers=hdrs,
+            json={
+                "user_id": new_cid,
+                "branch_id": self.b1.id,
+                "room_id": self.r_101.id,
+                "booking_type": "hourly",
+                "booking_source": "offline",
+                "check_in_at": (now + timedelta(hours=14)).isoformat(),
+                "check_out_at": (now + timedelta(hours=16)).isoformat(),
+                "guest_count": 1,
+            },
+        )
+        self.assertEqual(bk_existing.status_code, 201, bk_existing.get_json())
+
+        # Case 3: Contact matching staff account is isolated from customer lookup, cannot create dup, cannot bind booking
+        staff_lookup = self.client.get(
+            "/api/customers/lookup-phone?phone=9845000099&phone_country=IN",
+            headers=hdrs,
+        )
+        self.assertEqual(staff_lookup.status_code, 200)
+        self.assertIsNone(staff_lookup.get_json()["customer"])
+
+        staff_search = self.client.get("/api/customers?q=staff.contact@gmail.com", headers=hdrs)
+        self.assertEqual(staff_search.status_code, 200)
+        self.assertEqual(staff_search.get_json()["customers"], [])
+
+        staff_dup_email = self.client.post(
+            "/api/customers",
+            headers=hdrs,
+            json={"full_name": "Guest Using Staff Email", "phone": "9845088811", "phone_country": "IN", "email": "staff.contact@gmail.com"},
+        )
+        self.assertEqual(staff_dup_email.status_code, 409)
+        self.assertEqual(staff_dup_email.get_json()["error"], "duplicate_email")
+
+        staff_dup_phone = self.client.post(
+            "/api/customers",
+            headers=hdrs,
+            json={"full_name": "Guest Using Staff Phone", "phone": "9845000099", "phone_country": "IN", "email": "other.guest@example.com"},
+        )
+        self.assertEqual(staff_dup_phone.status_code, 409)
+        self.assertEqual(staff_dup_phone.get_json()["error"], "duplicate_phone")
+
+        staff_uid_bk = self.client.post(
+            "/api/bookings",
+            headers=hdrs,
+            json={
+                "user_id": staff_with_phone.id,
+                "branch_id": self.b1.id,
+                "room_id": self.r_101.id,
+                "booking_type": "hourly",
+                "booking_source": "walk_in",
+                "check_in_at": (now + timedelta(hours=18)).isoformat(),
+                "check_out_at": (now + timedelta(hours=20)).isoformat(),
+                "guest_count": 1,
+            },
+        )
+        self.assertEqual(staff_uid_bk.status_code, 400)
+
+        staff_inline_bk = self.client.post(
+            "/api/bookings",
+            headers=hdrs,
+            json={
+                "guest": {"full_name": "Staff Email Guest", "email": "staff.contact@gmail.com", "phone": "+919845088811"},
+                "branch_id": self.b1.id,
+                "room_id": self.r_101.id,
+                "booking_type": "hourly",
+                "booking_source": "walk_in",
+                "check_in_at": (now + timedelta(hours=18)).isoformat(),
+                "check_out_at": (now + timedelta(hours=20)).isoformat(),
+                "guest_count": 1,
+            },
+        )
+        self.assertEqual(staff_inline_bk.status_code, 409)
+        self.assertEqual(staff_inline_bk.get_json()["error"], "guest_contact_unavailable")
+
+        # Case 4: Existing password-protected customer works via user_id AND inline guest without losing password
+        orig_pwd_hash = self.cust.password_hash
+        pwd_lookup = self.client.get(
+            "/api/customers/lookup-phone?phone=9800011223&phone_country=IN",
+            headers=hdrs,
+        )
+        self.assertEqual(pwd_lookup.status_code, 200)
+        self.assertEqual(pwd_lookup.get_json()["customer"]["id"], self.cust.id)
+        bk_pwd_uid = self.client.post(
+            "/api/bookings",
+            headers=hdrs,
+            json={
+                "user_id": self.cust.id,
+                "branch_id": self.b1.id,
+                "room_id": self.r_101.id,
+                "booking_type": "hourly",
+                "booking_source": "walk_in",
+                "check_in_at": (now + timedelta(hours=18)).isoformat(),
+                "check_out_at": (now + timedelta(hours=20)).isoformat(),
+                "guest_count": 1,
+            },
+        )
+        self.assertEqual(bk_pwd_uid.status_code, 201, bk_pwd_uid.get_json())
+        db.session.refresh(self.cust)
+        self.assertEqual(self.cust.password_hash, orig_pwd_hash)
+
+        # Case 5: Invalid customer info rejected cleanly with 400
+        bad_res = self.client.post(
+            "/api/customers",
+            headers=hdrs,
+            json={"full_name": "A", "phone": "not-a-phone", "email": "bad"},
+        )
+        self.assertEqual(bad_res.status_code, 400)
+
+    def test_staff_booking_idempotency_without_branch_id_and_conflict(self):
+        """POST /api/bookings with Idempotency-Key and omitted branch_id resolves room branch cleanly."""
+        hdrs = self._auth(self.rec1_tok)
+        now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+        idem_key = str(uuid.uuid4())
+        payload = {
+            "user_id": self.cust.id,
+            "room_id": self.r_101.id,
+            "booking_type": "hourly",
+            "booking_source": "walk_in",
+            "check_in_at": (now + timedelta(hours=22)).isoformat(),
+            "check_out_at": (now + timedelta(hours=24)).isoformat(),
+            "guest_count": 1,
+            "initial_payment": {"amount_paid": 1200, "payment_method": "cash"},
+        }
+        first = self.client.post(
+            "/api/bookings",
+            headers={**hdrs, "Idempotency-Key": idem_key},
+            json=payload,
+        )
+        self.assertEqual(first.status_code, 201, first.get_json())
+        ref = first.get_json()["booking"]["booking_reference"]
+
+        replay = self.client.post(
+            "/api/bookings",
+            headers={**hdrs, "Idempotency-Key": idem_key},
+            json=payload,
+        )
+        self.assertEqual(replay.status_code, 200, replay.get_json())
+        self.assertEqual(replay.get_json()["booking"]["booking_reference"], ref)
+        self.assertTrue(replay.get_json()["idempotent_replay"])
+
+        conflict = self.client.post(
+            "/api/bookings",
+            headers={**hdrs, "Idempotency-Key": str(uuid.uuid4())},
+            json=payload,
+        )
+        self.assertEqual(conflict.status_code, 409, conflict.get_json())
 
 
 if __name__ == "__main__":
