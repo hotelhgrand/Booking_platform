@@ -1,460 +1,244 @@
-# HotelHGrand — Hotel Booking & Management Platform
+<div align="center">
 
-A multi-branch hotel booking and operations platform for **HotelHGrand (HR Grand)**. The application combines public room discovery and guest booking with branch-level hotel operations, receptionist workflows, staff management, finance, payroll and owner-level business administration.
+# HotelHGrand — Multi-Branch Hotel Booking & Operations Platform
 
-> **Project status:** Active development. Features described in this document reflect the current project scope and implementation history. Production readiness requires verification of deployment configuration, database connectivity, payment integrations, security and end-to-end workflows.
+**Full-stack hospitality reservation, front-desk operations, staff payroll, finance, and multi-owner administration platform for HotelHGrand (HR Grand), Hyderabad.**
+
+![CI](https://github.com/hotelhgrand/Booking_platform/actions/workflows/ci.yml/badge.svg)
+![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=white)
+![TypeScript](https://img.shields.io/badge/TypeScript-5.7-3178C6?logo=typescript&logoColor=white)
+![Vite](https://img.shields.io/badge/Vite-6-646CFF?logo=vite&logoColor=white)
+![Flask](https://img.shields.io/badge/Flask-3.1-000000?logo=flask&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Supabase%20%2F%20pg8000-4169E1?logo=postgresql&logoColor=white)
+![Vercel](https://img.shields.io/badge/Deploy-Vercel%20Serverless-000000?logo=vercel&logoColor=white)
+
+[Quick Start](#local-development-setup) · [Architecture](#architecture) · [API Reference](#api-overview) · [Vercel Deployment](#deployment) · [Security](#security--observability) · [Checklist](#pre-launch-checklist)
+
+</div>
+
+---
+
+## Overview
+
+**HotelHGrand** unifies the public guest booking experience and internal hotel operations across four Hyderabad branches in a single monorepo:
+
+- **Public Guest Experience** — Account-free browsing and booking for hourly and full-day stays, transparent duration packages, automated backend room allocation, Razorpay online checkout, booking lookup, receipts, and post-stay feedback.
+- **Management & Operations Experience** — Dedicated role-based portals for **Receptionists / Branch Managers** (front-desk desk, walk-in/offline bookings, check-in/out queues, room inventory) and **Owners** (multi-owner invitations, staff & payroll, branch/company/consolidated finance, P&L, media, SMTP settings, and audit trails).
+
+> **Status:** Active development. Source code and automated tests are verified locally; live production readiness requires completing the [Pre-Launch Checklist](#pre-launch-checklist) (production Supabase credentials, Razorpay live KYC & webhook verification, SMTP delivery test, and cron scheduling).
 
 ---
 
 ## Table of Contents
 
-1. [Project Overview](#project-overview)
+1. [Architecture](#architecture)
 2. [Branches](#branches)
-3. [Main Capabilities](#main-capabilities)
-4. [User Roles and Access](#user-roles-and-access)
-5. [Booking and Business Rules](#booking-and-business-rules)
-6. [Finance and Reporting](#finance-and-reporting)
-7. [Technology Stack](#technology-stack)
-8. [Project Structure](#project-structure)
+3. [Key Features](#key-features)
+4. [Roles & Access Control](#roles--access-control)
+5. [Business & Booking Rules](#business--booking-rules)
+6. [Technology Stack](#technology-stack)
+7. [Project Structure](#project-structure)
+8. [API Overview](#api-overview)
 9. [Local Development Setup](#local-development-setup)
-10. [Environment Configuration](#environment-configuration)
-11. [Database and Migrations](#database-and-migrations)
-12. [Testing and Quality Checks](#testing-and-quality-checks)
-13. [Security and Data Protection](#security-and-data-protection)
-14. [Deployment Checklist](#deployment-checklist)
-15. [Known Setup Dependencies and Pending Verification](#known-setup-dependencies-and-pending-verification)
-16. [Repository](#repository)
+10. [Database Bootstrap & Migrations](#database-bootstrap--migrations)
+11. [Environment Configuration](#environment-configuration)
+12. [Deployment](#deployment)
+13. [Testing & CI/CD](#testing--cicd)
+14. [Security & Observability](#security--observability)
+15. [Pre-Launch Checklist](#pre-launch-checklist)
+16. [Additional Documentation](#additional-documentation)
+17. [Repository](#repository)
 
 ---
 
-## Project Overview
+## Architecture
 
-HotelHGrand is designed to support hotel operations across four branches through one centralized application.
+The platform is engineered to run seamlessly as either a **complete Vercel serverless deployment** (static SPA + Python serverless API) or a **containerized Docker / Waitress service**.
 
-The platform has two main experiences:
+```mermaid
+flowchart LR
+  Guest["Guest Browser / Mobile"] --> Edge["Vercel Edge CDN / Static SPA\n(frontend/dist/)"]
+  Staff["Owner / Manager / Receptionist"] --> Edge
+  Edge -->|"/api/*"| API["Flask 3.1 API\n(api/index.py or Waitress)"]
+  API --> DB["PostgreSQL (Supabase via pg8000)\nTransaction Pooler :6543 / NullPool"]
+  API --> RL["Rate Limiter\n(Upstash Redis REST / In-Memory)"]
+  API --> RZP["Razorpay REST v1\n& Signed Webhooks"]
+  API --> CLD["Cloudinary\n(Hotel Media & Private Receipts)"]
+  API --> SMTP["SMTP Provider\n(Brevo / Resend / Gmail)"]
+  Cron["Vercel Cron / QStash\n(CRON_SECRET Bearer)"] -->|"POST /api/internal/cron/..."| API
+```
 
-### 1. Public Booking Experience
-
-- Browse available hotel branches.
-- Explore room categories and room types.
-- View availability and booking packages.
-- Submit guest details without creating an account.
-- Complete online booking and payment workflows.
-- Receive booking confirmation and relevant guest documents.
-
-### 2. Management Experience
-
-- Manage bookings and daily hotel operations.
-- Create walk-in bookings through authorized staff workflows.
-- Operate receptionist and front-desk workflows.
-- Manage branch inventory and room categories.
-- Manage staff and employment records.
-- Maintain expenses, finance and operational reports.
-- Manage hotel media and communication settings.
-- Manage owner invitations and administrative access.
-- Monitor branch-level and company-wide business performance.
-
-The application is designed to separate branch-level operations while allowing authorized owners to access consolidated company information.
+**Design Highlights**
+- **Route-level code splitting**: `HomePage` stays eager for fast LCP while all secondary guest routes and management portals load via `React.lazy()` + `Suspense` (initial JS payload reduced from `1,332.44 kB` / `332.82 kB` gzip to `383.88 kB` / `113.38 kB` gzip).
+- **Concurrency-safe bookings**: Row-level `FOR UPDATE` locking on rooms, bookings, and payments prevents double-booking under concurrent traffic.
+- **Stateless serverless compatibility**: Pure-Python `pg8000` driver, `DB_POOL_USE_NULLPOOL=true` support, encrypted DB-backed SMTP config (no read-only FS writes on Vercel), authenticated Cloudinary expense receipts (`cld:` keys), and Upstash Redis REST distributed rate limiting.
 
 ---
 
 ## Branches
 
-The platform currently uses four branches:
+| Branch | City / State | Code |
+| :--- | :--- | :--- |
+| **Hastinapuram** | Hyderabad, Telangana, India | `HGR-HYD-01` |
+| **Panjagutta** | Hyderabad, Telangana, India | `HGR-HYD-02` |
+| **Hayathnagar** | Hyderabad, Telangana, India | `HGR-HYD-03` |
+| **LB Nagar** | Hyderabad, Telangana, India | `HGR-HYD-04` |
 
-| Branch | Location |
-|---|---|
-| Hastinapuram | Hyderabad, Telangana, India |
-| Panjagutta | Hyderabad, Telangana, India |
-| Hayathnagar | Hyderabad, Telangana, India |
-| LB Nagar | Hyderabad, Telangana, India |
-
-Branch inventory is configurable by authorized management.
-
-Room counts, room categories and inventory allocations must not be treated as fixed business constants. Branch managers should be able to manage permitted inventory information for their assigned branch.
+Room counts, categories, and inventory allocations are configurable per branch by authorized management and are not hardcoded business constants.
 
 ---
 
-## Main Capabilities
+## Key Features
 
-### 1. Public Website and Guest Booking
-
-- Browse available hotel branches.
-- View room categories and room-type information.
-- Display available inventory counts.
-- Hide individual physical room numbers and internal room records from public customers.
-- Select available booking durations and packages.
-- Submit guest details without creating a customer login or password.
-- Automatically allocate physical rooms through backend availability validation.
-- Display branch contact and location information.
-- Support guest booking confirmation workflows.
-- Provide guest-facing booking documents and receipts.
-- Protect booking requests using guest-session authentication and idempotency controls.
-
-### 2. Booking Management
-
-- View and manage bookings through authorized management screens.
-- Support online guest bookings.
-- Support staff-created offline bookings.
-- Support walk-in booking creation.
-- Validate availability before booking confirmation.
-- Provide booking inspection and detail views.
-- Track booking status and booking history.
-- Support arrivals, departures, pending bookings and no-show queues.
-- Maintain cancellation information and audit history.
-- Support booking lifecycle actions.
-- Provide authorized booking-edit workflows.
-- Preserve relevant booking information for owner and branch-manager review.
-
-### 3. Receptionist and Front-Desk Operations
-
-The platform includes dedicated receptionist-oriented operational workflows.
-
-Capabilities include:
-
-- Receptionist operational panels.
-- Walk-in booking creation.
-- Staff-assisted booking workflows.
-- Booking availability validation.
-- Booking inspection and relevant operational details.
-- Front-desk booking lifecycle actions.
-- Action menus for supported operations.
-- Operational queue visibility.
-- Clear confirmation flows for sensitive actions.
-- Integration with existing booking and staff authorization workflows.
-
-Receptionist operations must respect the permissions assigned to the staff account and the branch to which the staff member belongs.
-
-### 4. Branch Management
-
-- Maintain branch information.
-- Manage branch-specific room inventory.
-- Manage room categories.
-- Configure branch-specific pricing rules.
-- Maintain pricing audit records.
-- Restrict branch managers to their assigned branch.
-- Provide branch-level operational visibility.
-- Support configurable branch information and contact details.
-
-### 5. Owner Dashboard and Administration
-
-The owner management area supports company-wide oversight and administrative workflows.
-
-Capabilities include:
-
-- Owner dashboard.
-- Company-wide branch visibility.
-- Branch-level operational reporting.
-- Consolidated finance and expense reporting.
-- Profit-and-loss reporting.
-- Owner-level settings.
-- Multi-owner administration.
-- Owner invitation management.
-- Owner invitation acceptance workflow.
-- Administrative activity auditing.
-- Owner-level access controls.
-
-Owner-only data must remain protected from branch-manager and other unauthorized staff access.
-
-### 6. Multi-Owner Management
-
-The platform includes owner administration and invitation workflows.
-
-Supported capabilities include:
-
-- Owner invitation creation.
-- Invitation status management.
-- Invitation acceptance through a dedicated application page.
-- Owner administration interfaces.
-- Administrative audit records.
-- Backend authorization for protected owner operations.
-- Separation of owner administration from ordinary branch operations.
-
-Invitation and administrative workflows must be validated against the configured production email and authentication settings before release.
-
-### 7. Staff Management and Payroll
-
-Staff management supports branch-level employee administration.
-
-Capabilities include:
-
-- Staff management.
-- Branch staff records.
-- Staff employment status tracking.
-- Staff deactivation and termination information.
-- Authorized staff-status changes.
-- Staff management interfaces.
-- Salary payment records.
-- Salary payment correction workflows.
-- Salary payment void operations.
-- Audit history for relevant payroll actions.
-
-Payroll and staff information must be accessible only to authorized users.
-
-### 8. Guest Receipts and Booking Documents
-
-The platform includes guest-facing document and receipt workflows.
-
-Capabilities include:
-
-- Booking confirmation documents.
-- Guest receipt generation utilities.
-- Guest document management.
-- Booking-linked document information.
-- Guest confirmation interfaces.
-- Reusable frontend document utilities.
-
-Receipt and document information must correspond to the correct booking and payment records. Production document workflows should be checked for accuracy before release.
-
-### 9. Media Management
-
-The media management area supports hotel image and asset administration.
-
-Capabilities include:
-
-- Hotel media asset management.
-- Media ordering and sorting.
-- Cover-image management.
-- Media management interfaces.
-- Backend media services.
-- Controlled access to media administration.
-- Integration with application media context and API services.
-
-### 10. Notifications and Communication
-
-The application includes notification and communication-related services.
-
-Capabilities include:
-
-- Operational notification workflows.
-- Booking-related notifications.
-- Email service integration.
-- SMTP configuration support.
-- Owner and administrative communication workflows.
-- Server-side handling of communication credentials.
-
-Production email delivery requires valid SMTP configuration and end-to-end verification.
+| Area | Capabilities |
+| :--- | :--- |
+| **Public Discovery & Booking** | Browse branches and room categories, view live availability counts without exposing physical room numbers, pick hourly/full-day packages, book without creating an account, retrieve bookings, download PDF receipts, and submit post-stay feedback. |
+| **Online Payments (Razorpay)** | Server-calculated INR totals, order creation & retry handling (until check-in + 30 min), raw-body `X-Razorpay-Signature` webhook verification, event deduplication, reconciliation records, and refund tracking. |
+| **Front-Desk & Receptionist** | Walk-in and offline booking creation, arrival/departure/pending/no-show queues, room status management (`available`, `cleaning`, `maintenance`, `out_of_service`), permitted guest-count/request edits, and audited check-in/check-out lifecycle actions. |
+| **Owner & Multi-Owner Admin** | Company-wide dashboard, multi-owner invitation & acceptance workflow, branch manager lifecycle, encrypted SMTP settings with live test-email action, and administrative audit logs. |
+| **Staff & Payroll** | Branch staff records, employment/deactivation tracking, attendance records, salary payment entries, correction/void workflows, and full payroll audit history. |
+| **Expenses, Finance & P&L** | Separate **branch-wise**, **company-wide**, and **consolidated** reporting scopes, private receipt attachments (local disk or authenticated Cloudinary), analytics charts, CSV/Excel/PDF exports, and strict separation of demo data from real P&L records. |
+| **Media Management** | Hotel logo, branch covers, and gallery uploads backed by Cloudinary (with local fallback), sorting/cover metadata, and responsive `srcSet` transform helpers. |
+| **Notifications & Email** | Operational dashboard notifications plus transactional email via `SMTP_*` env vars or Owner Settings (stored encrypted in PostgreSQL). |
 
 ---
 
-## User Roles and Access
+## Roles & Access Control
 
-The platform uses role-based access control.
+Backend APIs are the sole source of truth for authorization; frontend navigation guards are strictly UX conveniences.
 
-| Role | Intended access |
-|---|---|
-| Owner | Company-wide administration, owner dashboard, branches, consolidated finance, reports, owner settings and authorized administrative workflows. |
-| Branch Manager | Operational management for the assigned branch, subject to permissions. |
-| Customer / Guest | Public booking and permitted guest-facing booking interactions. |
-
-Receptionist and front-desk workflows are provided through authorized staff operations and must respect the configured staff permissions.
-
-Important access-control requirements:
-
-- Authorization must be enforced by backend APIs.
-- Frontend navigation visibility is not a substitute for backend authorization.
-- Branch managers must not access unauthorized branches.
-- Branch managers must not access owner-only company-wide finance information.
-- Guests must not access staff management interfaces.
-- Owner administration must be protected.
-- Sensitive administrative actions must be auditable.
+| Role | Access Scope |
+| :--- | :--- |
+| **Owner** | Company-wide oversight across all four branches, consolidated finance & P&L, staff/payroll, multi-owner administration, media, branches, owner settings, and audit logs. |
+| **Branch Manager / Receptionist** | Front-desk operations, walk-in/offline bookings, operational queues, and room management strictly scoped to their **assigned branch**. Cannot access other branches or owner-only finance/admin data. |
+| **Guest / Customer** | Public discovery, account-free booking, guest lookup, and booking-scoped actions authorized via the `X-Guest-Token` header. |
 
 ---
 
-## Booking and Business Rules
+## Business & Booking Rules
 
-The following rules are part of the approved product requirements and must be preserved when modifying the application.
+These approved product rules must be preserved during any modification:
 
-### Public Booking Rules
+### Guest Booking & Sessions
+- Guests do **not** need an account or password to book.
+- Public availability hides physical room numbers, floors, and internal room records; physical room allocation happens server-side.
+- Guest access tokens are transmitted exclusively via the `X-Guest-Token` header (**never** in URLs).
+- Booking creation requires a client-generated RFC 4122 UUID v4 `Idempotency-Key` header (no PII inside keys or URLs), preventing duplicate bookings across retries.
+- Authoritative business timezone is **`Asia/Kolkata` (IST)**.
 
-- Guests do not need a customer account or password.
-- Guest details include the guest's name and contact information.
-- Public availability must not expose physical room numbers, floors or internal room records.
-- Physical room allocation is performed by the backend.
-- Guest-session tokens are sent through the `X-Guest-Token` request header.
-- Guest tokens must not be placed in URLs.
-- Booking idempotency keys are generated client-side and stored in session storage.
-- Guest personal information must not be included in idempotency keys or URLs.
-- Application business time zone is `Asia/Kolkata`.
+### Payments & Auto-Cancellation
+- **Razorpay** is the selected online payment gateway (`ONLINE_PAYMENTS_ENABLED=false` and `RAZORPAY_ENVIRONMENT=test` by default).
+- Online guest bookings require full online payment when enabled (no pay-at-property or partial online payment flow).
+- Test and live payment credentials are strictly isolated by startup/runtime guards.
+- Unpaid online bookings auto-cancel **30 minutes** after their scheduled check-in time, preserving cancellation reason and audit metadata.
 
-### Payment Rules
+### Occupancy, Modifications & Promotions
+- **Maximum occupancy:** 4 guests per room (2 guests included in base rate).
+- **Extra guest charge:** ₹300 per additional guest (above 2).
+- **Duration changes & extensions** are offline staff workflows (not guest self-service).
+- **Cancellation history** (customer, staff, and system-initiated) and reasons are permanently retained and never cleared by later status changes.
+- **Approved weekday promotions (Non-AC rooms only):**
+  - **Monday Offer:** ₹99 for 1 hour.
+  - **Thursday Offer:** ₹299 for 2 hours (includes chicken biryani and a cool drink).
 
-- Razorpay is the selected online payment provider.
-- Online guest bookings require full online payment when online payments are enabled.
-- Pay-at-property and online partial-payment flows are not part of the approved public online-booking rule.
-- Test and live payment environments must remain separate.
-- Live payments must not be enabled until production credentials, webhook verification and end-to-end testing are complete.
-- Unpaid online bookings are subject to automatic cancellation 30 minutes after their scheduled check-in time, according to the configured booking workflow.
-
-### Booking Modification Rules
-
-- Duration changes and stay extensions are offline staff workflows.
-- Guests must not receive unsupported self-service duration modification controls.
-- Guest-count and special-request changes may be handled through the permitted booking-edit workflow.
-- Maximum occupancy is four guests.
-- Two guests are included in the base occupancy.
-- An additional-person charge of ₹300 applies for each additional guest.
-
-### Cancellation and Audit Rules
-
-- Cancellation reasons must be retained for customer-, staff- and system-initiated cancellations.
-- Cancellation information must remain available in booking history.
-- Owner and relevant branch managers must be able to review cancellation information.
-- Automatic cancellations must also preserve their cancellation reason and relevant audit information.
-- Status changes must not erase historical cancellation details.
-
-### Pricing and Promotions
-
-Standard rates and promotional rules are business-controlled configuration.
-
-Do not replace approved prices with guessed values or arbitrary hard-coded prices.
-
-Approved promotional rules:
-
-- Monday offer: ₹99 for one hour, Non-AC rooms only.
-- Thursday offer: ₹299 for two hours with chicken biryani and a cool drink, Non-AC rooms only.
-
-Taxes, rates, additional-person charges and promotional eligibility must be validated against the authoritative application configuration before production use.
-
----
-
-## Finance and Reporting
-
-The finance area is designed to support three separate reporting scopes.
-
-### 1. Branch-Wise Expenses
-
-- Expenses attributable to each individual branch.
-- Branch-level expense summaries.
-- Expense category reporting.
-- Date-based filtering.
-- Branch finance dashboards.
-
-### 2. Company-Wide Expenses
-
-- Central expenses that do not belong to an individual branch.
-- Company-wide expense summaries.
-- Central expense reporting.
-- Owner-level visibility.
-
-### 3. Consolidated Expenses
-
-Consolidated reporting combines:
-
-- Branch expenses.
-- Company-wide expenses.
-- Applicable expense categories.
-- Selected reporting periods.
-
-Finance reporting includes:
-
-- Expense management.
-- Expense analytics.
-- Summary metrics.
-- Visual charts and graphs.
-- Branch finance reporting.
-- Company-wide reporting.
-- Profit-and-loss reporting.
-
-### Demo Finance Data
-
-Demo or sample finance data may be used to demonstrate dashboards, charts and reporting requirements.
-
-Important rules:
-
-- Demo data must be clearly labelled.
-- Demo data must not be presented as actual transactions.
-- Demo data must not be included in actual financial records.
-- Demo data must not affect actual profit-and-loss calculations.
-- Branch-wise and company-wide reporting must remain distinguishable.
+### Finance & Demo Data
+- Demo finance data (when displayed for preview) must remain explicitly labeled, excluded from real transactions, and excluded from actual profit-and-loss calculations.
 
 ---
 
 ## Technology Stack
 
-The project uses a separate frontend and backend architecture.
-
-| Area | Technology / Service |
-|---|---|
-| Frontend | React |
-| Frontend language | TypeScript |
-| Frontend runtime | Node.js |
-| Package manager | npm |
-| Backend | Python |
-| Backend API | Flask-based application |
-| Backend serving | Waitress used in the Windows development environment |
-| Database target | PostgreSQL through Supabase |
-| Database migrations | Alembic |
-| Earlier local database tooling | MySQL 8 |
-| Online payments | Razorpay |
-| Version control | Git |
-| Source hosting | GitHub |
-
-Use the current dependency files and application configuration as the source of truth for exact package versions and startup commands.
+| Layer | Technologies |
+| :--- | :--- |
+| **Frontend** | React 19, TypeScript 5.7, Vite 6, React Router 7, `lucide-react`, `libphonenumber-js` |
+| **Backend** | Python 3.12 / 3.13, Flask 3.1, SQLAlchemy 2.1, Alembic (`Flask-Migrate`), `Flask-JWT-Extended`, `flask-cors`, `openpyxl`, Waitress (WSGI) |
+| **Database** | PostgreSQL / Supabase (pure-Python `pg8000` driver); MySQL 8 (`PyMySQL`) fallback; SQLite for unit tests |
+| **Payments** | Razorpay REST API v1 + raw-body HMAC webhook verification |
+| **Storage & Media** | Cloudinary (hotel images & authenticated private expense receipts) |
+| **Rate Limiting** | Upstash Redis REST (atomic Lua sliding window) / bounded in-memory sliding window |
+| **Email (SMTP)** | Python `smtplib` (STARTTLS / SSL) — compatible with Brevo, Resend, Gmail, Zoho, or AWS SES |
+| **Hosting & CI** | Vercel Serverless (`api/index.py` + `frontend/dist/`), Docker / Docker Compose, GitHub Actions CI |
 
 ---
 
 ## Project Structure
 
-The repository is organized into frontend and backend applications.
-
 ```text
-HotelHGrand/
-│
+Booking_platform/
+├── api/
+│   └── index.py                     # Vercel Python serverless entrypoint (NullPool + JSON logs)
 ├── backend/
 │   ├── app/
-│   │   ├── models/
-│   │   ├── routes/
-│   │   ├── services/
-│   │   └── application initialization
-│   │
-│   ├── migrations/
-│   │   └── versions/
-│   │
-│   ├── tests/
-│   │
-│   ├── configuration files
-│   └── environment examples
-│
+│   │   ├── auth/                    # RBAC decorators, JWT callbacks, guest tokens, validators
+│   │   ├── models/                  # SQLAlchemy 2 models (bookings, payments, staff, finance, audit)
+│   │   ├── routes/                  # 19 Flask blueprints (public, bookings, payments, webhooks, cron, ...)
+│   │   ├── services/                # Business logic, availability/locking, Razorpay, SMTP, receipts, limiter
+│   │   ├── cli.py                   # Flask CLI commands (create-owner, cancel-expired-unpaid, audits)
+│   │   ├── extensions.py            # Shared db, migrate, jwt instances
+│   │   ├── observability.py         # X-Request-ID correlation, JSON logger, PII redaction, optional Sentry
+│   │   └── __init__.py              # Application factory (create_app)
+│   ├── migrations/                  # Alembic migration history (24 revisions)
+│   ├── tests/                       # 300+ Python unittest suites
+│   ├── .env.example                 # Safe backend environment variable template
+│   ├── Dockerfile                   # Non-root Python 3.13 container (Waitress)
+│   ├── requirements.txt             # Pinned backend dependencies (pure-Python pg8000)
+│   ├── run.py                       # Local dev & Waitress WSGI entrypoint
+│   ├── seed_branches.py             # Legacy dev-only seeder (blocked on production/remote hosts)
+│   └── seed_dev_inventory.py        # Manifest-driven local dev inventory seeder
+├── documentation/                   # Payment rules, gateway architecture & seeder safety specs
 ├── frontend/
+│   ├── public/assets/               # Verified property photography and brand logo
 │   ├── src/
-│   │   ├── components/
-│   │   │   ├── common/
-│   │   │   ├── expenses/
-│   │   │   ├── layout/
-│   │   │   ├── operations/
-│   │   │   └── staff/
-│   │   │
-│   │   ├── context/
-│   │   ├── pages/
-│   │   ├── services/
-│   │   ├── styles/
-│   │   ├── types/
-│   │   └── utils/
-│   │
-│   ├── tests/
+│   │   ├── components/              # Layout, auth guards, common UI, operations, expenses, staff
+│   │   ├── context/                 # AuthContext, MediaContext, ThemeContext
+│   │   ├── hooks/                   # Custom React hooks (useAsyncData, etc.)
+│   │   ├── pages/                   # Lazy-loaded public & management routes
+│   │   ├── services/                # Typed API clients + single-flight JWT refresh + Cloudinary srcSet
+│   │   ├── styles/                  # Design tokens & global styles
+│   │   ├── types/                   # TypeScript API contracts
+│   │   ├── utils/                   # Booking, availability, pricing, validation, formatting helpers
+│   │   └── App.tsx                  # Route definitions with React.lazy() code splitting
+│   ├── tests/                       # 226 Node.js test-runner tests
+│   ├── .env.example                 # Frontend build-time environment variable template
 │   ├── package.json
-│   └── TypeScript/Vite configuration
-│
-├── README.md
-└── .gitignore
+│   └── vite.config.ts               # Vite proxy + manualChunks bundle splitting
+├── .github/workflows/ci.yml         # Automated frontend & backend CI pipeline
+├── docker-compose.yml               # Local PostgreSQL 16 + Redis 7 + Backend + unpaid sweep worker
+├── requirements.txt                 # Root pointer to -r backend/requirements.txt (Vercel)
+├── vercel.json                      # Vercel SPA + Python serverless + cron configuration
+├── VERCEL_DEPLOYMENT.md             # Step-by-step Vercel deployment guide
+└── README.md
 ```
 
-This is a high-level representation. Refer to the checked-out branch for the exact current directory structure.
+---
+
+## API Overview
+
+All API routes are prefixed with `/api`. Protected endpoints enforce server-side JWT or `X-Guest-Token` validation.
+
+| Blueprint | Prefix / Endpoints | Purpose |
+| :--- | :--- | :--- |
+| Health | `GET /api/health`, `GET /api/db-health` | Liveness and database connectivity probes |
+| `public` | `/api/public/*` | Branches, categories, availability, guest bookings, lookup, cancel, PDF receipt, payment order/verify/status, feedback |
+| `webhooks` | `POST /api/webhooks/payments/razorpay` | Raw-body HMAC-verified Razorpay webhook handler |
+| `auth` | `/api/auth/*` | Login, refresh, logout (blocklist), profile, manager/owner administration |
+| `bookings` | `/api/bookings/*` | Staff booking management, walk-ins, offline bookings, edits, lifecycle transitions |
+| `branches` / `rooms` / `room_categories` / `pricing` | `/api/branches/*`, `/api/rooms/*`, `/api/room-categories/*`, `/api/pricing/*` | Inventory, categories, AC/Non-AC options, pricing rules & pricing audit logs |
+| `payments` / `customers` / `feedback` | `/api/payments/*`, `/api/customers/*`, `/api/feedback/*` | Payment tracking, customer search/export, guest reviews |
+| `team` | `/api/team/*` | Branch staff records, attendance, salary payments, voids & corrections |
+| `expenses` / `finance` / `reports` | `/api/expenses/*`, `/api/finance/*`, `/api/reports/*` | Expense CRUD, private receipt streaming, branch/company/consolidated finance, P&L & exports |
+| `media` / `notifications` / `owner_settings` | `/api/media/*`, `/api/notifications/*`, `/api/owner-settings/*` | Cloudinary media management, dashboard alerts, encrypted SMTP config & test emails |
+| `internal_cron` | `GET/POST /api/internal/cron/cancel-expired-unpaid` | Secret-protected (`CRON_SECRET` Bearer) scheduled unpaid booking cleanup |
 
 ---
 
 ## Local Development Setup
 
 ### Prerequisites
-
-Install the tools required by the current project configuration:
-
-- Git
-- Node.js (v18+ / v20+ LTS recommended) and npm
-- Python 3.12 (used and verified in the development environment)
-- Access to Supabase PostgreSQL (`pg8000`) or a compatible local PostgreSQL 16 / MySQL 8 database
-- Razorpay test credentials if testing online payment workflows
+- **Git**
+- **Node.js** v18+ (v20/v22 LTS recommended) & npm
+- **Python** 3.12 or 3.13
+- **PostgreSQL / Supabase** (or local MySQL 8)
 
 ### 1. Clone the Repository
 
@@ -467,404 +251,190 @@ cd Booking_platform
 
 ```powershell
 cd backend
-py -3.12 -m venv .venv
+py -3.12 -m venv .venv          # or python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
 pip install -r requirements.txt
 Copy-Item .env.example .env
 ```
 
-Edit `backend/.env` and configure:
+Edit `backend/.env` and set a strong `SECRET_KEY` and either `DATABASE_URL` (PostgreSQL/Supabase) or `DB_*` (MySQL 8).
 
-- `SECRET_KEY`: non-placeholder random secret (`python -c "import secrets; print(secrets.token_urlsafe(48))"`).
-- Database connection:
-  - **PostgreSQL / Supabase (recommended)**: set `DATABASE_URL` (`postgresql+pg8000://USER:PASSWORD@HOST:PORT/postgres?sslmode=require`; `postgres://`, `postgresql://`, and `postgresql+psycopg://` also normalize to `pg8000` automatically), plus `DB_POOLER_MODE=auto` and `DB_SSLMODE=require`.
-  - **MySQL 8 fallback**: leave `DATABASE_URL` unset and set `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, and `DB_PASSWORD` (uses `mysql+pymysql://`). If MySQL 8 uses `caching_sha2_password` or `sha256_password`, ensure `cryptography` is installed in the environment.
-
-Apply Alembic migrations from `backend/`:
+Run migrations and start the backend:
 
 ```powershell
 flask --app run db upgrade
-```
-
-Or with standalone Alembic:
-
-```powershell
-alembic -c migrations/alembic.ini upgrade head
-```
-
-### 3. Backend Startup
-
-- **Development server** (from `backend/`):
-
-```powershell
 python run.py
 ```
 
-- **Production WSGI server** (single-process Waitress, from `backend/`, serving `app` from `run.py`):
+Verify health at `http://127.0.0.1:5000/api/health`. For local production-like serving on Windows:
 
 ```powershell
 python -m waitress --host=0.0.0.0 --port=5000 run:app
 ```
 
-Verify backend health at `GET http://127.0.0.1:5000/api/health`.
-
-### 4. Frontend Setup
+### 3. Frontend Setup
 
 Open a second terminal:
 
 ```powershell
 cd frontend
 npm install
-Copy-Item .env.example .env
-```
-
-- **Development startup** (serves `http://localhost:5173` and proxies `/api/*` to `http://127.0.0.1:5000` via `frontend/vite.config.ts`):
-
-```powershell
 npm run dev
 ```
 
-- **Production build** (emits static assets into `frontend/dist/`):
+Vite serves the app at `http://localhost:5173` and proxies `/api/*` requests directly to `http://127.0.0.1:5000` (no `frontend/.env` is needed for local dev).
+
+### Alternative: Local Docker Stack
+
+To spin up PostgreSQL 16, Redis 7, the backend container, and the unpaid-booking sweep worker together:
 
 ```powershell
-npm run build
+docker compose up --build
 ```
-
-For production/preview deployments where `/api` is hosted on a separate origin, set `VITE_API_BASE_URL` in `frontend/.env` (or your hosting build environment) before running `npm run build`.
 
 ---
 
-## Database Initialization (New Empty Database)
+## Database Bootstrap & Migrations
 
-Follow this exact order when bootstrapping a completely new database:
-
-1. **Configure database credentials & secret key** in `backend/.env` (`DATABASE_URL` or `DB_*`, plus `SECRET_KEY`) and confirm connectivity.
-2. **Apply Alembic migrations** (`flask --app run db upgrade` or `alembic -c migrations/alembic.ini upgrade head`) and verify revision `e6f4a9c21b08` (`flask --app run db current`).
-3. **Initialize the four approved branches** (`Hastinapuram` / `HGR-HYD-01`, `Panjagutta` / `HGR-HYD-02`, `Hayathnagar` / `HGR-HYD-03`, `LB Nagar` / `HGR-HYD-04`), their `Standard` (`max_occupancy = 4`) room categories, and actual room numbers per branch (for isolated local dev databases, `python seed_dev_inventory.py --inventory-file <manifest.json> --confirm` supports manifest-driven setup; never invent production room numbers/rates or use `seed_branches.py` on production).
-4. **Seed approved pricing rules**: once the four real branches and `Standard` categories exist, run the idempotent core pricing seeder:
+Current Alembic head revision: **`e6f4a9c21b08_add_ops_payroll_media_and_multi_owner_audit.py`**
 
 ```powershell
-python -c "from app import create_app; from app.extensions import db; from app.services.production_pricing_seed import seed_approved_production_pricing; app = create_app(); ctx = app.app_context(); ctx.push(); print(seed_approved_production_pricing(db.session)); db.session.commit()"
-```
-
-5. **Create the initial Owner account securely** via the Flask CLI (prompts interactively without echoing password):
-
-```powershell
-flask --app run create-owner --full-name "Hotel Owner" --email "owner@example.com" --phone "+919876543210"
-```
-
-   Branch managers can then be created through the Owner Dashboard (`Team` / `Staff`) or via `flask --app run create-branch-manager`.
-6. **Configure media storage & SMTP settings**:
-   - Set `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET` in `backend/.env`, and optionally preview/migrate local assets via `flask --app run migrate-media-cloudinary --dry-run`.
-   - Configure `SMTP_*` environment variables (or configure SMTP inside the Owner Settings dashboard).
-7. **Verify database and application health**: confirm `flask --app run db current` matches `e6f4a9c21b08`, start the app, verify `GET /api/health` (`200`) and `GET /api/public/branches` (`4` branches), and verify login.
-
----
-
-## Production Deployment & Environment Configuration
-
-Inspect `backend/.env.example`, `frontend/.env.example`, and `backend/app/__init__.py` before deploying. Keep all backend credentials server-side.
-
-### Environment Variables Matrix
-
-| Variable | Classification | Notes |
-|---|---|---|
-| `APP_ENV=production` | **Mandatory (Prod)** | Disables `DEBUG` (`FLASK_DEBUG` forced off), enforces strict `SECRET_KEY` validation, and restricts CORS to `CORS_ALLOWED_ORIGINS`. |
-| `SECRET_KEY` | **Mandatory** | Must be a non-placeholder random string of at least 32 characters (8+ distinct characters); used for Flask & JWT signing. |
-| `DATABASE_URL` | **Conditional (Required for PG/Supabase)** | Recommended for production Supabase PostgreSQL (`postgresql+pg8000://...`, SSL `require`/`verify-ca`/`verify-full`). If omitted, `DB_NAME`, `DB_USER`, and `DB_PASSWORD` are required for MySQL fallback. |
-| `CORS_ALLOWED_ORIGINS` | **Mandatory (Prod)** | Comma-separated explicit HTTPS frontend origin allowlist (wildcards `*` are rejected; defaults to localhost Vite origins only in non-production). |
-| `VITE_API_BASE_URL` | **Mandatory (Cross-origin SPA)** | Set at frontend build time (e.g., `https://api.example.com/api`). Not needed if reverse proxy serves `/api/*` under the same origin as the SPA. |
-| `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` | **Conditional** | Required for cloud hotel image uploads; keep `CLOUDINARY_API_SECRET` strictly in backend env. Falls back to local `MEDIA_UPLOAD_DIR` / public bundled assets if unset. |
-| `ONLINE_PAYMENTS_ENABLED` | **Optional / Safety Toggle** | Defaults to `false`. Must remain `false` until payment gateway & webhook verification are complete. |
-| `RAZORPAY_ENVIRONMENT`, `RAZORPAY_LIVE_MODE_APPROVED`, `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET` | **Conditional** | Required when `ONLINE_PAYMENTS_ENABLED=true`. Keep `RAZORPAY_ENVIRONMENT=test` and `RAZORPAY_LIVE_MODE_APPROVED=false` unless KYC and Live Mode are explicitly approved. |
-| `TRUSTED_PROXY_COUNT` | **Conditional (Behind Proxy)** | Default `0` (ignores `X-Forwarded-*`). Set to exact proxy hop count (e.g., `1` behind Nginx/ALB/Cloudflare) for accurate client IP rate limiting and HTTPS scheme detection. |
-
-### Reverse-Proxy & SPA Fallback Requirements
-
-- **SPA Fallback Routing**: Frontend routes (e.g. `/rooms`, `/categories/:categoryId`, `/owner/login`, `/receptionist/login`, `/manage/operations`) are client-side React Router routes. Your static host or reverse proxy must serve `frontend/dist/index.html` (`200`) for all non-file, non-`/api/*` routes.
-- **API & Proxy Headers**: Forward `/api/*` (and `/api/webhooks/payments/razorpay`) to Waitress (`run:app`), preserve `Host`, `X-Forwarded-For`, and `X-Forwarded-Proto`, and match `TRUSTED_PROXY_COUNT` to the exact hop count.
-- **Rate Limiting & Single-Process Note**: The built-in rate limiter uses an in-memory sliding window suitable for single-process Waitress; multi-worker deployments require a shared limiter backend (e.g., Redis).
-
-### Secret Management
-
-Never commit:
-
-- Real `.env` files or `.env.*` backups.
-- Database passwords, `DATABASE_URL` with real credentials, or Supabase service-role keys.
-- `CLOUDINARY_API_SECRET`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`, or SMTP passwords.
-- Database backups, private keys, JWT/access tokens, or production customer personal information.
-
----
-
-## Database and Migrations
-
-The application uses Alembic (`Flask-Migrate`) for schema management, supporting local MySQL/SQLite development/tests and PostgreSQL 16 / Supabase PostgreSQL (`17.x`) in cloud environments. Always check the target database connection and Alembic revision before migrating.
-
-### Latest Migration
-
-```text
-e6f4a9c21b08_add_ops_payroll_media_and_multi_owner_audit.py
-```
-
-Key migration commands (from `backend/`):
-
-```powershell
+cd backend
 flask --app run db heads
 flask --app run db current
 flask --app run db upgrade
 ```
 
-### Important Database Practices
+To bootstrap a brand-new database in order:
+1. Configure `DATABASE_URL` (or `DB_*`) and `SECRET_KEY` in `backend/.env`.
+2. Run `flask --app run db upgrade` and confirm revision `e6f4a9c21b08`.
+3. Create the four approved branches (`Hastinapuram`, `Panjagutta`, `Hayathnagar`, `LB Nagar`), their `Standard` (`max_occupancy = 4`) categories, and real room inventory. *(Never run `seed_branches.py` or `seed_dev_inventory.py` against production — `seed_branches.py` enforces safety blocks against non-local/production DBs.)*
+4. Seed approved production pricing rules (idempotent):
+   ```powershell
+   python -c "from app import create_app; from app.extensions import db; from app.services.production_pricing_seed import seed_approved_production_pricing; app = create_app(); ctx = app.app_context(); ctx.push(); print(seed_approved_production_pricing(db.session)); db.session.commit()"
+   ```
+5. Create the initial Owner account interactively:
+   ```powershell
+   flask --app run create-owner --full-name "Hotel Owner" --email "owner@example.com" --phone "+919876543210"
+   ```
+6. Configure Cloudinary and SMTP (via env vars or Owner Settings), then verify `GET /api/health` and `GET /api/public/branches`.
 
-1. Back up the database before applying production migrations.
-2. Review migration scripts before production execution and verify single-head continuity.
-3. Never run development seeders (`seed_dev_inventory.py`, legacy `seed_branches.py`) against production databases.
-4. Use isolated QA/test databases for destructive or integration tests.
+### Useful CLI Commands
+
+```powershell
+flask --app run cancel-expired-unpaid-bookings --dry-run
+flask --app run cancel-expired-unpaid-bookings
+flask --app run audit-phone-e164 --default-region IN
+flask --app run create-branch-manager
+flask --app run migrate-media-cloudinary --dry-run
+```
 
 ---
 
-## Testing and Quality Checks
+## Environment Configuration
 
-### Backend Testing
+Copy [backend/.env.example](backend/.env.example) → `backend/.env` and (for cross-origin frontend builds) [frontend/.env.example](frontend/.env.example) → `frontend/.env`.
 
-From `backend/`:
+| Group | Key Variables | Notes |
+| :--- | :--- | :--- |
+| **Core & Security** | `APP_ENV`, `SECRET_KEY`, `CORS_ALLOWED_ORIGINS`, `TRUSTED_PROXY_COUNT`, `AUTH_PUBLIC_REGISTRATION_ENABLED` | In `production`, `DEBUG` is forced off, weak/short `SECRET_KEY` values fail startup, and CORS rejects `*`. Set `AUTH_PUBLIC_REGISTRATION_ENABLED=false` for guest-only public sites. |
+| **Database** | `DATABASE_URL`, `DB_POOLER_MODE`, `DB_SSLMODE`, `DB_POOL_USE_NULLPOOL`, `DB_POOL_SIZE`, `DB_MAX_OVERFLOW` | Use Supabase Transaction Pooler (`:6543`) with `DB_POOL_USE_NULLPOOL=true` on serverless. MySQL 8 fallback uses `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`. |
+| **Payments** | `ONLINE_PAYMENTS_ENABLED`, `RAZORPAY_ENVIRONMENT`, `RAZORPAY_LIVE_MODE_APPROVED`, `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET` | Keep `ONLINE_PAYMENTS_ENABLED=false`, `RAZORPAY_ENVIRONMENT=test`, and `RAZORPAY_LIVE_MODE_APPROVED=false` until KYC & webhook checks pass. |
+| **Media & Receipts** | `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET`, `EXPENSE_RECEIPT_STORAGE` | Set `EXPENSE_RECEIPT_STORAGE=cloudinary` on stateless hosts (auto-enabled on Vercel when Cloudinary credentials are set). |
+| **SMTP Email** | `SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM_EMAIL`, `SMTP_FROM_NAME`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_USE_TLS`, `SMTP_USE_SSL` | Works with Brevo, Resend, Gmail (App Password), or Zoho. Can also be managed encrypted inside PostgreSQL via Owner Settings. |
+| **Serverless & Cron** | `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`, `CRON_SECRET` | Enables distributed Redis rate limiting across serverless instances and authenticates `/api/internal/cron/cancel-expired-unpaid`. |
+| **Observability** | `LOG_FORMAT`, `SENTRY_DSN`, `SENTRY_TRACES_SAMPLE_RATE` | `LOG_FORMAT=json` enables structured JSON logs with automatic secret redaction (default on `production` / Vercel). `SENTRY_DSN` is optional. |
+| **Frontend Build** | `VITE_API_BASE_URL` | Set to `/api` for same-origin Vercel rewrites, or `https://api.yourdomain.com/api` for cross-origin SPA hosting. |
 
+---
+
+## Deployment
+
+### Option 1: Complete Vercel Serverless (Configured in Repo)
+This repository ships ready-to-deploy Vercel configuration ([vercel.json](vercel.json), [api/index.py](api/index.py), [requirements.txt](requirements.txt)). See **[VERCEL_DEPLOYMENT.md](VERCEL_DEPLOYMENT.md)** for the full step-by-step setup covering:
+- Supabase Transaction Pooler (`:6543`) + `NullPool`
+- Cloudinary hotel media & authenticated expense receipts
+- Upstash Redis REST distributed rate limiting
+- SMTP email configuration (Brevo / Resend / Gmail)
+- Vercel Cron & external 3–5 min scheduler setup for `CRON_SECRET`-protected auto-cancellation
+- Razorpay webhook URL (`https://<domain>/api/webhooks/payments/razorpay`)
+
+### Option 2: Docker / Waitress Container
+Build and run [backend/Dockerfile](backend/Dockerfile) (non-root Python 3.13 + Waitress + `/api/health` `HEALTHCHECK`) behind Nginx/Caddy with `TRUSTED_PROXY_COUNT=1`, hosting `frontend/dist/` on Cloudflare Pages or the same reverse proxy with SPA fallback (`/* -> /index.html`).
+
+---
+
+## Testing & CI/CD
+
+GitHub Actions ([.github/workflows/ci.yml](.github/workflows/ci.yml)) automatically runs frontend typecheck, tests, build, and the backend `unittest` suite on every push and pull request to `main`.
+
+### Backend Tests
 ```powershell
+cd backend
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
+Set `PG_TEST_DATABASE_URL` to a disposable PostgreSQL database (never production) to also run the 7 PostgreSQL integration tests.
 
-To also execute PostgreSQL integration tests (`tests.test_postgresql_integration`, 7 tests) against an isolated local PostgreSQL instance instead of skipping them, set `PG_TEST_DATABASE_URL` to a disposable database URL (never production Supabase).
-
-### Frontend Testing & Build
-
-From `frontend/`:
-
+### Frontend Tests, Typecheck & Build
 ```powershell
-npm test
+cd frontend
 npm run typecheck
+npm test
 npm run build
 ```
 
-Verified local baseline counts:
-
-- Backend: **306 tests** (including **7** PostgreSQL 16 integration tests when `PG_TEST_DATABASE_URL` is configured).
-- Frontend: **226 tests** (`node --test tests/*.test.ts`).
-- TypeScript check (`npm run typecheck`) and production build (`npm run build`): **passed**.
-
-### Code Quality Checks
-
-From repository root:
-
-```powershell
-git diff --check
-git status -sb
-```
-
-### Manual Acceptance Checks
-
-Before release, verify the following:
-
-#### Guest Booking
-
-- [ ] Guests can browse branches and categories without logging in.
-- [ ] Public availability never exposes physical room numbers.
-- [ ] Backend room allocation works correctly.
-- [ ] Two guests cannot reserve the same inventory beyond available capacity.
-- [ ] Repeated booking requests do not create duplicate bookings.
-- [ ] Guest tokens are not exposed in URLs.
-- [ ] Booking confirmation displays the correct details.
-- [ ] Guest receipts and booking documents correspond to the correct booking.
-
-#### Receptionist and Walk-In Operations
-
-- [ ] Authorized receptionist workflows are accessible.
-- [ ] Walk-in booking creation works.
-- [ ] Room availability is validated before confirmation.
-- [ ] Booking details are displayed correctly.
-- [ ] Operational queues show the correct booking information.
-- [ ] Unsupported actions are not available to unauthorized staff.
-- [ ] Booking lifecycle actions preserve relevant history.
-
-#### Owner and Staff Administration
-
-- [ ] Owner dashboard displays company-wide information.
-- [ ] Owner invitations can be created.
-- [ ] Invitation acceptance works correctly.
-- [ ] Owner administrative actions are authorized.
-- [ ] Administrative audit records are preserved.
-- [ ] Branch managers remain restricted to their assigned branch.
-- [ ] Staff status changes are recorded correctly.
-- [ ] Salary payment corrections and void operations preserve history.
-
-#### Booking and Cancellation
-
-- [ ] Cancellation reasons remain visible in booking history.
-- [ ] Customer-, staff- and system-initiated cancellations are recorded.
-- [ ] Automatic cancellations preserve their reasons.
-- [ ] Owner and relevant branch manager can review cancellation information.
-- [ ] Booking history remains accurate after status changes.
-
-#### Payments
-
-- [ ] Razorpay test-mode order creation works.
-- [ ] Payment success and failure are handled correctly.
-- [ ] Payment retries work as configured.
-- [ ] Webhook signatures are verified.
-- [ ] Duplicate webhook events are handled safely.
-- [ ] Unpaid booking cancellation follows the approved timing rules.
-- [ ] Live payment credentials are not used in test environments.
-
-#### Finance and Reporting
-
-- [ ] Branch-wise expenses display correctly.
-- [ ] Company-wide expenses display correctly.
-- [ ] Consolidated expenses include the appropriate sources.
-- [ ] Finance filters and charts use the same selected date range and data source.
-- [ ] Demo finance data is clearly labelled.
-- [ ] Demo data is excluded from actual financial records and profit-and-loss calculations.
-
-#### Media and Communication
-
-- [ ] Media management is restricted to authorized users.
-- [ ] Cover-image and media ordering workflows work correctly.
-- [ ] SMTP configuration is handled securely.
-- [ ] Email delivery is verified using the intended environment.
-- [ ] Communication credentials are not exposed to the browser.
-
-#### Release
-
-- [ ] Backend starts successfully.
-- [ ] Frontend production build succeeds.
-- [ ] Database migrations are current.
-- [ ] All four branches have correct information.
-- [ ] Owner and branch-manager permissions are verified using separate accounts.
-- [ ] Production hosting and HTTPS work correctly.
+**Verified Baseline**
+- Backend: **317 tests** (including observability, Vercel serverless readiness, concurrency, migrations, RBAC, receipts, payroll, and optional 7 PostgreSQL integration tests).
+- Frontend: **226 tests** (`node --test tests/*.test.ts`), **0** TypeScript errors, **0** Vite chunk-size warnings.
+- Frontend production bundle: **383.88 kB** minified (**113.38 kB** gzip) initial JS on `/` (`index` + `react-vendor` + `ui-icons`); management portals load on demand.
 
 ---
 
-## Security and Data Protection
+## Security & Observability
 
-Security must be enforced across both frontend and backend.
-
-Important requirements:
-
-- Enforce authorization on every protected backend endpoint.
-- Keep database credentials and payment secrets server-side.
-- Never expose privileged database credentials to the browser.
-- Use HTTPS in production.
-- Use secure application and session secrets.
-- Validate and normalize user input on the backend.
-- Apply rate limiting to sensitive public endpoints and authentication flows.
-- Avoid placing guest personal information or authentication tokens in URLs.
-- Protect staff and owner authentication workflows.
-- Restrict database access using least-privilege credentials.
-- Preserve audit records for sensitive administrative operations.
-- Maintain cancellation and payroll audit history.
-- Separate development, QA and production credentials.
-- Avoid logging secrets, authentication tokens or sensitive customer information.
-- Verify CORS configuration against approved origins.
-- Protect payment webhook endpoints and verify webhook signatures.
+- **Authentication & Sessions**: Short-lived JWT access tokens (15 min) + refresh tokens (7 days) with `TokenBlocklist` and per-user `token_version` revocation.
+- **Guest Privacy**: Guest sessions use signed `X-Guest-Token` headers (never URL query parameters); idempotency keys contain no PII.
+- **Payment Integrity**: Server-side pricing computation, raw-body Razorpay HMAC verification, webhook deduplication, and strict test/live key environment guards.
+- **HTTP Hardening**: Explicit CORS allowlist (no `*`), `ProxyFix` hop configuration, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`, CSP `default-src 'none'`, and HSTS in production over HTTPS.
+- **Uploads**: Extension, size, and magic-byte validation on both hotel media and expense receipts.
+- **Request Tracing & Logging**: Every response includes an `X-Request-ID` header (validated/propagated or auto-generated). Structured JSON logs automatically redact passwords, tokens, API keys, and payment secrets.
+- **Never Commit**: Real `.env` files, `DATABASE_URL` credentials, `SECRET_KEY`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`, `CLOUDINARY_API_SECRET`, `UPSTASH_REDIS_REST_TOKEN`, `SMTP_PASSWORD`, `CRON_SECRET`, or database backups.
 
 ---
 
-## Deployment Checklist
+## Pre-Launch Checklist
 
-Complete the following before production launch.
-
-### Infrastructure and Database
-
-- [ ] Confirm production frontend hosting.
-- [ ] Confirm production backend hosting.
-- [ ] Confirm the production Supabase project.
-- [ ] Obtain and verify production database connection details.
-- [ ] Configure restricted database credentials.
-- [ ] Confirm database network access.
-- [ ] Take a production database backup.
-- [ ] Review pending Alembic migrations.
-- [ ] Apply migrations in the correct order.
-- [ ] Verify the final migration revision.
-
-### Application Configuration
-
-- [ ] Configure production environment variables.
-- [ ] Configure secure application/session secrets.
-- [ ] Configure approved production CORS origins.
-- [ ] Configure HTTPS.
-- [ ] Verify frontend and backend API connectivity.
-- [ ] Verify production logging and error handling.
-
-### Payments and Communication
-
-- [ ] Complete Razorpay test-mode acceptance checks.
-- [ ] Configure Razorpay live credentials only when ready.
-- [ ] Register the production webhook URL.
-- [ ] Configure the production webhook secret.
-- [ ] Verify payment signature handling.
-- [ ] Test payment success, failure and retry workflows.
-- [ ] Verify automatic unpaid-booking cancellation.
-- [ ] Configure production SMTP settings.
-- [ ] Test invitation and notification email delivery.
-
-### Business Workflows
-
-- [ ] Verify all four branches.
-- [ ] Verify room inventory and categories.
-- [ ] Verify approved prices and promotional rules.
-- [ ] Verify guest booking and confirmation.
-- [ ] Verify walk-in booking and receptionist workflows.
-- [ ] Verify owner and multi-owner administration.
-- [ ] Verify branch-manager permissions.
-- [ ] Verify staff and payroll operations.
-- [ ] Verify cancellation history and audit records.
-- [ ] Verify guest receipts and booking documents.
-- [ ] Verify branch-wise and consolidated finance.
-- [ ] Confirm demo finance data is separated from actual transactions.
-
-### Final Release
-
-- [ ] Run backend regression tests.
-- [ ] Run frontend tests.
-- [ ] Run TypeScript checks.
-- [ ] Run frontend production build.
-- [ ] Perform end-to-end browser testing.
-- [ ] Confirm database backup and recovery procedures.
-- [ ] Confirm monitoring and incident response arrangements.
+- [ ] Provision production Supabase PostgreSQL (`ap-south-1`), run `flask --app run db upgrade`, and verify head `e6f4a9c21b08`.
+- [ ] Configure the four real branches, room categories, physical room inventory, and approved pricing rules.
+- [ ] Create the initial Owner account via `flask --app run create-owner`.
+- [ ] Set all production environment variables (`APP_ENV=production`, strong `SECRET_KEY`, `CORS_ALLOWED_ORIGINS`, `TRUSTED_PROXY_COUNT`, `AUTH_PUBLIC_REGISTRATION_ENABLED=false`).
+- [ ] Configure Cloudinary credentials and verify hotel photo + private expense receipt upload/download.
+- [ ] Configure Upstash Redis REST credentials (for multi-instance/serverless rate limiting).
+- [ ] Configure SMTP and verify test email + owner invitation delivery end-to-end.
+- [ ] Complete Razorpay **test-mode** checkout, retry, failure, and duplicate-webhook tests before flipping `RAZORPAY_ENVIRONMENT=live` and `RAZORPAY_LIVE_MODE_APPROVED=true`.
+- [ ] Configure `CRON_SECRET` and schedule `/api/internal/cron/cancel-expired-unpaid` every 3–5 minutes.
+- [ ] Verify RBAC isolation using separate Owner and Branch Manager accounts in production.
+- [ ] Enable HTTPS, custom domain DNS, database backups, and optional `SENTRY_DSN` error tracking.
 
 ---
 
-## Known Setup Dependencies and Pending Verification
+## Additional Documentation
 
-The presence of application code does not automatically confirm that every external integration is production-ready.
-
-The following must be verified in the target deployment:
-
-1. Production Supabase project connection details, credentials, network access and database migration state.
-2. Production frontend and backend hosting configuration.
-3. Domain, HTTPS and environment-variable configuration.
-4. Razorpay live activation, production webhook endpoint and payment verification.
-5. Scheduled execution for unpaid-booking automatic cancellation.
-6. Production SMTP configuration and email delivery.
-7. Final browser-level verification of guest, receptionist, branch-manager, owner and finance workflows.
-8. Production database backup and recovery procedures.
-9. Exact local startup commands and environment variable names from the checked-in configuration.
-
-Do not assume that a feature is production-ready solely because its source code or automated tests exist.
+- [VERCEL_DEPLOYMENT.md](VERCEL_DEPLOYMENT.md) — Step-by-step complete Vercel serverless deployment guide.
+- [documentation/HotelHGrand_Payment_Business_Rules_Stage_5B_2C_4A.md](documentation/HotelHGrand_Payment_Business_Rules_Stage_5B_2C_4A.md) — Approved payment business rules.
+- [documentation/HotelHGrand_Payment_Gateway_Architecture_Stage_5B_2C_4B_1.md](documentation/HotelHGrand_Payment_Gateway_Architecture_Stage_5B_2C_4B_1.md) — Payment gateway architecture specification.
+- [documentation/HotelHGrand_Payment_Gateway_Business_Decisions_Stage_5B_2C_4B_2.md](documentation/HotelHGrand_Payment_Gateway_Business_Decisions_Stage_5B_2C_4B_2.md) — Approved payment retry and gateway decisions.
+- [documentation/HotelHGrand_Dev_Inventory_Seeder_Safety.md](documentation/HotelHGrand_Dev_Inventory_Seeder_Safety.md) — Safety rules for local dev inventory seeding.
 
 ---
 
 ## Repository
 
-**GitHub Repository:**
+- **GitHub:** https://github.com/hotelhgrand/Booking_platform
+- **Default Branch:** `main`
+- **Project:** HotelHGrand (HR Grand)
 
-https://github.com/hotelhgrand/Booking_platform
-
-**Default Branch:** `main`
-
-**Project:** HotelHGrand (HR Grand)
-
-**Development:** Active
-
----
-
-*HotelHGrand — Hotel Booking, Front-Desk Operations and Business Management Platform.*
+<div align="center">
+  <sub>Built for reliable multi-branch hospitality booking, front-desk operations, and financial governance.</sub>
+</div>
