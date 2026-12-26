@@ -1,6 +1,8 @@
+import os
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from flask import Flask
 from sqlalchemy import event
@@ -12,7 +14,7 @@ if str(BACKEND_DIR) not in sys.path:
 
 from app.extensions import db
 from app.models import Booking, Branch, Payment, Room, RoomCategory, User
-from seed_branches import SAMPLE_BRANCHES, seed_branches
+from seed_branches import SAMPLE_BRANCHES, main as seed_branches_main, seed_branches
 
 
 @event.listens_for(Engine, "connect")
@@ -66,6 +68,21 @@ class TestSeedBranches(unittest.TestCase):
         # Verify no unrelated entities were created
         for model_cls in (User, RoomCategory, Room, Booking, Payment):
             self.assertEqual(db.session.execute(db.select(model_cls)).scalars().all(), [])
+
+    def test_seed_branches_blocks_production_and_remote_databases(self):
+        self.assertEqual(seed_branches_main([]), 1)
+        self.app.config["TESTING"] = False
+        self.app.config["SQLALCHEMY_DATABASE_URI"] = (
+            "postgresql+pg8000://postgres:secret@aws-1-ap-southeast-1.pooler.supabase.com:5432/postgres"
+        )
+        with mock.patch.dict(os.environ, {"APP_ENV": "development"}, clear=False):
+            with self.assertRaises(RuntimeError):
+                seed_branches()
+
+        self.app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///:memory:"
+        with mock.patch.dict(os.environ, {"APP_ENV": "production"}, clear=False):
+            with self.assertRaises(RuntimeError):
+                seed_branches()
 
 
 if __name__ == "__main__":

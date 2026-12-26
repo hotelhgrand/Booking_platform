@@ -1,5 +1,17 @@
+"""Legacy development-only sample branch seeder.
+
+WARNING: SAMPLE_BRANCHES contains historical sample locations and MUST NEVER
+be run against production or staging databases. Approved production branches
+are Hastinapuram, Panjagutta, Hayathnagar, and LB Nagar.
+"""
+
+import argparse
+import os
 import sys
 from pathlib import Path
+
+from flask import current_app
+from sqlalchemy.engine.url import make_url
 
 BACKEND_DIR = Path(__file__).resolve().parent
 if str(BACKEND_DIR) not in sys.path:
@@ -8,6 +20,9 @@ if str(BACKEND_DIR) not in sys.path:
 from app import create_app
 from app.extensions import db
 from app.models import Branch
+
+_ALLOWED_LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_BLOCKED_ENVS = frozenset({"production", "prod", "staging"})
 
 SAMPLE_BRANCHES = (
     {
@@ -61,8 +76,43 @@ SAMPLE_BRANCHES = (
 )
 
 
+def _assert_local_development_database() -> None:
+    """Block execution against production, staging, or non-local databases."""
+    is_testing = bool(current_app.config.get("TESTING", False))
+    env_name = (
+        str(
+            os.getenv("APP_ENV")
+            or os.getenv("FLASK_ENV")
+            or current_app.config.get("APP_ENV")
+            or "development"
+        )
+        .strip()
+        .lower()
+    )
+    if not is_testing and env_name in _BLOCKED_ENVS:
+        raise RuntimeError(
+            f"Refusing to run legacy seed_branches.py in {env_name!r} environment."
+        )
+
+    raw_uri = str(current_app.config.get("SQLALCHEMY_DATABASE_URI") or "").strip()
+    if not raw_uri:
+        raise RuntimeError("SQLALCHEMY_DATABASE_URI is not configured.")
+    parsed = make_url(raw_uri)
+    backend_name = (parsed.get_backend_name() or "").lower()
+    db_name = (parsed.database or "").strip().lower()
+    if "prod" in db_name:
+        raise RuntimeError("Refusing to run against a database whose name references 'prod'.")
+    if backend_name != "sqlite":
+        host = (parsed.host or "").strip().strip("[]").lower()
+        if host not in _ALLOWED_LOCAL_HOSTS:
+            raise RuntimeError(
+                f"Refusing to run legacy seed_branches.py against non-local host {host!r}."
+            )
+
+
 def seed_branches() -> dict[str, int]:
-    """Idempotently seed the four sample HotelHGrand branches using ORM."""
+    """Idempotently seed legacy sample HotelHGrand branches into a local/test DB only."""
+    _assert_local_development_database()
     created_count = 0
     existing_count = 0
 
@@ -109,12 +159,29 @@ def seed_branches() -> dict[str, int]:
     return {"created": created_count, "existing": existing_count}
 
 
-def main() -> None:
-    """Create the Flask app context and execute branch seeding."""
+def main(argv: list[str] | None = None) -> int:
+    """Create the Flask app context and execute legacy sample branch seeding when explicitly confirmed."""
+    parser = argparse.ArgumentParser(
+        description="Legacy development-only sample branch seeder (never run on production)."
+    )
+    parser.add_argument(
+        "--confirm",
+        action="store_true",
+        help="Confirm seeding legacy sample branches into the local development database.",
+    )
+    args = parser.parse_args(argv)
+    if not args.confirm:
+        print(
+            "Refusing to seed legacy sample branches without --confirm. "
+            "Never run this script against production or real HotelHGrand branches."
+        )
+        return 1
+
     app = create_app()
     with app.app_context():
         seed_branches()
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

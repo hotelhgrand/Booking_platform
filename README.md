@@ -451,328 +451,215 @@ This is a high-level representation. Refer to the checked-out branch for the exa
 Install the tools required by the current project configuration:
 
 - Git
-- Node.js and npm
-- Python 3.12 (used in the development environment)
-- Access to the configured PostgreSQL/Supabase database or a compatible local development database
-- Razorpay test credentials if testing payment workflows
+- Node.js (v18+ / v20+ LTS recommended) and npm
+- Python 3.12 (used and verified in the development environment)
+- Access to Supabase PostgreSQL (`pg8000`) or a compatible local PostgreSQL 16 / MySQL 8 database
+- Razorpay test credentials if testing online payment workflows
 
 ### 1. Clone the Repository
 
 ```powershell
 git clone https://github.com/hotelhgrand/Booking_platform.git
-
 cd Booking_platform
 ```
 
-### 2. Set Up the Backend
-
-From the repository root:
+### 2. Backend Setup
 
 ```powershell
 cd backend
-
 py -3.12 -m venv .venv
-
 .\.venv\Scripts\Activate.ps1
-
 python -m pip install --upgrade pip
-```
-
-Install backend dependencies using the dependency file present in the repository.
-
-For a project containing `requirements.txt`:
-
-```powershell
 pip install -r requirements.txt
+Copy-Item .env.example .env
 ```
 
-Configure local backend environment variables using the appropriate example environment file.
+Edit `backend/.env` and configure:
 
-Do not copy production secrets into source control.
+- `SECRET_KEY`: non-placeholder random secret (`python -c "import secrets; print(secrets.token_urlsafe(48))"`).
+- Database connection:
+  - **PostgreSQL / Supabase (recommended)**: set `DATABASE_URL` (`postgresql+pg8000://USER:PASSWORD@HOST:PORT/postgres?sslmode=require`; `postgres://`, `postgresql://`, and `postgresql+psycopg://` also normalize to `pg8000` automatically), plus `DB_POOLER_MODE=auto` and `DB_SSLMODE=require`.
+  - **MySQL 8 fallback**: leave `DATABASE_URL` unset and set `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, and `DB_PASSWORD` (uses `mysql+pymysql://`). If MySQL 8 uses `caching_sha2_password` or `sha256_password`, ensure `cryptography` is installed in the environment.
 
-### 3. Configure the Database
-
-Confirm that the backend is configured for the intended development database.
-
-Check:
-
-- Database connection URL.
-- Database credentials.
-- Database connectivity.
-- Alembic configuration.
-- Current database migration state.
-
-Apply migrations using the configured Alembic setup:
+Apply Alembic migrations from `backend/`:
 
 ```powershell
-flask db upgrade
+flask --app run db upgrade
 ```
 
-If the project uses the standalone Alembic entry point, use the configured command instead:
+Or with standalone Alembic:
 
 ```powershell
-alembic upgrade head
+alembic -c migrations/alembic.ini upgrade head
 ```
 
-Verify the migration head before proceeding.
+### 3. Backend Startup
 
-### 4. Start the Backend
+- **Development server** (from `backend/`):
 
-Use the backend startup command defined by the current application configuration.
+```powershell
+python run.py
+```
 
-The Windows development environment has used Waitress for backend serving.
+- **Production WSGI server** (single-process Waitress, from `backend/`, serving `app` from `run.py`):
 
-Do not assume a particular module name or port without checking the current application startup configuration.
+```powershell
+python -m waitress --host=0.0.0.0 --port=5000 run:app
+```
 
-### 5. Set Up the Frontend
+Verify backend health at `GET http://127.0.0.1:5000/api/health`.
 
-Open a second PowerShell terminal:
+### 4. Frontend Setup
+
+Open a second terminal:
 
 ```powershell
 cd frontend
-
 npm install
+Copy-Item .env.example .env
 ```
 
-Start the frontend using the script defined in `frontend/package.json`.
-
-For a Vite-based development setup:
+- **Development startup** (serves `http://localhost:5173` and proxies `/api/*` to `http://127.0.0.1:5000` via `frontend/vite.config.ts`):
 
 ```powershell
 npm run dev
 ```
 
-Use the actual scripts in `package.json` if they differ.
-
-### 6. Connect Frontend and Backend
-
-Configure the frontend API base URL using the environment variable expected by the current frontend API client.
-
-Verify:
-
-- Backend is reachable from the browser.
-- CORS allows the intended frontend origin.
-- API requests use the correct backend URL.
-- Database credentials remain server-side.
-- Payment secrets are never exposed to the frontend.
-- Guest and staff authentication work against the intended development database.
-
----
-
-## Environment Configuration
-
-Environment variable names may differ between development and production.
-
-Always check:
-
-- Backend configuration and settings modules.
-- Backend environment example files.
-- Frontend API configuration.
-- Payment service configuration.
-- Database migration configuration.
-
-Typical configuration areas include:
-
-| Configuration | Purpose |
-|---|---|
-| Database URL | PostgreSQL/Supabase connection |
-| Application secret | Session and token security |
-| CORS origins | Approved frontend origins |
-| Environment mode | Development, test or production |
-| Razorpay key ID | Payment provider configuration |
-| Razorpay key secret | Backend payment authentication |
-| Razorpay webhook secret | Payment webhook verification |
-| Frontend API URL | Backend API base URL |
-| SMTP settings | Email delivery configuration |
-
-### Secret Management
-
-Never commit:
-
-- Real `.env` files.
-- Database passwords.
-- Supabase service-role keys.
-- Razorpay key secrets.
-- Razorpay webhook secrets.
-- SMTP passwords.
-- Private keys.
-- Access tokens.
-- Customer personal information.
-
-Keep only safe placeholder values in example environment files.
-
----
-
-## Database and Migrations
-
-The application uses Alembic for database schema management.
-
-The project has included local MySQL development and migration work, with Supabase PostgreSQL as the cloud database target.
-
-The current production database connection, credentials and migration state must be verified before production deployment.
-
-### Database Areas
-
-The database supports application areas including:
-
-- Branches.
-- Room inventory.
-- Room categories.
-- Branch pricing rules.
-- Pricing audit history.
-- Bookings.
-- Payments and payment attempts.
-- Customers.
-- Customer feedback.
-- Notifications.
-- Expenses.
-- Staff records.
-- Payroll records.
-- Hotel media assets.
-- Owner administration.
-- Owner invitations.
-- Administrative audit logs.
-- SMTP settings.
-
-### Latest Migration
-
-The latest documented migration is:
-
-```text
-e6f4a9c21b08_add_ops_payroll_media_and_multi_owner_audit.py
-```
-
-This migration includes schema updates related to:
-
-- Booking no-show audit information.
-- Branch staff employment and deactivation information.
-- Salary payment void and correction information.
-- Hotel media cover and sorting metadata.
-- Owner invitations.
-- Administrative audit logs.
-- SMTP settings.
-
-The migration is part of the Alembic migration history.
-
-### Migration Commands
-
-Check the current migration heads:
-
-```powershell
-flask db heads
-```
-
-Check the current database migration revision:
-
-```powershell
-flask db current
-```
-
-Apply pending migrations:
-
-```powershell
-flask db upgrade
-```
-
-### Important Database Practices
-
-1. Back up the database before applying production migrations.
-2. Review migration scripts before production execution.
-3. Apply migrations in the correct order.
-4. Verify the Alembic head after migration.
-5. Keep production credentials outside Git.
-6. Do not run destructive cleanup scripts against production data.
-7. Use a separate QA/test database for destructive or repeatable tests.
-8. Verify existing business data after schema upgrades.
-9. Confirm foreign-key relationships and audit history are preserved.
-10. Test migrations against the intended database engine before production deployment.
-
----
-
-## Testing and Quality Checks
-
-The project includes backend and frontend automated tests.
-
-### Backend Testing
-
-The backend uses Python `unittest`.
-
-Run the complete backend test suite from the backend directory:
-
-```powershell
-cd backend
-
-python -m unittest discover -s tests -v
-```
-
-The backend test coverage includes workflows such as:
-
-- API hardening.
-- Availability validation.
-- Guest booking.
-- Booking notifications.
-- Booking lifecycle.
-- Database migrations.
-- Operational upgrades.
-- Guest receipt documents.
-- Owner administration.
-- Multi-owner workflows.
-- Receptionist portal.
-- Walk-in booking.
-
-A previously completed regression run reported:
-
-```text
-Ran 299 tests
-
-OK (skipped=7)
-```
-
-This is a historical verification result, not a guarantee that all future changes remain passing. Run the suite against the current code before release.
-
-### Frontend Testing
-
-From the frontend directory:
-
-```powershell
-cd frontend
-
-npm test
-```
-
-Run the TypeScript check:
-
-```powershell
-npm run typecheck
-```
-
-Run the production build:
+- **Production build** (emits static assets into `frontend/dist/`):
 
 ```powershell
 npm run build
 ```
 
-Check available scripts if names differ:
+For production/preview deployments where `/api` is hosted on a separate origin, set `VITE_API_BASE_URL` in `frontend/.env` (or your hosting build environment) before running `npm run build`.
+
+---
+
+## Database Initialization (New Empty Database)
+
+Follow this exact order when bootstrapping a completely new database:
+
+1. **Configure database credentials & secret key** in `backend/.env` (`DATABASE_URL` or `DB_*`, plus `SECRET_KEY`) and confirm connectivity.
+2. **Apply Alembic migrations** (`flask --app run db upgrade` or `alembic -c migrations/alembic.ini upgrade head`) and verify revision `e6f4a9c21b08` (`flask --app run db current`).
+3. **Initialize the four approved branches** (`Hastinapuram` / `HGR-HYD-01`, `Panjagutta` / `HGR-HYD-02`, `Hayathnagar` / `HGR-HYD-03`, `LB Nagar` / `HGR-HYD-04`), their `Standard` (`max_occupancy = 4`) room categories, and actual room numbers per branch (for isolated local dev databases, `python seed_dev_inventory.py --inventory-file <manifest.json> --confirm` supports manifest-driven setup; never invent production room numbers/rates or use `seed_branches.py` on production).
+4. **Seed approved pricing rules**: once the four real branches and `Standard` categories exist, run the idempotent core pricing seeder:
 
 ```powershell
-npm run
+python -c "from app import create_app; from app.extensions import db; from app.services.production_pricing_seed import seed_approved_production_pricing; app = create_app(); ctx = app.app_context(); ctx.push(); print(seed_approved_production_pricing(db.session)); db.session.commit()"
 ```
+
+5. **Create the initial Owner account securely** via the Flask CLI (prompts interactively without echoing password):
+
+```powershell
+flask --app run create-owner --full-name "Hotel Owner" --email "owner@example.com" --phone "+919876543210"
+```
+
+   Branch managers can then be created through the Owner Dashboard (`Team` / `Staff`) or via `flask --app run create-branch-manager`.
+6. **Configure media storage & SMTP settings**:
+   - Set `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET` in `backend/.env`, and optionally preview/migrate local assets via `flask --app run migrate-media-cloudinary --dry-run`.
+   - Configure `SMTP_*` environment variables (or configure SMTP inside the Owner Settings dashboard).
+7. **Verify database and application health**: confirm `flask --app run db current` matches `e6f4a9c21b08`, start the app, verify `GET /api/health` (`200`) and `GET /api/public/branches` (`4` branches), and verify login.
+
+---
+
+## Production Deployment & Environment Configuration
+
+Inspect `backend/.env.example`, `frontend/.env.example`, and `backend/app/__init__.py` before deploying. Keep all backend credentials server-side.
+
+### Environment Variables Matrix
+
+| Variable | Classification | Notes |
+|---|---|---|
+| `APP_ENV=production` | **Mandatory (Prod)** | Disables `DEBUG` (`FLASK_DEBUG` forced off), enforces strict `SECRET_KEY` validation, and restricts CORS to `CORS_ALLOWED_ORIGINS`. |
+| `SECRET_KEY` | **Mandatory** | Must be a non-placeholder random string of at least 32 characters (8+ distinct characters); used for Flask & JWT signing. |
+| `DATABASE_URL` | **Conditional (Required for PG/Supabase)** | Recommended for production Supabase PostgreSQL (`postgresql+pg8000://...`, SSL `require`/`verify-ca`/`verify-full`). If omitted, `DB_NAME`, `DB_USER`, and `DB_PASSWORD` are required for MySQL fallback. |
+| `CORS_ALLOWED_ORIGINS` | **Mandatory (Prod)** | Comma-separated explicit HTTPS frontend origin allowlist (wildcards `*` are rejected; defaults to localhost Vite origins only in non-production). |
+| `VITE_API_BASE_URL` | **Mandatory (Cross-origin SPA)** | Set at frontend build time (e.g., `https://api.example.com/api`). Not needed if reverse proxy serves `/api/*` under the same origin as the SPA. |
+| `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` | **Conditional** | Required for cloud hotel image uploads; keep `CLOUDINARY_API_SECRET` strictly in backend env. Falls back to local `MEDIA_UPLOAD_DIR` / public bundled assets if unset. |
+| `ONLINE_PAYMENTS_ENABLED` | **Optional / Safety Toggle** | Defaults to `false`. Must remain `false` until payment gateway & webhook verification are complete. |
+| `RAZORPAY_ENVIRONMENT`, `RAZORPAY_LIVE_MODE_APPROVED`, `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET` | **Conditional** | Required when `ONLINE_PAYMENTS_ENABLED=true`. Keep `RAZORPAY_ENVIRONMENT=test` and `RAZORPAY_LIVE_MODE_APPROVED=false` unless KYC and Live Mode are explicitly approved. |
+| `TRUSTED_PROXY_COUNT` | **Conditional (Behind Proxy)** | Default `0` (ignores `X-Forwarded-*`). Set to exact proxy hop count (e.g., `1` behind Nginx/ALB/Cloudflare) for accurate client IP rate limiting and HTTPS scheme detection. |
+
+### Reverse-Proxy & SPA Fallback Requirements
+
+- **SPA Fallback Routing**: Frontend routes (e.g. `/rooms`, `/categories/:categoryId`, `/owner/login`, `/receptionist/login`, `/manage/operations`) are client-side React Router routes. Your static host or reverse proxy must serve `frontend/dist/index.html` (`200`) for all non-file, non-`/api/*` routes.
+- **API & Proxy Headers**: Forward `/api/*` (and `/api/webhooks/payments/razorpay`) to Waitress (`run:app`), preserve `Host`, `X-Forwarded-For`, and `X-Forwarded-Proto`, and match `TRUSTED_PROXY_COUNT` to the exact hop count.
+- **Rate Limiting & Single-Process Note**: The built-in rate limiter uses an in-memory sliding window suitable for single-process Waitress; multi-worker deployments require a shared limiter backend (e.g., Redis).
+
+### Secret Management
+
+Never commit:
+
+- Real `.env` files or `.env.*` backups.
+- Database passwords, `DATABASE_URL` with real credentials, or Supabase service-role keys.
+- `CLOUDINARY_API_SECRET`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`, or SMTP passwords.
+- Database backups, private keys, JWT/access tokens, or production customer personal information.
+
+---
+
+## Database and Migrations
+
+The application uses Alembic (`Flask-Migrate`) for schema management, supporting local MySQL/SQLite development/tests and PostgreSQL 16 / Supabase PostgreSQL (`17.x`) in cloud environments. Always check the target database connection and Alembic revision before migrating.
+
+### Latest Migration
+
+```text
+e6f4a9c21b08_add_ops_payroll_media_and_multi_owner_audit.py
+```
+
+Key migration commands (from `backend/`):
+
+```powershell
+flask --app run db heads
+flask --app run db current
+flask --app run db upgrade
+```
+
+### Important Database Practices
+
+1. Back up the database before applying production migrations.
+2. Review migration scripts before production execution and verify single-head continuity.
+3. Never run development seeders (`seed_dev_inventory.py`, legacy `seed_branches.py`) against production databases.
+4. Use isolated QA/test databases for destructive or integration tests.
+
+---
+
+## Testing and Quality Checks
+
+### Backend Testing
+
+From `backend/`:
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+```
+
+To also execute PostgreSQL integration tests (`tests.test_postgresql_integration`, 7 tests) against an isolated local PostgreSQL instance instead of skipping them, set `PG_TEST_DATABASE_URL` to a disposable database URL (never production Supabase).
+
+### Frontend Testing & Build
+
+From `frontend/`:
+
+```powershell
+npm test
+npm run typecheck
+npm run build
+```
+
+Verified local baseline counts:
+
+- Backend: **306 tests** (including **7** PostgreSQL 16 integration tests when `PG_TEST_DATABASE_URL` is configured).
+- Frontend: **226 tests** (`node --test tests/*.test.ts`).
+- TypeScript check (`npm run typecheck`) and production build (`npm run build`): **passed**.
 
 ### Code Quality Checks
 
-From the repository root:
+From repository root:
 
 ```powershell
 git diff --check
+git status -sb
 ```
-
-Before committing:
-
-```powershell
-git status
-```
-
-Review all staged files and ensure no secrets, database backups, virtual environments or generated build files are included.
 
 ### Manual Acceptance Checks
 
