@@ -1047,6 +1047,15 @@ export function formatGuestBookingApiError(
       return error.message || "This room is currently unavailable for online booking.";
     case "guest_contact_unavailable":
       return "Unable to proceed with the provided contact details. Please verify your name, email address, and phone number or contact the hotel front desk.";
+    case "conflict":
+      return "We could not complete your reservation due to a temporary booking conflict. Please review your details and try again.";
+    case "category_not_found":
+    case "branch_not_found":
+    case "room_not_found":
+      return "The selected branch or room category is no longer available. Please refresh the page and choose another option.";
+    case "branch_inactive":
+    case "category_inactive":
+      return "The selected branch or room category is currently unavailable for online booking.";
     case "rate_limit_exceeded": {
       if (typeof error.retryAfterSeconds === "number" && error.retryAfterSeconds > 0) {
         return `Too many booking attempts. Please wait ${formatRetryWaitPeriod(error.retryAfterSeconds)} and try again.`;

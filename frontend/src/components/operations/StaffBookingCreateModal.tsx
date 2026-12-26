@@ -15,6 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
+import { ApiError } from "../../services/api.ts";
 import {
   fetchStaffAvailability,
   fetchStaffCategories,
@@ -1605,15 +1606,14 @@ export function StaffBookingCreateModalView({
                         if (!ciIso) return;
                         const ciMs = Date.parse(ciIso);
                         if (!Number.isFinite(ciMs)) return;
-                        if (hrs === 24) {
-                          onFieldChange("bookingType", "full_day");
-                        } else if (form.bookingType !== "hourly") {
-                          onFieldChange("bookingType", "hourly");
-                        }
+                        const nextType: BookingType = hrs === 24 ? "full_day" : "hourly";
                         const coLocal = isoToPropertyDateTimeLocal(
                           new Date(ciMs + hrs * HOUR_MS).toISOString()
                         );
-                        if (coLocal) {
+                        if (nextType !== form.bookingType) {
+                          onFieldChange("bookingType", nextType);
+                        }
+                        if (coLocal && coLocal !== form.checkOutLocal) {
                           onFieldChange("checkOutLocal", coLocal);
                         }
                       }}
@@ -2318,8 +2318,11 @@ export function StaffBookingCreateModal(props: StaffBookingCreateModalProps) {
   const walkInInFlightRef = useRef<boolean>(false);
   const categoryAbortRef = useRef<AbortController | null>(null);
   const categorySeqRef = useRef<number>(0);
+  const categoryCacheRef = useRef<Map<number, RoomCategory[]>>(new Map());
   const availAbortRef = useRef<AbortController | null>(null);
   const availSeqRef = useRef<number>(0);
+  const availabilityCacheRef = useRef<Map<string, PublicAvailabilityResponse>>(new Map());
+  const immediateAvailabilityNextRef = useRef<boolean>(false);
   const submitInFlightRef = useRef<boolean>(false);
   const attemptIdempotencyKeyRef = useRef<{ signature: string; key: string } | null>(null);
 
@@ -2416,6 +2419,8 @@ export function StaffBookingCreateModal(props: StaffBookingCreateModalProps) {
       setAvailabilityError(null);
       setAvailabilityConflictInvalidated(false);
       setAvailabilitySnapshot(null);
+      availabilityCacheRef.current.clear();
+      immediateAvailabilityNextRef.current = true;
       setShowValidationErrors(false);
       setLocalSubmitting(false);
       submitInFlightRef.current = false;
@@ -2423,6 +2428,8 @@ export function StaffBookingCreateModal(props: StaffBookingCreateModalProps) {
       attemptIdempotencyKeyRef.current = null;
     } else if (!isOpen) {
       attemptIdempotencyKeyRef.current = null;
+      availabilityCacheRef.current.clear();
+      immediateAvailabilityNextRef.current = false;
       searchAbortRef.current?.abort();
       categoryAbortRef.current?.abort();
       availAbortRef.current?.abort();
@@ -2443,6 +2450,7 @@ export function StaffBookingCreateModal(props: StaffBookingCreateModalProps) {
     }
     availAbortRef.current?.abort();
     availSeqRef.current += 1;
+    availabilityCacheRef.current.clear();
     setAvailabilityChecking(false);
     setAvailabilityError(null);
     setAvailabilitySnapshot(null);
@@ -2501,6 +2509,13 @@ export function StaffBookingCreateModal(props: StaffBookingCreateModalProps) {
         setCategoriesError(null);
         return;
       }
+      const cached = categoryCacheRef.current.get(branchId);
+      if (cached) {
+        setFetchedCategories(cached);
+        setCategoriesLoading(false);
+        setCategoriesError(null);
+        return;
+      }
       categoryAbortRef.current?.abort();
       const controller = new AbortController();
       categoryAbortRef.current = controller;
@@ -2518,7 +2533,9 @@ export function StaffBookingCreateModal(props: StaffBookingCreateModalProps) {
           if (controller.signal.aborted || seq !== categorySeqRef.current) {
             return;
           }
-          setFetchedCategories(cats.filter((cat) => cat.branch_id === branchId && cat.is_active));
+          const activeCats = cats.filter((cat) => cat.branch_id === branchId && cat.is_active);
+          categoryCacheRef.current.set(branchId, activeCats);
+          setFetchedCategories(activeCats);
           setCategoriesLoading(false);
         })
         .catch((err: unknown) => {
@@ -2634,39 +2651,38 @@ export function StaffBookingCreateModal(props: StaffBookingCreateModalProps) {
     };
   }, [isOpen, selectedCustomer, customerSearchQuery, runCustomerSearch]);
 
-  const runAvailabilityLookup = useCallback(() => {
-    if (!isOpen || !availabilityValidation.valid || !availabilityValidation.params) {
-      availAbortRef.current?.abort();
-      availSeqRef.current += 1;
-      setAvailabilityChecking(false);
-      setAvailabilityError(null);
-      setAvailabilitySnapshot(null);
-      return;
-    }
+  const latestAvailabilityParamsRef = useRef(availabilityValidation.params);
+  latestAvailabilityParamsRef.current = availabilityValidation.params;
+  const latestOnCheckAvailabilityRef = useRef(onCheckAvailability);
+  latestOnCheckAvailabilityRef.current = onCheckAvailability;
 
-    availAbortRef.current?.abort();
-    const controller = new AbortController();
-    availAbortRef.current = controller;
-    const seq = ++availSeqRef.current;
-    const targetBranchId = resolvedBranchId;
-    const lookupCriteriaKey = availabilityCriteriaKey;
-
-    setAvailabilityChecking(true);
-    setAvailabilityError(null);
-    setAvailabilityConflictInvalidated(false);
-
-    onCheckAvailability(availabilityValidation.params, controller.signal)
-      .then((res) => {
-        if (
-          controller.signal.aborted ||
-          seq !== availSeqRef.current ||
-          lookupCriteriaKey !== latestCriteriaKeyRef.current
-        ) {
-          return;
-        }
-        const selectableRooms = extractSelectableAvailableRooms(res, { branchId: targetBranchId });
-        setAvailabilitySnapshot({ criteriaKey: lookupCriteriaKey, response: res });
+  const runAvailabilityLookup = useCallback(
+    (options?: { bypassCache?: boolean }) => {
+      const params = latestAvailabilityParamsRef.current;
+      if (!isOpen || !availabilityValidation.valid || !params) {
+        availAbortRef.current?.abort();
+        availSeqRef.current += 1;
         setAvailabilityChecking(false);
+        setAvailabilityError(null);
+        setAvailabilitySnapshot(null);
+        return;
+      }
+
+      const targetBranchId = resolvedBranchId;
+      const lookupCriteriaKey = availabilityCriteriaKey;
+      const cachedRes = !options?.bypassCache
+        ? availabilityCacheRef.current.get(lookupCriteriaKey)
+        : undefined;
+      if (cachedRes) {
+        availAbortRef.current?.abort();
+        availSeqRef.current += 1;
+        const selectableRooms = extractSelectableAvailableRooms(cachedRes, {
+          branchId: targetBranchId,
+        });
+        setAvailabilitySnapshot({ criteriaKey: lookupCriteriaKey, response: cachedRes });
+        setAvailabilityChecking(false);
+        setAvailabilityError(null);
+        setAvailabilityConflictInvalidated(false);
         setForm((prev) => {
           if (
             prev.selectedRoomId !== null &&
@@ -2676,29 +2692,62 @@ export function StaffBookingCreateModal(props: StaffBookingCreateModalProps) {
           }
           return prev;
         });
-      })
-      .catch((err: unknown) => {
-        if (
-          controller.signal.aborted ||
-          seq !== availSeqRef.current ||
-          lookupCriteriaKey !== latestCriteriaKeyRef.current ||
-          (err instanceof DOMException && err.name === "AbortError")
-        ) {
-          return;
-        }
-        setAvailabilitySnapshot(null);
-        setAvailabilityError(
-          err instanceof Error && err.message ? err.message : "Unable to load room availability."
-        );
-        setAvailabilityChecking(false);
-      });
-  }, [
-    isOpen,
-    availabilityValidation,
-    resolvedBranchId,
-    availabilityCriteriaKey,
-    onCheckAvailability,
-  ]);
+        return;
+      }
+
+      availAbortRef.current?.abort();
+      const controller = new AbortController();
+      availAbortRef.current = controller;
+      const seq = ++availSeqRef.current;
+
+      setAvailabilityChecking(true);
+      setAvailabilityError(null);
+      setAvailabilityConflictInvalidated(false);
+
+      latestOnCheckAvailabilityRef
+        .current(params, controller.signal)
+        .then((res) => {
+          if (
+            controller.signal.aborted ||
+            seq !== availSeqRef.current ||
+            lookupCriteriaKey !== latestCriteriaKeyRef.current
+          ) {
+            return;
+          }
+          availabilityCacheRef.current.set(lookupCriteriaKey, res);
+          const selectableRooms = extractSelectableAvailableRooms(res, {
+            branchId: targetBranchId,
+          });
+          setAvailabilitySnapshot({ criteriaKey: lookupCriteriaKey, response: res });
+          setAvailabilityChecking(false);
+          setForm((prev) => {
+            if (
+              prev.selectedRoomId !== null &&
+              !selectableRooms.some((room) => room.id === prev.selectedRoomId)
+            ) {
+              return { ...prev, selectedRoomId: null };
+            }
+            return prev;
+          });
+        })
+        .catch((err: unknown) => {
+          if (
+            controller.signal.aborted ||
+            seq !== availSeqRef.current ||
+            lookupCriteriaKey !== latestCriteriaKeyRef.current ||
+            (err instanceof DOMException && err.name === "AbortError")
+          ) {
+            return;
+          }
+          setAvailabilitySnapshot(null);
+          setAvailabilityError(
+            err instanceof Error && err.message ? err.message : "Unable to load room availability."
+          );
+          setAvailabilityChecking(false);
+        });
+    },
+    [isOpen, availabilityValidation.valid, resolvedBranchId, availabilityCriteriaKey]
+  );
 
   useEffect(() => {
     if (!isOpen || !availabilityValidation.valid) {
@@ -2709,9 +2758,19 @@ export function StaffBookingCreateModal(props: StaffBookingCreateModalProps) {
       setAvailabilitySnapshot(null);
       return;
     }
+    const shouldFetchImmediately =
+      immediateAvailabilityNextRef.current ||
+      availabilityCacheRef.current.has(availabilityCriteriaKey);
+    immediateAvailabilityNextRef.current = false;
+    if (shouldFetchImmediately) {
+      runAvailabilityLookup();
+      return () => {
+        availAbortRef.current?.abort();
+      };
+    }
     const timer = setTimeout(() => {
       runAvailabilityLookup();
-    }, 260);
+    }, 220);
     return () => {
       clearTimeout(timer);
       availAbortRef.current?.abort();
@@ -2730,6 +2789,14 @@ export function StaffBookingCreateModal(props: StaffBookingCreateModalProps) {
         setAvailabilityError(null);
         setAvailabilityConflictInvalidated(false);
         setAvailabilitySnapshot(null);
+        if (
+          field === "branchId" ||
+          field === "bookingType" ||
+          field === "categoryId" ||
+          field === "acFilter"
+        ) {
+          immediateAvailabilityNextRef.current = true;
+        }
       }
       setForm((prev) => applyStaffBookingCreateFieldChange(prev, field, value).nextForm);
     },
@@ -2796,6 +2863,30 @@ export function StaffBookingCreateModal(props: StaffBookingCreateModalProps) {
       setWalkInError(null);
       onDismissServerError?.();
     } catch (err: unknown) {
+      const suppliedEmail = evaluation.walkInValidation.payload.email?.trim().toLowerCase() ?? "";
+      if (err instanceof ApiError && err.status === 409 && suppliedEmail) {
+        try {
+          const emailSearch = await onSearchCustomers({ q: suppliedEmail, page: 1, limit: 10 });
+          const exactEmailMatch = emailSearch.customers.find(
+            (cust) => cust.email.trim().toLowerCase() === suppliedEmail
+          );
+          if (exactEmailMatch) {
+            setSelectedCustomer(exactEmailMatch);
+            setPhoneLookupNotice(
+              `Existing customer ${exactEmailMatch.full_name} matched by email and selected.`
+            );
+            setCustomerResults(emailSearch.customers);
+            setWalkInOpen(false);
+            setWalkInForm(createInitialWalkInFormState());
+            setWalkInShowValidation(false);
+            setWalkInError(null);
+            onDismissServerError?.();
+            return;
+          }
+        } catch {
+          // Fall through to surface the actual backend 409 message below
+        }
+      }
       setWalkInError(
         err instanceof Error && err.message
           ? err.message
@@ -2810,6 +2901,8 @@ export function StaffBookingCreateModal(props: StaffBookingCreateModalProps) {
     isSubmitting,
     localSubmitting,
     evaluation.walkInValidation,
+    onLookupCustomerByPhone,
+    onSearchCustomers,
     onCreateCustomer,
     onDismissServerError,
   ]);
@@ -2927,7 +3020,7 @@ export function StaffBookingCreateModal(props: StaffBookingCreateModalProps) {
       }}
       onWalkInFieldChange={handleWalkInFieldChange}
       onSubmitWalkIn={handleSubmitWalkIn}
-      onRefreshAvailability={runAvailabilityLookup}
+      onRefreshAvailability={() => runAvailabilityLookup({ bypassCache: true })}
       onFormSubmit={handleFormSubmit}
     />
   );

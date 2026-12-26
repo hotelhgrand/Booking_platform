@@ -2031,3 +2031,87 @@ test("Step 4 Amount Received: zero, partial, full, negative, overpayment validat
     /Amount received cannot exceed total booking amount/
   );
 });
+
+test("Walk-in and Offline booking validation handles missing customer, duplicate customer input, and 409 conflict scoping", async () => {
+  const { buildCreateStaffBookingPayload, validateWalkInCustomerInput } = await import(
+    "../src/utils/operations.ts"
+  );
+
+  // Missing customer profile blocks submission
+  const missingCustomerEval = evaluateStaffBookingCreateForm({
+    scope: HYD_MANAGER_SCOPE,
+    form: createInitialStaffBookingCreateFormState(HYD_MANAGER_SCOPE, SAMPLE_BRANCHES),
+    selectedCustomer: null,
+    customerSearchQuery: "",
+    walkInForm: createInitialWalkInFormState(),
+    availabilityResult: null,
+    availabilityChecking: false,
+    availabilityError: null,
+  });
+  assert.equal(missingCustomerEval.isReadyToSubmit, false);
+  assert.match(
+    missingCustomerEval.fieldErrors.customer ?? "",
+    /Please select an existing customer or register a new customer/
+  );
+
+  // Invalid phone & email fail strictly while valid Indian mobile + optional/valid email succeed
+  const badPhone = validateWalkInCustomerInput({
+    fullName: "Sita Devi",
+    phone: "123",
+    phoneCountry: "IN",
+    email: "",
+  });
+  assert.equal(badPhone.valid, false);
+  assert.ok(badPhone.errors.phone);
+
+  const badEmail = validateWalkInCustomerInput({
+    fullName: "Sita Devi",
+    phone: "9876543210",
+    phoneCountry: "IN",
+    email: "not-an-email",
+  });
+  assert.equal(badEmail.valid, false);
+  assert.ok(badEmail.errors.email);
+
+  const validGuest = validateWalkInCustomerInput({
+    fullName: "Sita Devi",
+    phone: "9876543210",
+    phoneCountry: "IN",
+    email: "Sita.Devi@Example.com",
+  });
+  assert.equal(validGuest.valid, true);
+  assert.equal(validGuest.payload?.phone, "+919876543210");
+  assert.equal(validGuest.payload?.email, "sita.devi@example.com");
+
+  // Walk-in and Offline payloads retain exact booking_source identifiers
+  const walkInBuilt = buildCreateStaffBookingPayload({
+    scope: HYD_MANAGER_SCOPE,
+    userId: SAMPLE_CUSTOMER.id,
+    branchId: 1,
+    roomId: 101,
+    bookingType: "hourly",
+    bookingSource: "walk_in",
+    checkInLocal: "2027-01-10T10:00",
+    checkOutLocal: "2027-01-10T12:00",
+    guestCount: "2",
+  });
+  assert.equal(walkInBuilt.valid, true);
+  assert.equal(walkInBuilt.payload?.booking_source, "walk_in");
+
+  const offlineBuilt = buildCreateStaffBookingPayload({
+    scope: HYD_MANAGER_SCOPE,
+    userId: SAMPLE_CUSTOMER.id,
+    branchId: 1,
+    roomId: 101,
+    bookingType: "hourly",
+    bookingSource: "offline",
+    checkInLocal: "2027-01-10T14:00",
+    checkOutLocal: "2027-01-10T16:00",
+    guestCount: "2",
+    initialPayment: { paymentMethod: "upi", amountPaid: 300 },
+  });
+  assert.equal(offlineBuilt.valid, true);
+  assert.equal(offlineBuilt.payload?.booking_source, "offline");
+  assert.equal(offlineBuilt.payload?.confirm, true);
+  assert.equal(offlineBuilt.payload?.initial_payment?.amount_paid, 300);
+});

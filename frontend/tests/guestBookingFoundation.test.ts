@@ -760,6 +760,19 @@ test("Guest booking validation and HTTP 429 Retry-After + error mapping behave s
     ),
     "Check-in date and time cannot be in the past. Please select a current or future time (Asia/Kolkata IST)."
   );
+
+  assert.match(
+    formatGuestBookingApiError(new ApiError(409, "conflict", "Could not create booking due to a conflict.")),
+    /temporary booking conflict/i
+  );
+  assert.match(
+    formatGuestBookingApiError(new ApiError(404, "category_not_found", "Missing category")),
+    /no longer available/i
+  );
+  assert.match(
+    formatGuestBookingApiError(new ApiError(400, "branch_inactive", "Inactive branch")),
+    /currently unavailable/i
+  );
 });
 
 test("Stage 5B.2D Phase 2B: strict past check-in validation compares exact IST timestamps across OS timezones and clears on valid update", () => {

@@ -13,6 +13,7 @@ import {
   Users,
 } from "lucide-react";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { ApiError } from "../../services/api.ts";
 import {
   createWalkInCustomer,
   lookupCustomerByPhone,
@@ -445,6 +446,34 @@ export function ReceptionistCustomerSearchPanel({
       });
       await runSearch(created.phone ?? created.full_name);
     } catch (err) {
+      const suppliedEmail = validation.payload.email?.trim().toLowerCase() ?? "";
+      if (err instanceof ApiError && err.status === 409 && suppliedEmail) {
+        try {
+          const emailMatches = await searchCustomers({ q: suppliedEmail, page: 1, limit: 10 });
+          const exactMatch = emailMatches.customers.find(
+            (cust) => cust.email.trim().toLowerCase() === suppliedEmail
+          );
+          if (exactMatch) {
+            setCreateSuccess(
+              `Existing customer ${exactMatch.full_name} (${
+                exactMatch.phone ?? exactMatch.email
+              }) matched by email — customer history preserved.`
+            );
+            setCreateOpen(false);
+            setNewCustomer({
+              fullName: "",
+              email: "",
+              phone: "",
+              phoneCountry: DEFAULT_PHONE_COUNTRY,
+            });
+            setResults(emailMatches.customers);
+            setTotal(emailMatches.pagination.total);
+            return;
+          }
+        } catch {
+          // Fall through to show the backend 409 message below
+        }
+      }
       setCreateError(
         err instanceof Error && err.message ? err.message : "Unable to register customer."
       );

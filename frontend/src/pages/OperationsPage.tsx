@@ -1186,15 +1186,21 @@ export async function executeCreateStaffBooking(
     let failureMessage = fallbackError;
     if (err instanceof ApiError) {
       if (err.status === 409) {
-        onAvailabilityConflict?.();
-        try {
-          await reloadData();
-        } catch {
-          // Preserve conflict message below even if background reload fails
+        const isAvailabilityConflict =
+          err.code === "booking_conflict" || err.code === "room_unavailable";
+        if (isAvailabilityConflict) {
+          onAvailabilityConflict?.();
+          try {
+            await reloadData();
+          } catch {
+            // Preserve conflict message below even if background reload fails
+          }
+          failureMessage = err.message
+            ? `${err.message} Room availability may have changed — refresh availability before retrying.`
+            : "Room availability may have changed or conflicts with another reservation. Refresh availability before retrying.";
+        } else {
+          failureMessage = err.message || "Unable to complete booking due to a conflict.";
         }
-        failureMessage = err.message
-          ? `${err.message} Room availability may have changed — refresh availability before retrying.`
-          : "Room availability may have changed or conflicts with another reservation. Refresh availability before retrying.";
       } else if (err.status === 400) {
         failureMessage = err.message || "Invalid booking creation details.";
       } else if (err.status === 401) {
