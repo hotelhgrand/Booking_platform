@@ -1,42 +1,66 @@
 # HotelHGrand — Hotel Booking & Management Platform
 
-A multi-branch hotel booking and operations platform for **HotelHGrand (HR Grand)**. The project brings public room discovery and booking together with branch-level hotel operations and owner-level business oversight.
+A multi-branch hotel booking and operations platform for **HotelHGrand (HR Grand)**. The application combines public room discovery and guest booking with branch-level hotel operations, receptionist workflows, staff management, finance, payroll and owner-level business administration.
 
-> **Project status:** Active development. Features and integrations described below reflect the project scope and implementation history. Before production use, verify each workflow in the current deployment, configure production credentials, and complete the deployment checklist.
+> **Project status:** Active development. Features described in this document reflect the current project scope and implementation history. Production readiness requires verification of deployment configuration, database connectivity, payment integrations, security and end-to-end workflows.
 
-## Table of contents
+---
 
-- [Project overview](#project-overview)
-- [Branches](#branches)
-- [Main capabilities](#main-capabilities)
-- [User roles and access](#user-roles-and-access)
-- [Booking and business rules](#booking-and-business-rules)
-- [Finance and reporting](#finance-and-reporting)
-- [Technology](#technology)
-- [Project structure](#project-structure)
-- [Local development setup](#local-development-setup)
-- [Environment configuration](#environment-configuration)
-- [Database and migrations](#database-and-migrations)
-- [Testing and quality checks](#testing-and-quality-checks)
-- [Security notes](#security-notes)
-- [Deployment checklist](#deployment-checklist)
-- [Known setup dependencies and pending verification](#known-setup-dependencies-and-pending-verification)
-- [Repository](#repository)
+## Table of Contents
 
-## Project overview
+1. [Project Overview](#project-overview)
+2. [Branches](#branches)
+3. [Main Capabilities](#main-capabilities)
+4. [User Roles and Access](#user-roles-and-access)
+5. [Booking and Business Rules](#booking-and-business-rules)
+6. [Finance and Reporting](#finance-and-reporting)
+7. [Technology Stack](#technology-stack)
+8. [Project Structure](#project-structure)
+9. [Local Development Setup](#local-development-setup)
+10. [Environment Configuration](#environment-configuration)
+11. [Database and Migrations](#database-and-migrations)
+12. [Testing and Quality Checks](#testing-and-quality-checks)
+13. [Security and Data Protection](#security-and-data-protection)
+14. [Deployment Checklist](#deployment-checklist)
+15. [Known Setup Dependencies and Pending Verification](#known-setup-dependencies-and-pending-verification)
+16. [Repository](#repository)
 
-HotelHGrand is designed to support hotel operations across four branches from one application.
+---
+
+## Project Overview
+
+HotelHGrand is designed to support hotel operations across four branches through one centralized application.
 
 The platform has two main experiences:
 
-1. **Public booking experience** — guests can explore branches, browse room categories and available inventory, and place bookings without creating a customer account.
-2. **Management experience** — authorized staff can manage bookings and day-to-day branch operations, while the owner can oversee branches, finance, and company-wide reports.
+### 1. Public Booking Experience
 
-The application is intended to keep branch operations separated while allowing the owner to view consolidated business information.
+- Browse available hotel branches.
+- Explore room categories and room types.
+- View availability and booking packages.
+- Submit guest details without creating an account.
+- Complete online booking and payment workflows.
+- Receive booking confirmation and relevant guest documents.
+
+### 2. Management Experience
+
+- Manage bookings and daily hotel operations.
+- Create walk-in bookings through authorized staff workflows.
+- Operate receptionist and front-desk workflows.
+- Manage branch inventory and room categories.
+- Manage staff and employment records.
+- Maintain expenses, finance and operational reports.
+- Manage hotel media and communication settings.
+- Manage owner invitations and administrative access.
+- Monitor branch-level and company-wide business performance.
+
+The application is designed to separate branch-level operations while allowing authorized owners to access consolidated company information.
+
+---
 
 ## Branches
 
-The platform currently uses these four branch names:
+The platform currently uses four branches:
 
 | Branch | Location |
 |---|---|
@@ -45,137 +69,382 @@ The platform currently uses these four branch names:
 | Hayathnagar | Hyderabad, Telangana, India |
 | LB Nagar | Hyderabad, Telangana, India |
 
-Branch inventory is intended to be configurable by authorized management. Room counts should not be treated as fixed business constants.
+Branch inventory is configurable by authorized management.
 
-## Main capabilities
+Room counts, room categories and inventory allocations must not be treated as fixed business constants. Branch managers should be able to manage permitted inventory information for their assigned branch.
 
-### Public website and guest booking
+---
 
-- Browse the available hotel branches.
+## Main Capabilities
+
+### 1. Public Website and Guest Booking
+
+- Browse available hotel branches.
 - View room categories and room-type information.
-- See availability counts without exposing individual physical room numbers or floor/room records.
-- Select an available booking duration or package.
-- Submit guest details without creating a guest login or password.
-- Let the backend allocate a physical room after availability validation.
-- Use guest-session authentication and idempotency protection for guest booking requests.
+- Display available inventory counts.
+- Hide individual physical room numbers and internal room records from public customers.
+- Select available booking durations and packages.
+- Submit guest details without creating a customer login or password.
+- Automatically allocate physical rooms through backend availability validation.
 - Display branch contact and location information.
+- Support guest booking confirmation workflows.
+- Provide guest-facing booking documents and receipts.
+- Protect booking requests using guest-session authentication and idempotency controls.
 
-### Booking operations
+### 2. Booking Management
 
-- View and manage bookings from management screens.
-- Support online guest bookings and staff-created offline bookings.
-- Provide operational queues for arrivals, departures, pending bookings, and no-shows.
+- View and manage bookings through authorized management screens.
+- Support online guest bookings.
+- Support staff-created offline bookings.
+- Support walk-in booking creation.
+- Validate availability before booking confirmation.
+- Provide booking inspection and detail views.
 - Track booking status and booking history.
-- Record cancellation reasons for customer-, staff-, and system-initiated cancellations.
-- Preserve cancellation information for later review by the owner and the relevant branch manager.
-- Support booking-detail and operational workflows for authorized staff.
+- Support arrivals, departures, pending bookings and no-show queues.
+- Maintain cancellation information and audit history.
+- Support booking lifecycle actions.
+- Provide authorized booking-edit workflows.
+- Preserve relevant booking information for owner and branch-manager review.
 
-### Branch management
+### 3. Receptionist and Front-Desk Operations
+
+The platform includes dedicated receptionist-oriented operational workflows.
+
+Capabilities include:
+
+- Receptionist operational panels.
+- Walk-in booking creation.
+- Staff-assisted booking workflows.
+- Booking availability validation.
+- Booking inspection and relevant operational details.
+- Front-desk booking lifecycle actions.
+- Action menus for supported operations.
+- Operational queue visibility.
+- Clear confirmation flows for sensitive actions.
+- Integration with existing booking and staff authorization workflows.
+
+Receptionist operations must respect the permissions assigned to the staff account and the branch to which the staff member belongs.
+
+### 4. Branch Management
 
 - Maintain branch information.
-- Manage branch-specific room inventory and room categories.
+- Manage branch-specific room inventory.
+- Manage room categories.
 - Configure branch-specific pricing rules.
-- Keep pricing changes auditable through pricing audit records.
+- Maintain pricing audit records.
 - Restrict branch managers to their assigned branch.
+- Provide branch-level operational visibility.
+- Support configurable branch information and contact details.
 
-### Owner dashboard and reporting
+### 5. Owner Dashboard and Administration
 
-- Provide an owner-level view across branches.
-- Support branch-level operational visibility.
-- Provide company-wide and consolidated finance views.
-- Include operational reporting and profit-and-loss reporting capabilities.
-- Keep owner-only finance and company-wide data restricted from branch-manager access.
+The owner management area supports company-wide oversight and administrative workflows.
 
-### Finance and expense analytics
+Capabilities include:
 
-The finance area is designed around three separate scopes:
+- Owner dashboard.
+- Company-wide branch visibility.
+- Branch-level operational reporting.
+- Consolidated finance and expense reporting.
+- Profit-and-loss reporting.
+- Owner-level settings.
+- Multi-owner administration.
+- Owner invitation management.
+- Owner invitation acceptance workflow.
+- Administrative activity auditing.
+- Owner-level access controls.
 
-1. **Branch-wise expenses** — expenses attributable to each individual branch.
-2. **Company-wide expenses** — central expenses that do not belong to one branch.
-3. **Consolidated expenses** — branch expenses plus company-wide expenses.
+Owner-only data must remain protected from branch-manager and other unauthorized staff access.
 
-Finance reporting includes expense categories, date filtering, summary metrics, and visual analytics. Demo/sample finance data is illustrative only and must remain clearly labelled as demo data. It must not be mistaken for actual transactions or included in actual profit-and-loss figures.
+### 6. Multi-Owner Management
 
-## User roles and access
+The platform includes owner administration and invitation workflows.
+
+Supported capabilities include:
+
+- Owner invitation creation.
+- Invitation status management.
+- Invitation acceptance through a dedicated application page.
+- Owner administration interfaces.
+- Administrative audit records.
+- Backend authorization for protected owner operations.
+- Separation of owner administration from ordinary branch operations.
+
+Invitation and administrative workflows must be validated against the configured production email and authentication settings before release.
+
+### 7. Staff Management and Payroll
+
+Staff management supports branch-level employee administration.
+
+Capabilities include:
+
+- Staff management.
+- Branch staff records.
+- Staff employment status tracking.
+- Staff deactivation and termination information.
+- Authorized staff-status changes.
+- Staff management interfaces.
+- Salary payment records.
+- Salary payment correction workflows.
+- Salary payment void operations.
+- Audit history for relevant payroll actions.
+
+Payroll and staff information must be accessible only to authorized users.
+
+### 8. Guest Receipts and Booking Documents
+
+The platform includes guest-facing document and receipt workflows.
+
+Capabilities include:
+
+- Booking confirmation documents.
+- Guest receipt generation utilities.
+- Guest document management.
+- Booking-linked document information.
+- Guest confirmation interfaces.
+- Reusable frontend document utilities.
+
+Receipt and document information must correspond to the correct booking and payment records. Production document workflows should be checked for accuracy before release.
+
+### 9. Media Management
+
+The media management area supports hotel image and asset administration.
+
+Capabilities include:
+
+- Hotel media asset management.
+- Media ordering and sorting.
+- Cover-image management.
+- Media management interfaces.
+- Backend media services.
+- Controlled access to media administration.
+- Integration with application media context and API services.
+
+### 10. Notifications and Communication
+
+The application includes notification and communication-related services.
+
+Capabilities include:
+
+- Operational notification workflows.
+- Booking-related notifications.
+- Email service integration.
+- SMTP configuration support.
+- Owner and administrative communication workflows.
+- Server-side handling of communication credentials.
+
+Production email delivery requires valid SMTP configuration and end-to-end verification.
+
+---
+
+## User Roles and Access
+
+The platform uses role-based access control.
 
 | Role | Intended access |
 |---|---|
-| Owner | Company-wide administration, all branches, owner dashboard, consolidated finance and reports, and owner-level settings. |
-| Branch manager | Operational management for the manager's assigned branch, subject to role permissions. |
-| Customer / guest | Public booking flow and their permitted booking interactions; no staff dashboard access. |
+| Owner | Company-wide administration, owner dashboard, branches, consolidated finance, reports, owner settings and authorized administrative workflows. |
+| Branch Manager | Operational management for the assigned branch, subject to permissions. |
+| Customer / Guest | Public booking and permitted guest-facing booking interactions. |
 
-Access control must be enforced by the backend APIs as well as by the frontend. Hiding a page or navigation item is not a substitute for server-side authorization.
+Receptionist and front-desk workflows are provided through authorized staff operations and must respect the configured staff permissions.
 
-## Booking and business rules
+Important access-control requirements:
 
-The following rules are part of the product requirements and should be preserved when changing the application:
+- Authorization must be enforced by backend APIs.
+- Frontend navigation visibility is not a substitute for backend authorization.
+- Branch managers must not access unauthorized branches.
+- Branch managers must not access owner-only company-wide finance information.
+- Guests must not access staff management interfaces.
+- Owner administration must be protected.
+- Sensitive administrative actions must be auditable.
 
-- Guests do **not** need a customer account or password to make a public booking.
-- Guest booking details include the guest's name and contact information.
-- Public availability must not reveal physical room numbers, floors, or internal room records.
+---
+
+## Booking and Business Rules
+
+The following rules are part of the approved product requirements and must be preserved when modifying the application.
+
+### Public Booking Rules
+
+- Guests do not need a customer account or password.
+- Guest details include the guest's name and contact information.
+- Public availability must not expose physical room numbers, floors or internal room records.
 - Physical room allocation is performed by the backend.
-- Guest-session tokens are sent in the `X-Guest-Token` request header, not placed in URLs.
-- Booking idempotency keys are generated client-side and stored in session storage; do not put guest personal information in the key or URL.
-- Application business time zone: `Asia/Kolkata`.
-- Online guest bookings require full online payment when online payments are enabled. Pay-at-property and online partial-payment flows are not part of the approved public online-booking rule.
-- Unpaid online bookings are subject to automatic cancellation 30 minutes after the scheduled check-in time, according to the configured payment/booking workflow.
-- Razorpay is the selected online payment provider. Test/live mode safeguards must be respected; live payments must not be enabled until production credentials, webhook verification, and end-to-end checks are complete.
-- Duration changes and stay extensions are offline staff workflows, not guest self-service edits.
-- Guest-count and special-request changes may be handled through the permitted booking-edit workflow.
-- Maximum occupancy is four guests: two are included in the base occupancy, with an additional-person charge of ₹300 per extra person.
-- Standard pricing and promotional rules are business-controlled configuration. Do not replace approved prices with guessed or hard-coded values.
+- Guest-session tokens are sent through the `X-Guest-Token` request header.
+- Guest tokens must not be placed in URLs.
+- Booking idempotency keys are generated client-side and stored in session storage.
+- Guest personal information must not be included in idempotency keys or URLs.
+- Application business time zone is `Asia/Kolkata`.
 
-### Approved promotional rules
+### Payment Rules
+
+- Razorpay is the selected online payment provider.
+- Online guest bookings require full online payment when online payments are enabled.
+- Pay-at-property and online partial-payment flows are not part of the approved public online-booking rule.
+- Test and live payment environments must remain separate.
+- Live payments must not be enabled until production credentials, webhook verification and end-to-end testing are complete.
+- Unpaid online bookings are subject to automatic cancellation 30 minutes after their scheduled check-in time, according to the configured booking workflow.
+
+### Booking Modification Rules
+
+- Duration changes and stay extensions are offline staff workflows.
+- Guests must not receive unsupported self-service duration modification controls.
+- Guest-count and special-request changes may be handled through the permitted booking-edit workflow.
+- Maximum occupancy is four guests.
+- Two guests are included in the base occupancy.
+- An additional-person charge of ₹300 applies for each additional guest.
+
+### Cancellation and Audit Rules
+
+- Cancellation reasons must be retained for customer-, staff- and system-initiated cancellations.
+- Cancellation information must remain available in booking history.
+- Owner and relevant branch managers must be able to review cancellation information.
+- Automatic cancellations must also preserve their cancellation reason and relevant audit information.
+- Status changes must not erase historical cancellation details.
+
+### Pricing and Promotions
+
+Standard rates and promotional rules are business-controlled configuration.
+
+Do not replace approved prices with guessed values or arbitrary hard-coded prices.
+
+Approved promotional rules:
 
 - Monday offer: ₹99 for one hour, Non-AC rooms only.
 - Thursday offer: ₹299 for two hours with chicken biryani and a cool drink, Non-AC rooms only.
 
-Promotions, rates, taxes, and fees should be validated against the authoritative configuration in the application before production use.
+Taxes, rates, additional-person charges and promotional eligibility must be validated against the authoritative application configuration before production use.
 
-## Technology
+---
 
-The project has a separate frontend and backend.
+## Finance and Reporting
 
-| Area | Technology / service |
+The finance area is designed to support three separate reporting scopes.
+
+### 1. Branch-Wise Expenses
+
+- Expenses attributable to each individual branch.
+- Branch-level expense summaries.
+- Expense category reporting.
+- Date-based filtering.
+- Branch finance dashboards.
+
+### 2. Company-Wide Expenses
+
+- Central expenses that do not belong to an individual branch.
+- Company-wide expense summaries.
+- Central expense reporting.
+- Owner-level visibility.
+
+### 3. Consolidated Expenses
+
+Consolidated reporting combines:
+
+- Branch expenses.
+- Company-wide expenses.
+- Applicable expense categories.
+- Selected reporting periods.
+
+Finance reporting includes:
+
+- Expense management.
+- Expense analytics.
+- Summary metrics.
+- Visual charts and graphs.
+- Branch finance reporting.
+- Company-wide reporting.
+- Profit-and-loss reporting.
+
+### Demo Finance Data
+
+Demo or sample finance data may be used to demonstrate dashboards, charts and reporting requirements.
+
+Important rules:
+
+- Demo data must be clearly labelled.
+- Demo data must not be presented as actual transactions.
+- Demo data must not be included in actual financial records.
+- Demo data must not affect actual profit-and-loss calculations.
+- Branch-wise and company-wide reporting must remain distinguishable.
+
+---
+
+## Technology Stack
+
+The project uses a separate frontend and backend architecture.
+
+| Area | Technology / Service |
 |---|---|
-| Frontend | React, TypeScript, Node.js, npm |
+| Frontend | React |
+| Frontend language | TypeScript |
+| Frontend runtime | Node.js |
+| Package manager | npm |
 | Backend | Python |
-| Backend serving | Waitress has been used for the Windows development environment |
-| Database | PostgreSQL through Supabase for the active cloud database |
+| Backend API | Flask-based application |
+| Backend serving | Waitress used in the Windows development environment |
+| Database target | PostgreSQL through Supabase |
 | Database migrations | Alembic |
-| Earlier/local database tooling | MySQL 8 was used during development and migration work |
-| Online payments | Razorpay (test/live guarded integration) |
-| Source control | Git and GitHub |
+| Earlier local database tooling | MySQL 8 |
+| Online payments | Razorpay |
+| Version control | Git |
+| Source hosting | GitHub |
 
-The exact dependency versions and executable entry points should be taken from the current `package.json`, Python dependency files, and backend configuration in the repository.
+Use the current dependency files and application configuration as the source of truth for exact package versions and startup commands.
 
-## Project structure
+---
 
-The repository is organized into frontend and backend applications. The high-level layout is:
+## Project Structure
+
+The repository is organized into frontend and backend applications.
 
 ```text
 HotelHGrand/
+│
 ├── backend/
-│   ├── application code and API routes
-│   ├── database models and services
+│   ├── app/
+│   │   ├── models/
+│   │   ├── routes/
+│   │   ├── services/
+│   │   └── application initialization
+│   │
 │   ├── migrations/
+│   │   └── versions/
+│   │
 │   ├── tests/
-│   └── environment/configuration files
+│   │
+│   ├── configuration files
+│   └── environment examples
+│
 ├── frontend/
 │   ├── src/
-│   │   ├── public booking and website pages
-│   │   ├── management dashboards and views
 │   │   ├── components/
-│   │   └── services/API integration
+│   │   │   ├── common/
+│   │   │   ├── expenses/
+│   │   │   ├── layout/
+│   │   │   ├── operations/
+│   │   │   └── staff/
+│   │   │
+│   │   ├── context/
+│   │   ├── pages/
+│   │   ├── services/
+│   │   ├── styles/
+│   │   ├── types/
+│   │   └── utils/
+│   │
+│   ├── tests/
 │   ├── package.json
 │   └── TypeScript/Vite configuration
+│
 ├── README.md
 └── .gitignore
 ```
 
-This is a conceptual overview. Use the actual directory tree in the checked-out branch as the source of truth if individual folders have been reorganized.
+This is a high-level representation. Refer to the checked-out branch for the exact current directory structure.
 
-## Local development setup
+---
+
+## Local Development Setup
 
 ### Prerequisites
 
@@ -183,54 +452,91 @@ Install the tools required by the current project configuration:
 
 - Git
 - Node.js and npm
-- Python (use the version supported by the backend dependency set; Python 3.12 was used in the development environment)
-- Access to the configured PostgreSQL/Supabase database, or a compatible local development database
-- Razorpay test credentials only if testing payment flows
+- Python 3.12 (used in the development environment)
+- Access to the configured PostgreSQL/Supabase database or a compatible local development database
+- Razorpay test credentials if testing payment workflows
 
-### 1. Clone the repository
+### 1. Clone the Repository
 
 ```powershell
 git clone https://github.com/hotelhgrand/Booking_platform.git
+
 cd Booking_platform
 ```
 
-### 2. Set up the backend
+### 2. Set Up the Backend
 
 From the repository root:
 
 ```powershell
 cd backend
+
 py -3.12 -m venv .venv
+
 .\.venv\Scripts\Activate.ps1
+
 python -m pip install --upgrade pip
 ```
 
-Install dependencies using the dependency file present in `backend`. For example, if the repository contains `requirements.txt`:
+Install backend dependencies using the dependency file present in the repository.
+
+For a project containing `requirements.txt`:
 
 ```powershell
 pip install -r requirements.txt
 ```
 
-Configure the backend environment variables using the project's example environment file, if present. Do not copy production secrets into source control.
+Configure local backend environment variables using the appropriate example environment file.
 
-Apply database migrations using the project's configured Alembic setup:
+Do not copy production secrets into source control.
+
+### 3. Configure the Database
+
+Confirm that the backend is configured for the intended development database.
+
+Check:
+
+- Database connection URL.
+- Database credentials.
+- Database connectivity.
+- Alembic configuration.
+- Current database migration state.
+
+Apply migrations using the configured Alembic setup:
+
+```powershell
+flask db upgrade
+```
+
+If the project uses the standalone Alembic entry point, use the configured command instead:
 
 ```powershell
 alembic upgrade head
 ```
 
-Start the backend using the entry point and command defined by the current backend configuration. The development environment has used Waitress; do not assume a particular module name or port without checking the project's startup script/configuration.
+Verify the migration head before proceeding.
 
-### 3. Set up the frontend
+### 4. Start the Backend
+
+Use the backend startup command defined by the current application configuration.
+
+The Windows development environment has used Waitress for backend serving.
+
+Do not assume a particular module name or port without checking the current application startup configuration.
+
+### 5. Set Up the Frontend
 
 Open a second PowerShell terminal:
 
 ```powershell
 cd frontend
+
 npm install
 ```
 
-Start the frontend using the script defined in `frontend/package.json`. In a Vite-based setup, the development command is commonly:
+Start the frontend using the script defined in `frontend/package.json`.
+
+For a Vite-based development setup:
 
 ```powershell
 npm run dev
@@ -238,150 +544,440 @@ npm run dev
 
 Use the actual scripts in `package.json` if they differ.
 
-### 4. Connect frontend and backend
+### 6. Connect Frontend and Backend
 
-Set the frontend API base URL to the backend development URL using the environment variable name expected by the current frontend API client. Confirm that:
+Configure the frontend API base URL using the environment variable expected by the current frontend API client.
 
-- The backend is reachable from the browser.
-- CORS permits the local frontend origin.
-- The frontend does not contain database credentials, payment secrets, or privileged API keys.
-- Guest and staff authentication flows work against the intended development database.
+Verify:
 
-## Environment configuration
+- Backend is reachable from the browser.
+- CORS allows the intended frontend origin.
+- API requests use the correct backend URL.
+- Database credentials remain server-side.
+- Payment secrets are never exposed to the frontend.
+- Guest and staff authentication work against the intended development database.
 
-Environment variable names can differ between branches and deployment environments. Check the backend settings module, frontend API client, and example environment files before creating local configuration.
+---
+
+## Environment Configuration
+
+Environment variable names may differ between development and production.
+
+Always check:
+
+- Backend configuration and settings modules.
+- Backend environment example files.
+- Frontend API configuration.
+- Payment service configuration.
+- Database migration configuration.
 
 Typical configuration areas include:
 
-| Configuration area | Purpose |
+| Configuration | Purpose |
 |---|---|
-| Database URL | PostgreSQL/Supabase connection string |
-| Application secret | Signing sessions/tokens and other server-side security functions |
+| Database URL | PostgreSQL/Supabase connection |
+| Application secret | Session and token security |
 | CORS origins | Approved frontend origins |
-| Environment mode | Development, test, or production behavior |
-| Razorpay key ID | Server-side payment provider configuration |
-| Razorpay key secret | Secret used by the backend only |
-| Razorpay webhook secret | Verifies incoming payment webhooks |
-| Frontend API URL | Backend API base URL used by the frontend |
+| Environment mode | Development, test or production |
+| Razorpay key ID | Payment provider configuration |
+| Razorpay key secret | Backend payment authentication |
+| Razorpay webhook secret | Payment webhook verification |
+| Frontend API URL | Backend API base URL |
+| SMTP settings | Email delivery configuration |
 
-**Never commit real `.env` files, database passwords, Supabase service-role keys, Razorpay secrets, webhook secrets, access tokens, or customer data.** Keep only safe placeholders in `.env.example` files.
+### Secret Management
 
-## Database and migrations
+Never commit:
 
-The active cloud database has been migrated to Supabase PostgreSQL. Alembic is used to manage schema changes.
+- Real `.env` files.
+- Database passwords.
+- Supabase service-role keys.
+- Razorpay key secrets.
+- Razorpay webhook secrets.
+- SMTP passwords.
+- Private keys.
+- Access tokens.
+- Customer personal information.
 
-Development and migration work has included:
+Keep only safe placeholder values in example environment files.
 
-- Branch and room inventory data.
+---
+
+## Database and Migrations
+
+The application uses Alembic for database schema management.
+
+The project has included local MySQL development and migration work, with Supabase PostgreSQL as the cloud database target.
+
+The current production database connection, credentials and migration state must be verified before production deployment.
+
+### Database Areas
+
+The database supports application areas including:
+
+- Branches.
+- Room inventory.
 - Room categories.
-- Branch-specific pricing rules and pricing audit history.
-- Bookings and payment-related records.
+- Branch pricing rules.
+- Pricing audit history.
+- Bookings.
+- Payments and payment attempts.
+- Customers.
 - Customer feedback.
-- Operational notifications and reporting-related data.
+- Notifications.
+- Expenses.
+- Staff records.
+- Payroll records.
+- Hotel media assets.
+- Owner administration.
+- Owner invitations.
+- Administrative audit logs.
+- SMTP settings.
 
-Important database practices:
+### Latest Migration
+
+The latest documented migration is:
+
+```text
+e6f4a9c21b08_add_ops_payroll_media_and_multi_owner_audit.py
+```
+
+This migration includes schema updates related to:
+
+- Booking no-show audit information.
+- Branch staff employment and deactivation information.
+- Salary payment void and correction information.
+- Hotel media cover and sorting metadata.
+- Owner invitations.
+- Administrative audit logs.
+- SMTP settings.
+
+The migration is part of the Alembic migration history.
+
+### Migration Commands
+
+Check the current migration heads:
+
+```powershell
+flask db heads
+```
+
+Check the current database migration revision:
+
+```powershell
+flask db current
+```
+
+Apply pending migrations:
+
+```powershell
+flask db upgrade
+```
+
+### Important Database Practices
 
 1. Back up the database before applying production migrations.
-2. Review each migration before running it against production.
-3. Apply migrations in order using Alembic.
+2. Review migration scripts before production execution.
+3. Apply migrations in the correct order.
 4. Verify the Alembic head after migration.
 5. Keep production credentials outside Git.
 6. Do not run destructive cleanup scripts against production data.
 7. Use a separate QA/test database for destructive or repeatable tests.
+8. Verify existing business data after schema upgrades.
+9. Confirm foreign-key relationships and audit history are preserved.
+10. Test migrations against the intended database engine before production deployment.
 
-## Testing and quality checks
+---
 
-Run tests from the directories and with the commands configured by the project.
+## Testing and Quality Checks
 
-### Backend
+The project includes backend and frontend automated tests.
 
-The backend has used Python `unittest`:
+### Backend Testing
+
+The backend uses Python `unittest`.
+
+Run the complete backend test suite from the backend directory:
 
 ```powershell
 cd backend
-python -m unittest discover
+
+python -m unittest discover -s tests -v
 ```
 
-If the project defines a narrower test directory or custom test command, follow that configuration.
+The backend test coverage includes workflows such as:
 
-### Frontend
+- API hardening.
+- Availability validation.
+- Guest booking.
+- Booking notifications.
+- Booking lifecycle.
+- Database migrations.
+- Operational upgrades.
+- Guest receipt documents.
+- Owner administration.
+- Multi-owner workflows.
+- Receptionist portal.
+- Walk-in booking.
+
+A previously completed regression run reported:
+
+```text
+Ran 299 tests
+
+OK (skipped=7)
+```
+
+This is a historical verification result, not a guarantee that all future changes remain passing. Run the suite against the current code before release.
+
+### Frontend Testing
+
+From the frontend directory:
 
 ```powershell
 cd frontend
+
 npm test
+```
+
+Run the TypeScript check:
+
+```powershell
 npm run typecheck
+```
+
+Run the production build:
+
+```powershell
 npm run build
 ```
 
-The exact script names depend on `frontend/package.json`. Check available scripts with:
+Check available scripts if names differ:
 
 ```powershell
 npm run
 ```
 
-### Manual acceptance checks
+### Code Quality Checks
 
-Before considering a release ready, manually verify:
+From the repository root:
 
-- Guest can browse branches and categories without logging in.
-- Public availability never exposes physical room numbers.
-- Two guests cannot successfully reserve the same inventory beyond available capacity.
-- Repeated booking requests do not create duplicate bookings.
-- Guest token handling does not expose tokens in URLs.
-- Owner and branch manager can use separate browser tabs/sessions without overwriting each other's authentication.
-- Branch managers cannot access another branch's data or owner-only finance data.
-- Cancellation reason, initiator, source, and timestamp remain visible in booking history for every cancellation path, including automatic cancellation.
-- Payment success, failure, retry, webhook verification, and unpaid-booking cancellation behave correctly in Razorpay test mode.
-- Finance filters and charts use the same selected data source and date range.
-- Demo finance data is clearly labelled and excluded from actual financial records and P&L.
-- Production build and backend startup work in the target hosting environment.
+```powershell
+git diff --check
+```
 
-## Security notes
+Before committing:
+
+```powershell
+git status
+```
+
+Review all staged files and ensure no secrets, database backups, virtual environments or generated build files are included.
+
+### Manual Acceptance Checks
+
+Before release, verify the following:
+
+#### Guest Booking
+
+- [ ] Guests can browse branches and categories without logging in.
+- [ ] Public availability never exposes physical room numbers.
+- [ ] Backend room allocation works correctly.
+- [ ] Two guests cannot reserve the same inventory beyond available capacity.
+- [ ] Repeated booking requests do not create duplicate bookings.
+- [ ] Guest tokens are not exposed in URLs.
+- [ ] Booking confirmation displays the correct details.
+- [ ] Guest receipts and booking documents correspond to the correct booking.
+
+#### Receptionist and Walk-In Operations
+
+- [ ] Authorized receptionist workflows are accessible.
+- [ ] Walk-in booking creation works.
+- [ ] Room availability is validated before confirmation.
+- [ ] Booking details are displayed correctly.
+- [ ] Operational queues show the correct booking information.
+- [ ] Unsupported actions are not available to unauthorized staff.
+- [ ] Booking lifecycle actions preserve relevant history.
+
+#### Owner and Staff Administration
+
+- [ ] Owner dashboard displays company-wide information.
+- [ ] Owner invitations can be created.
+- [ ] Invitation acceptance works correctly.
+- [ ] Owner administrative actions are authorized.
+- [ ] Administrative audit records are preserved.
+- [ ] Branch managers remain restricted to their assigned branch.
+- [ ] Staff status changes are recorded correctly.
+- [ ] Salary payment corrections and void operations preserve history.
+
+#### Booking and Cancellation
+
+- [ ] Cancellation reasons remain visible in booking history.
+- [ ] Customer-, staff- and system-initiated cancellations are recorded.
+- [ ] Automatic cancellations preserve their reasons.
+- [ ] Owner and relevant branch manager can review cancellation information.
+- [ ] Booking history remains accurate after status changes.
+
+#### Payments
+
+- [ ] Razorpay test-mode order creation works.
+- [ ] Payment success and failure are handled correctly.
+- [ ] Payment retries work as configured.
+- [ ] Webhook signatures are verified.
+- [ ] Duplicate webhook events are handled safely.
+- [ ] Unpaid booking cancellation follows the approved timing rules.
+- [ ] Live payment credentials are not used in test environments.
+
+#### Finance and Reporting
+
+- [ ] Branch-wise expenses display correctly.
+- [ ] Company-wide expenses display correctly.
+- [ ] Consolidated expenses include the appropriate sources.
+- [ ] Finance filters and charts use the same selected date range and data source.
+- [ ] Demo finance data is clearly labelled.
+- [ ] Demo data is excluded from actual financial records and profit-and-loss calculations.
+
+#### Media and Communication
+
+- [ ] Media management is restricted to authorized users.
+- [ ] Cover-image and media ordering workflows work correctly.
+- [ ] SMTP configuration is handled securely.
+- [ ] Email delivery is verified using the intended environment.
+- [ ] Communication credentials are not exposed to the browser.
+
+#### Release
+
+- [ ] Backend starts successfully.
+- [ ] Frontend production build succeeds.
+- [ ] Database migrations are current.
+- [ ] All four branches have correct information.
+- [ ] Owner and branch-manager permissions are verified using separate accounts.
+- [ ] Production hosting and HTTPS work correctly.
+
+---
+
+## Security and Data Protection
+
+Security must be enforced across both frontend and backend.
+
+Important requirements:
 
 - Enforce authorization on every protected backend endpoint.
-- Keep secrets on the server; never expose database or payment secrets to the browser.
-- Use HTTPS in production, especially for payment webhooks and authenticated sessions.
-- Validate and normalize all user input on the backend.
+- Keep database credentials and payment secrets server-side.
+- Never expose privileged database credentials to the browser.
+- Use HTTPS in production.
+- Use secure application and session secrets.
+- Validate and normalize user input on the backend.
 - Apply rate limiting to sensitive public endpoints and authentication flows.
-- Avoid placing guest personal information or authentication tokens in URLs, logs, or analytics.
-- Keep audit records for important actions such as pricing changes and booking cancellations.
+- Avoid placing guest personal information or authentication tokens in URLs.
+- Protect staff and owner authentication workflows.
 - Restrict database access using least-privilege credentials.
-- Use separate development, QA, and production credentials and databases.
-- Review logs and error responses to ensure they do not reveal secrets or personal information.
+- Preserve audit records for sensitive administrative operations.
+- Maintain cancellation and payroll audit history.
+- Separate development, QA and production credentials.
+- Avoid logging secrets, authentication tokens or sensitive customer information.
+- Verify CORS configuration against approved origins.
+- Protect payment webhook endpoints and verify webhook signatures.
 
-## Deployment checklist
+---
 
-Before production launch:
+## Deployment Checklist
 
-- [ ] Confirm the production frontend and backend hosting providers.
-- [ ] Configure the production Supabase project and restricted database credentials.
-- [ ] Take a database backup and review pending Alembic migrations.
-- [ ] Configure production CORS origins and HTTPS.
+Complete the following before production launch.
+
+### Infrastructure and Database
+
+- [ ] Confirm production frontend hosting.
+- [ ] Confirm production backend hosting.
+- [ ] Confirm the production Supabase project.
+- [ ] Obtain and verify production database connection details.
+- [ ] Configure restricted database credentials.
+- [ ] Confirm database network access.
+- [ ] Take a production database backup.
+- [ ] Review pending Alembic migrations.
+- [ ] Apply migrations in the correct order.
+- [ ] Verify the final migration revision.
+
+### Application Configuration
+
+- [ ] Configure production environment variables.
 - [ ] Configure secure application/session secrets.
-- [ ] Configure Razorpay live credentials only after test-mode acceptance checks pass.
-- [ ] Register and verify the production Razorpay webhook URL and webhook secret.
-- [ ] Verify payment signature and webhook processing.
-- [ ] Verify automatic cancellation and scheduled/background jobs in the production runtime.
-- [ ] Confirm owner and branch-manager permissions using separate accounts.
-- [ ] Verify all four branches, inventory, pricing, and contact/location details.
-- [ ] Confirm actual finance data is separated from demo data.
-- [ ] Run backend tests, frontend tests, type checks, and production builds.
-- [ ] Perform end-to-end booking, cancellation, payment, and reporting checks.
-- [ ] Confirm backups, monitoring, and an incident recovery process.
+- [ ] Configure approved production CORS origins.
+- [ ] Configure HTTPS.
+- [ ] Verify frontend and backend API connectivity.
+- [ ] Verify production logging and error handling.
 
-## Known setup dependencies and pending verification
+### Payments and Communication
 
-The following items must be verified in the current deployment rather than assumed from the presence of code:
+- [ ] Complete Razorpay test-mode acceptance checks.
+- [ ] Configure Razorpay live credentials only when ready.
+- [ ] Register the production webhook URL.
+- [ ] Configure the production webhook secret.
+- [ ] Verify payment signature handling.
+- [ ] Test payment success, failure and retry workflows.
+- [ ] Verify automatic unpaid-booking cancellation.
+- [ ] Configure production SMTP settings.
+- [ ] Test invitation and notification email delivery.
 
-- Production Supabase project connection details, network access, database credentials, and migration state.
-- Production hosting, domain, HTTPS, and environment-variable configuration.
-- Razorpay live activation, webhook endpoint, and end-to-end payment verification.
-- Scheduled execution for unpaid-booking auto-cancellation.
-- Final browser-level verification of all owner, branch-manager, guest, and finance workflows.
-- Exact local startup commands and environment-variable names, which must match the current checked-in configuration.
+### Business Workflows
+
+- [ ] Verify all four branches.
+- [ ] Verify room inventory and categories.
+- [ ] Verify approved prices and promotional rules.
+- [ ] Verify guest booking and confirmation.
+- [ ] Verify walk-in booking and receptionist workflows.
+- [ ] Verify owner and multi-owner administration.
+- [ ] Verify branch-manager permissions.
+- [ ] Verify staff and payroll operations.
+- [ ] Verify cancellation history and audit records.
+- [ ] Verify guest receipts and booking documents.
+- [ ] Verify branch-wise and consolidated finance.
+- [ ] Confirm demo finance data is separated from actual transactions.
+
+### Final Release
+
+- [ ] Run backend regression tests.
+- [ ] Run frontend tests.
+- [ ] Run TypeScript checks.
+- [ ] Run frontend production build.
+- [ ] Perform end-to-end browser testing.
+- [ ] Confirm database backup and recovery procedures.
+- [ ] Confirm monitoring and incident response arrangements.
+
+---
+
+## Known Setup Dependencies and Pending Verification
+
+The presence of application code does not automatically confirm that every external integration is production-ready.
+
+The following must be verified in the target deployment:
+
+1. Production Supabase project connection details, credentials, network access and database migration state.
+2. Production frontend and backend hosting configuration.
+3. Domain, HTTPS and environment-variable configuration.
+4. Razorpay live activation, production webhook endpoint and payment verification.
+5. Scheduled execution for unpaid-booking automatic cancellation.
+6. Production SMTP configuration and email delivery.
+7. Final browser-level verification of guest, receptionist, branch-manager, owner and finance workflows.
+8. Production database backup and recovery procedures.
+9. Exact local startup commands and environment variable names from the checked-in configuration.
+
+Do not assume that a feature is production-ready solely because its source code or automated tests exist.
+
+---
 
 ## Repository
 
-**GitHub:** [https://github.com/hotelhgrand/Booking_platform](https://github.com/hotelhgrand/Booking_platform)
+**GitHub Repository:**
 
+https://github.com/hotelhgrand/Booking_platform
 
+**Default Branch:** `main`
+
+**Project:** HotelHGrand (HR Grand)
+
+**Development:** Active
+
+---
+
+*HotelHGrand — Hotel Booking, Front-Desk Operations and Business Management Platform.*
