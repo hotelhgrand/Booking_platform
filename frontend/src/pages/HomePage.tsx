@@ -242,7 +242,13 @@ export function HomePage() {
       {/* 1. Full-Screen Cinematic Hospitality Hero */}
       <section className="hero-band">
         <div className="hero-backdrop" aria-hidden="true">
-          <img src={HOTEL_BRAND_ASSETS.heroBackdrop} alt="" className="hero-backdrop-img" />
+          <img
+            src={HOTEL_BRAND_ASSETS.heroBackdrop}
+            alt=""
+            className="hero-backdrop-img"
+            fetchPriority="high"
+            decoding="async"
+          />
           <div className="hero-backdrop-overlay" />
         </div>
 
@@ -712,7 +718,7 @@ export function HomePage() {
                   aria-label={`View larger photograph: ${item.title}`}
                 >
                   <div className="hhg-photo-frame">
-                    <img src={item.src} alt={item.alt} loading="lazy" />
+                    <img src={item.src} alt={item.alt} loading="lazy" decoding="async" />
                   </div>
                   <div className="hhg-photo-caption">
                     <span className="badge badge-gold" style={{ alignSelf: "flex-start" }}>

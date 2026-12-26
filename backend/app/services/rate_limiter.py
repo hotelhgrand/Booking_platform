@@ -1,11 +1,15 @@
 from collections import OrderedDict, deque
+import json
 import math
 import threading
 import time
+import urllib.error
+import urllib.request
 
 DEFAULT_RATE_LIMIT_MAX_BUCKETS = 20000
 DEFAULT_RATE_LIMIT_SWEEP_INTERVAL = 128
 DEFAULT_RATE_LIMIT_MAX_EVENTS_PER_BUCKET = 1000
+DEFAULT_UPSTASH_TIMEOUT_SECONDS = 3.0
 
 
 class RateLimiterError(RuntimeError):
@@ -251,3 +255,149 @@ class InMemorySlidingWindowLimiter:
         with self._lock:
             self._events.clear()
             self._op_count = 0
+
+
+_UPSTASH_CHECK_AND_RECORD_LUA = """
+local now_ms = tonumber(ARGV[1])
+local record_hit = tonumber(ARGV[2])
+local member = ARGV[3]
+local count = ( #ARGV - 3 ) / 3
+local worst_retry = 0
+
+for i = 0, count - 1 do
+  local key = KEYS[i + 1]
+  local max_req = tonumber(ARGV[4 + i * 3])
+  local win_sec = tonumber(ARGV[5 + i * 3])
+  local cutoff_ms = now_ms - (win_sec * 1000)
+  redis.call('ZREMRANGEBYSCORE', key, '-inf', cutoff_ms)
+  local cur = redis.call('ZCARD', key)
+  if cur >= max_req then
+    local oldest = redis.call('ZRANGE', key, 0, 0, 'WITHSCORES')
+    if #oldest >= 2 then
+      local retry = math.ceil(((tonumber(oldest[2]) + win_sec * 1000) - now_ms) / 1000)
+      if retry < 1 then retry = 1 end
+      if retry > worst_retry then worst_retry = retry end
+    else
+      if 1 > worst_retry then worst_retry = 1 end
+    end
+  end
+end
+
+if worst_retry > 0 then
+  return {0, worst_retry}
+end
+
+if record_hit == 1 then
+  for i = 0, count - 1 do
+    local key = KEYS[i + 1]
+    local win_sec = tonumber(ARGV[5 + i * 3])
+    redis.call('ZADD', key, now_ms, member)
+    redis.call('PEXPIRE', key, win_sec * 1000)
+  end
+end
+
+return {1, 0}
+"""
+
+
+class UpstashRedisSlidingWindowLimiter:
+    """Shared distributed sliding-window rate limiter backed by Upstash Redis REST API.
+
+    Uses pure Python stdlib urllib (zero extra dependencies) and executes an atomic Lua
+    script via Upstash's REST API so counters stay consistent across serverless instances.
+    """
+
+    def __init__(
+        self,
+        *,
+        rest_url: str,
+        rest_token: str,
+        key_prefix: str = "hhg:rl:",
+        timeout_seconds: float = DEFAULT_UPSTASH_TIMEOUT_SECONDS,
+        urlopen_fn=None,
+    ) -> None:
+        cleaned_url = (rest_url or "").strip().rstrip("/")
+        cleaned_token = (rest_token or "").strip()
+        if not cleaned_url or not cleaned_token:
+            raise RateLimiterError("Upstash Redis REST URL and token are required.")
+        self._rest_url = cleaned_url
+        self._rest_token = cleaned_token
+        self._key_prefix = key_prefix
+        self._timeout = float(timeout_seconds) if timeout_seconds and timeout_seconds > 0 else DEFAULT_UPSTASH_TIMEOUT_SECONDS
+        self._urlopen = urlopen_fn or urllib.request.urlopen
+
+    def _execute_command(self, command: list):
+        payload = json.dumps(command).encode("utf-8")
+        req = urllib.request.Request(
+            self._rest_url,
+            data=payload,
+            method="POST",
+            headers={
+                "Authorization": f"Bearer {self._rest_token}",
+                "Content-Type": "application/json",
+            },
+        )
+        try:
+            with self._urlopen(req, timeout=self._timeout) as resp:
+                raw = resp.read().decode("utf-8")
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise RateLimiterError(f"Upstash Redis request failed: {exc}") from exc
+        try:
+            parsed = json.loads(raw)
+        except ValueError as exc:
+            raise RateLimiterError("Upstash Redis returned invalid JSON.") from exc
+        if isinstance(parsed, dict) and parsed.get("error"):
+            raise RateLimiterError(f"Upstash Redis error: {parsed.get('error')}")
+        return parsed.get("result") if isinstance(parsed, dict) else parsed
+
+    def _run_lua(self, keys: list[tuple[str, int, int]], *, record_hit: bool) -> tuple[bool, int]:
+        if not isinstance(keys, list) or not keys:
+            return True, 0
+        now_ms = int(time.time() * 1000)
+        member = f"{now_ms}-{time.monotonic_ns()}"
+        redis_keys = [f"{self._key_prefix}{k}" for k, _m, _w in keys]
+        args: list[str] = [str(now_ms), "1" if record_hit else "0", member]
+        for _k, max_requests, window_seconds in keys:
+            if (
+                isinstance(max_requests, bool)
+                or not isinstance(max_requests, int)
+                or max_requests < 1
+                or isinstance(window_seconds, bool)
+                or not isinstance(window_seconds, int)
+                or window_seconds < 1
+            ):
+                raise RateLimiterError("Rate-limit bucket values must be positive integers.")
+            args.extend([str(max_requests), str(window_seconds), "0"])
+
+        cmd = ["EVAL", _UPSTASH_CHECK_AND_RECORD_LUA, str(len(redis_keys)), *redis_keys, *args]
+        result = self._execute_command(cmd)
+        if not isinstance(result, list) or len(result) != 2:
+            raise RateLimiterError("Unexpected Upstash Redis rate-limiter response.")
+        allowed = int(result[0]) == 1
+        retry_after = int(result[1])
+        return allowed, max(0, retry_after)
+
+    def is_allowed(self, keys: list[tuple[str, int, int]], *, now_monotonic=None) -> tuple[bool, int]:
+        return self._run_lua(keys, record_hit=False)
+
+    def record(self, keys: list[tuple[str, int, int]], *, now_monotonic=None) -> None:
+        self._run_lua(keys, record_hit=True)
+
+    def check_and_record(
+        self,
+        keys: list[tuple[str, int, int]],
+        *,
+        now_monotonic=None,
+    ) -> tuple[bool, int]:
+        return self._run_lua(keys, record_hit=True)
+
+    def clear(self, bucket_keys: list[str]) -> None:
+        if not bucket_keys:
+            return
+        prefixed = [f"{self._key_prefix}{k}" for k in bucket_keys if k]
+        if prefixed:
+            self._execute_command(["DEL", *prefixed])
+
+    def reset(self) -> None:
+        # Never flush a shared Redis database from application code.
+        return None

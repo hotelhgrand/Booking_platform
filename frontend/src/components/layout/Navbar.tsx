@@ -97,6 +97,9 @@ export function NavbarView({
               src={logoUrl}
               alt="HotelHGrand logo"
               className="brand-crest-img"
+              width={36}
+              height={36}
+              decoding="async"
             />
           </span>
           <span>

@@ -1,0 +1,68 @@
+# Local development stack (PostgreSQL + Redis + Backend)
+# Do NOT commit real production secrets. Pass secrets via environment or backend/.env.
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-hotelhgrand}
+      POSTGRES_USER: ${POSTGRES_USER:-hotelhgrand_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local_dev_password_change_me}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-hotelhgrand_user} -d ${POSTGRES_DB:-hotelhgrand}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    env_file:
+      - ./backend/.env
+    environment:
+      APP_ENV: development
+      DATABASE_URL: postgresql+pg8000://${POSTGRES_USER:-hotelhgrand_user}:${POSTGRES_PASSWORD:-local_dev_password_change_me}@postgres:5432/${POSTGRES_DB:-hotelhgrand}?sslmode=disable
+    ports:
+      - "5000:5000"
+
+  # Run scheduled unpaid-booking expiry cleanup cleanly in a loop (replace with platform cron in prod)
+  unpaid-sweep-worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - ./backend/.env
+    environment:
+      APP_ENV: development
+      DATABASE_URL: postgresql+pg8000://${POSTGRES_USER:-hotelhgrand_user}:${POSTGRES_PASSWORD:-local_dev_password_change_me}@postgres:5432/${POSTGRES_DB:-hotelhgrand}?sslmode=disable
+    command: ["sh", "-c", "while true; do flask --app run:app cancel-expired-unpaid-bookings || true; sleep 180; done"]
+
+volumes:
+  pgdata:

@@ -14,7 +14,11 @@ from app.auth.validators import (
 )
 from app.extensions import db
 from app.models import Branch
-from app.services.rate_limiter import InMemorySlidingWindowLimiter, RateLimiterError
+from app.services.rate_limiter import (
+    InMemorySlidingWindowLimiter,
+    RateLimiterError,
+    UpstashRedisSlidingWindowLimiter,
+)
 
 INT32_MIN = -2_147_483_648
 INT32_MAX = 2_147_483_647
@@ -426,20 +430,34 @@ def parse_rate_limit_int(config_key: str, default: int) -> int:
     return parsed
 
 
-def get_app_rate_limiter(extension_key: str) -> InMemorySlidingWindowLimiter:
-    """Fetch or create a bounded per-Flask-app InMemorySlidingWindowLimiter under extensions."""
+def get_app_rate_limiter(
+    extension_key: str,
+) -> InMemorySlidingWindowLimiter | UpstashRedisSlidingWindowLimiter:
+    """Fetch or create a per-Flask-app limiter (Upstash Redis when configured, else in-memory)."""
+    limiter = current_app.extensions.get(extension_key)
+    if limiter is not None:
+        return limiter
+
+    upstash_url = str(current_app.config.get("UPSTASH_REDIS_REST_URL") or "").strip()
+    upstash_token = str(current_app.config.get("UPSTASH_REDIS_REST_TOKEN") or "").strip()
+    if upstash_url and upstash_token:
+        limiter = UpstashRedisSlidingWindowLimiter(
+            rest_url=upstash_url,
+            rest_token=upstash_token,
+            key_prefix=f"hhg:{extension_key}:",
+        )
+        current_app.extensions[extension_key] = limiter
+        return limiter
+
     max_buckets = parse_rate_limit_int("RATE_LIMIT_MAX_BUCKETS", 20000)
     sweep_interval_ops = parse_rate_limit_int("RATE_LIMIT_SWEEP_INTERVAL_OPS", 128)
     max_events_per_bucket = parse_rate_limit_int("RATE_LIMIT_MAX_EVENTS_PER_BUCKET", 1000)
-
-    limiter = current_app.extensions.get(extension_key)
-    if limiter is None:
-        limiter = InMemorySlidingWindowLimiter(
-            max_buckets=max_buckets,
-            sweep_interval_ops=sweep_interval_ops,
-            max_events_per_bucket=max_events_per_bucket,
-        )
-        current_app.extensions[extension_key] = limiter
+    limiter = InMemorySlidingWindowLimiter(
+        max_buckets=max_buckets,
+        sweep_interval_ops=sweep_interval_ops,
+        max_events_per_bucket=max_events_per_bucket,
+    )
+    current_app.extensions[extension_key] = limiter
     return limiter
 
 

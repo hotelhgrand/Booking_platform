@@ -25,6 +25,36 @@ export function resolveBackendMediaUrl(rawUrl: string | null | undefined): strin
   return trimmed;
 }
 
+const CLOUDINARY_UPLOAD_SEGMENT = "/image/upload/";
+
+/**
+ * Generate a Cloudinary responsive srcset using automatic format/quality transforms.
+ * Returns undefined for non-Cloudinary URLs so local assets stay untouched.
+ */
+export function buildResponsiveCloudinarySrcSet(
+  rawUrl: string | null | undefined,
+  widths: readonly number[] = [480, 800, 1200]
+): string | undefined {
+  const resolved = resolveBackendMediaUrl(rawUrl);
+  if (!resolved || !/^https:\/\/res\.cloudinary\.com\//i.test(resolved)) {
+    return undefined;
+  }
+  const idx = resolved.indexOf(CLOUDINARY_UPLOAD_SEGMENT);
+  if (idx === -1) {
+    return undefined;
+  }
+  const prefix = resolved.slice(0, idx + CLOUDINARY_UPLOAD_SEGMENT.length);
+  const rest = resolved.slice(idx + CLOUDINARY_UPLOAD_SEGMENT.length);
+  // Skip double-injecting if a transformation segment is already present before version/public_id.
+  if (rest.startsWith("f_auto") || rest.startsWith("c_")) {
+    return undefined;
+  }
+  return widths
+    .filter((w) => Number.isFinite(w) && w > 0)
+    .map((w) => `${prefix}f_auto,q_auto,w_${Math.round(w)}/${rest} ${Math.round(w)}w`)
+    .join(", ");
+}
+
 export async function fetchPublicMediaManifest(signal?: AbortSignal): Promise<PublicMediaManifest> {
   const data = await apiGet<{ media: PublicMediaManifest }>("/public/media", { signal });
   return data.media;

@@ -1,31 +1,84 @@
-import { useEffect } from "react";
+import { Suspense, lazy, useEffect } from "react";
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { ProtectedRoute } from "./components/auth/ProtectedRoute";
+import { LoadingState } from "./components/common/StateFeedback";
 import { Layout } from "./components/layout/Layout";
 import { AuthProvider } from "./context/AuthContext";
 import { MediaProvider } from "./context/MediaContext";
 import { ThemeProvider } from "./context/ThemeContext";
-import { BranchesPage } from "./pages/BranchesPage";
-import { BranchFinancePage } from "./pages/BranchFinancePage";
-import { BookingLookupPage } from "./pages/BookingLookupPage";
-import { BranchManagementPage } from "./pages/BranchManagementPage";
-import { CategoriesPage } from "./pages/CategoriesPage";
-import { CategoryDetailsPage } from "./pages/CategoryDetailsPage";
-import { CategoryGuestBookingPage } from "./pages/CategoryGuestBookingPage";
-import { ExpenseManagementPage } from "./pages/ExpenseManagementPage";
-import { GuestConfirmationPage } from "./pages/GuestConfirmationPage";
-import { GuestPaymentPage } from "./pages/GuestPaymentPage";
 import { HomePage } from "./pages/HomePage";
-import { ManagerLoginPage, OwnerLoginPage } from "./pages/LoginPage";
-import { AcceptOwnerInvitePage } from "./pages/AcceptOwnerInvitePage";
-import { MediaManagementPage } from "./pages/MediaManagementPage";
-import { NotFoundPage } from "./pages/NotFoundPage";
-import { OperationsPage } from "./pages/OperationsPage";
-import { OwnerSettingsPage } from "./pages/OwnerSettingsPage";
-import { RoomManagementPage } from "./pages/RoomManagementPage";
-import { StaffManagementPage } from "./pages/StaffManagementPage";
-import { TeamManagementPage } from "./pages/TeamManagementPage";
 import { OWNER_ROLES, STAFF_ROLES } from "./utils/access";
+
+// Route-level code splitting: keep HomePage eager for fast LCP on "/" while loading
+// secondary guest routes and all management portals on demand.
+const BranchesPage = lazy(() =>
+  import("./pages/BranchesPage").then((m) => ({ default: m.BranchesPage }))
+);
+const CategoriesPage = lazy(() =>
+  import("./pages/CategoriesPage").then((m) => ({ default: m.CategoriesPage }))
+);
+const CategoryDetailsPage = lazy(() =>
+  import("./pages/CategoryDetailsPage").then((m) => ({ default: m.CategoryDetailsPage }))
+);
+const CategoryGuestBookingPage = lazy(() =>
+  import("./pages/CategoryGuestBookingPage").then((m) => ({ default: m.CategoryGuestBookingPage }))
+);
+const BookingLookupPage = lazy(() =>
+  import("./pages/BookingLookupPage").then((m) => ({ default: m.BookingLookupPage }))
+);
+const GuestPaymentPage = lazy(() =>
+  import("./pages/GuestPaymentPage").then((m) => ({ default: m.GuestPaymentPage }))
+);
+const GuestConfirmationPage = lazy(() =>
+  import("./pages/GuestConfirmationPage").then((m) => ({ default: m.GuestConfirmationPage }))
+);
+const OwnerLoginPage = lazy(() =>
+  import("./pages/LoginPage").then((m) => ({ default: m.OwnerLoginPage }))
+);
+const ManagerLoginPage = lazy(() =>
+  import("./pages/LoginPage").then((m) => ({ default: m.ManagerLoginPage }))
+);
+const AcceptOwnerInvitePage = lazy(() =>
+  import("./pages/AcceptOwnerInvitePage").then((m) => ({ default: m.AcceptOwnerInvitePage }))
+);
+const OperationsPage = lazy(() =>
+  import("./pages/OperationsPage").then((m) => ({ default: m.OperationsPage }))
+);
+const RoomManagementPage = lazy(() =>
+  import("./pages/RoomManagementPage").then((m) => ({ default: m.RoomManagementPage }))
+);
+const BranchFinancePage = lazy(() =>
+  import("./pages/BranchFinancePage").then((m) => ({ default: m.BranchFinancePage }))
+);
+const TeamManagementPage = lazy(() =>
+  import("./pages/TeamManagementPage").then((m) => ({ default: m.TeamManagementPage }))
+);
+const MediaManagementPage = lazy(() =>
+  import("./pages/MediaManagementPage").then((m) => ({ default: m.MediaManagementPage }))
+);
+const StaffManagementPage = lazy(() =>
+  import("./pages/StaffManagementPage").then((m) => ({ default: m.StaffManagementPage }))
+);
+const ExpenseManagementPage = lazy(() =>
+  import("./pages/ExpenseManagementPage").then((m) => ({ default: m.ExpenseManagementPage }))
+);
+const BranchManagementPage = lazy(() =>
+  import("./pages/BranchManagementPage").then((m) => ({ default: m.BranchManagementPage }))
+);
+const OwnerSettingsPage = lazy(() =>
+  import("./pages/OwnerSettingsPage").then((m) => ({ default: m.OwnerSettingsPage }))
+);
+const NotFoundPage = lazy(() =>
+  import("./pages/NotFoundPage").then((m) => ({ default: m.NotFoundPage }))
+);
+
+function RouteLoadingFallback() {
+  return (
+    <div className="container section-block">
+      <LoadingState label="Loading page..." />
+    </div>
+  );
+}
 
 function ScrollManager() {
   const { pathname, hash } = useLocation();
@@ -56,7 +109,8 @@ export function App() {
           <BrowserRouter>
             <ScrollManager />
             <Layout>
-              <Routes>
+              <Suspense fallback={<RouteLoadingFallback />}>
+                <Routes>
               <Route path="/" element={<HomePage />} />
               <Route path="/branches" element={<BranchesPage />} />
               <Route path="/categories" element={<CategoriesPage />} />
@@ -148,7 +202,8 @@ export function App() {
                 }
               />
               <Route path="*" element={<NotFoundPage />} />
-            </Routes>
+                </Routes>
+              </Suspense>
             </Layout>
           </BrowserRouter>
         </MediaProvider>

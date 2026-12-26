@@ -634,6 +634,12 @@ def create_app(test_config: dict | None = None):
     app.config["CLOUDINARY_CLOUD_NAME"] = os.getenv("CLOUDINARY_CLOUD_NAME", "").strip()
     app.config["CLOUDINARY_API_KEY"] = os.getenv("CLOUDINARY_API_KEY", "").strip()
     app.config["CLOUDINARY_API_SECRET"] = os.getenv("CLOUDINARY_API_SECRET", "").strip()
+    app.config["EXPENSE_RECEIPT_STORAGE"] = (
+        os.getenv("EXPENSE_RECEIPT_STORAGE", "").strip().lower()
+    )
+    app.config["CRON_SECRET"] = os.getenv("CRON_SECRET", "").strip()
+    app.config["UPSTASH_REDIS_REST_URL"] = os.getenv("UPSTASH_REDIS_REST_URL", "").strip()
+    app.config["UPSTASH_REDIS_REST_TOKEN"] = os.getenv("UPSTASH_REDIS_REST_TOKEN", "").strip()
     app.config["SMTP_HOST"] = os.getenv("SMTP_HOST", "")
     app.config["SMTP_PORT"] = int(os.getenv("SMTP_PORT", "587"))
     app.config["SMTP_FROM_EMAIL"] = os.getenv("SMTP_FROM_EMAIL", "")
@@ -824,11 +830,20 @@ def create_app(test_config: dict | None = None):
     from app import models  # noqa: F401
     migrate.init_app(app, db)
     jwt.init_app(app)
+    from app.observability import init_observability
+    init_observability(app)
     CORS(
         app,
         origins=cors_origins,
         methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "X-Guest-Token"],
+        allow_headers=[
+            "Authorization",
+            "Content-Type",
+            "Idempotency-Key",
+            "X-Guest-Token",
+            "X-Request-ID",
+        ],
+        expose_headers=["X-Request-ID"],
     )
 
     from app.auth import register_jwt_callbacks
@@ -841,6 +856,7 @@ def create_app(test_config: dict | None = None):
         expenses_bp,
         feedback_bp,
         finance_bp,
+        internal_cron_bp,
         media_bp,
         notifications_bp,
         owner_settings_bp,
@@ -862,6 +878,7 @@ def create_app(test_config: dict | None = None):
     app.register_blueprint(expenses_bp)
     app.register_blueprint(feedback_bp)
     app.register_blueprint(finance_bp)
+    app.register_blueprint(internal_cron_bp)
     app.register_blueprint(media_bp)
     app.register_blueprint(notifications_bp)
     app.register_blueprint(owner_settings_bp)

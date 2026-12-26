@@ -900,6 +900,8 @@ export function CategoryDetailsPage() {
                   <img
                     src={resolveCategoryPhoto(selectedOption.is_ac, branch).src}
                     alt={resolveCategoryPhoto(selectedOption.is_ac, branch).alt}
+                    fetchPriority="high"
+                    decoding="async"
                   />
                   <figcaption className="media-caption">
                     {branch?.name ?? "HotelHGrand"} &middot;{" "}

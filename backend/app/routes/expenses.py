@@ -1,6 +1,7 @@
 from collections import defaultdict
 from datetime import date, datetime, timezone
 from decimal import Decimal
+import io
 import re
 
 from flask import Blueprint, current_app, jsonify, request, send_file
@@ -30,6 +31,8 @@ from app.routes.helpers import (
 from app.services.availability import CENT, SUPPORTED_CURRENCY, ZERO_MONEY
 from app.services.expense_receipts import (
     delete_receipt_file,
+    fetch_receipt_bytes,
+    is_cloudinary_receipt_key,
     resolve_receipt_path,
     save_receipt_file,
 )
@@ -934,13 +937,29 @@ def download_expense_receipt(expense_id: int):
     if not expense.receipt_storage_key:
         return json_error("receipt_not_found", "This expense has no receipt attachment.", 404)
 
+    mime_type = (expense.receipt_mime_type or "application/octet-stream").strip().lower()
+    as_download = request.args.get("download", "").strip().lower() in ("1", "true", "yes")
+
+    if is_cloudinary_receipt_key(expense.receipt_storage_key):
+        data, suffix = fetch_receipt_bytes(expense.receipt_storage_key)
+        if data is None:
+            return json_error("receipt_not_found", "Receipt attachment file was not found.", 404)
+        is_pdf = mime_type == "application/pdf" or (suffix or "").lower() == ".pdf"
+        response = send_file(
+            io.BytesIO(data),
+            mimetype=mime_type,
+            as_attachment=True if is_pdf else as_download,
+            download_name=expense.receipt_filename or f"receipt{suffix or ''}",
+        )
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
     receipt_path = resolve_receipt_path(expense.receipt_storage_key)
     if receipt_path is None:
         return json_error("receipt_not_found", "Receipt attachment file was not found.", 404)
 
-    mime_type = (expense.receipt_mime_type or "application/octet-stream").strip().lower()
     is_pdf = mime_type == "application/pdf" or receipt_path.suffix.lower() == ".pdf"
-    as_download = request.args.get("download", "").strip().lower() in ("1", "true", "yes")
     response = send_file(
         receipt_path,
         mimetype=mime_type,

@@ -114,6 +114,8 @@ def _resolve_smtp_settings_file() -> Path | None:
         return Path(str(explicit))
     if current_app.config.get("TESTING"):
         return None
+    if os.getenv("VERCEL") or os.getenv("SERVERLESS"):
+        return None
     return Path(current_app.instance_path) / "config" / "smtp_settings.json"
 
 
