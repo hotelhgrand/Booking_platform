@@ -502,7 +502,7 @@ class TestProductCompletionBatch(unittest.TestCase):
         )
         self.assertEqual(dup_res.status_code, 409)
 
-        # Protected core branch #4 (LB Nagar): identity rename/relabel blocked (409), operational edits on #1 succeed
+        # Protected core branch #4 (LB Nagar): code changes remain locked (409), while Owner can update branch name
         core_b4 = Branch(
             id=4,
             name="LB Nagar",
@@ -517,13 +517,22 @@ class TestProductCompletionBatch(unittest.TestCase):
         db.session.add(core_b4)
         db.session.commit()
 
-        rename_blocked = self.client.patch(
+        code_blocked = self.client.patch(
             "/api/branches/4",
             headers=owner_headers,
-            json={"name": "Renamed Core Branch"},
+            json={"code": "HGR-NEW-04"},
         )
-        self.assertEqual(rename_blocked.status_code, 409)
-        self.assertEqual(rename_blocked.get_json()["error"], "branch_identity_locked")
+        self.assertEqual(code_blocked.status_code, 409)
+        self.assertEqual(code_blocked.get_json()["error"], "branch_identity_locked")
+
+        core_rename_ok = self.client.patch(
+            "/api/branches/4",
+            headers=owner_headers,
+            json={"name": "LB Nagar Flagship"},
+        )
+        self.assertEqual(core_rename_ok.status_code, 200)
+        self.assertEqual(core_rename_ok.get_json()["branch"]["name"], "LB Nagar Flagship")
+        self.assertEqual(core_rename_ok.get_json()["branch"]["code"], "HGR-HYD-04")
 
         op_update = self.client.patch(
             "/api/branches/1",
@@ -548,16 +557,24 @@ class TestProductCompletionBatch(unittest.TestCase):
             "https://www.google.com/maps?cid=13199079978181570136",
         )
 
-        # Once Branch 1 has a booking, both rename and deactivation are blocked (409)
+        # Once Branch 1 has a booking, Owner can still rename Branch 1, while code changes and deactivation are blocked (409)
         self._create_booking(branch_id=1, room_id=self.room1.id, status="confirmed", ref="HGR-BR-ACT")
         db.session.commit()
-        booked_rename_blocked = self.client.patch(
+        booked_code_blocked = self.client.patch(
             "/api/branches/1",
             headers=owner_headers,
-            json={"name": "Renamed After Booking"},
+            json={"code": "HGR-CHANGED"},
         )
-        self.assertEqual(booked_rename_blocked.status_code, 409)
-        self.assertEqual(booked_rename_blocked.get_json()["error"], "branch_identity_locked")
+        self.assertEqual(booked_code_blocked.status_code, 409)
+        self.assertEqual(booked_code_blocked.get_json()["error"], "branch_identity_locked")
+
+        booked_rename_ok = self.client.patch(
+            "/api/branches/1",
+            headers=owner_headers,
+            json={"name": "Hastinapuram Suites"},
+        )
+        self.assertEqual(booked_rename_ok.status_code, 200)
+        self.assertEqual(booked_rename_ok.get_json()["branch"]["name"], "Hastinapuram Suites")
 
         deact_blocked = self.client.patch(
             "/api/branches/1/status",

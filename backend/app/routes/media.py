@@ -25,7 +25,9 @@ from app.services.hotel_media_service import (
     reorder_branch_gallery_items,
     resolve_media_file_path,
     set_branch_gallery_cover,
+    update_media_asset_metadata,
     upload_media_asset,
+    upsert_slot_media_metadata,
 )
 
 media_bp = Blueprint("media", __name__, url_prefix="/api")
@@ -257,10 +259,75 @@ def delete_hotel_media_slot(slot_type: str):
         if not is_owner and branch_id != current_user.branch_id:
             return json_error("forbidden", "You can only modify media for your assigned branch.", 403)
 
-    deleted = delete_media_slot(slot_type=clean_slot, branch_id=branch_id)
+    hide_default = str(request.args.get("hide_default") or "").strip().lower() in {"1", "true", "yes"}
+    deleted = delete_media_slot(
+        slot_type=clean_slot,
+        branch_id=branch_id,
+        hide_default=hide_default,
+    )
     if not deleted:
         return json_error("not_found", "No custom uploaded photo exists for this slot.", 404)
-    return jsonify({"message": "Custom photo removed; default asset restored."}), 200
+    return jsonify(
+        {
+            "message": (
+                "Photo removed successfully."
+                if hide_default
+                else "Custom photo removed; default asset restored."
+            )
+        }
+    ), 200
+
+
+@media_bp.route("/media/slots/<string:slot_type>/metadata", methods=["PUT", "POST"])
+@roles_required("owner", "branch_manager")
+def upsert_hotel_media_slot_metadata(slot_type: str):
+    """Persist updated image name/title & alt text for a built-in default or custom slot image."""
+    current_user = get_current_user()
+    is_owner = current_user.role == "owner"
+    clean_slot = slot_type.strip().lower()
+    if clean_slot not in ("logo", *BRANCH_SINGLE_SLOTS):
+        return json_error("validation_error", "Invalid media slot_type.", 400)
+
+    if not is_owner:
+        if current_user.branch_id is None:
+            return json_error("forbidden", "Branch manager account is missing branch assignment.", 403)
+        if clean_slot in ("logo", "branch_photo"):
+            return json_error("forbidden", "Only the Owner can edit this media slot.", 403)
+
+    payload, err = get_json_body()
+    if err is not None:
+        return err
+
+    branch_id: int | None = None
+    if clean_slot in BRANCH_SINGLE_SLOTS:
+        branch_id, b_err = parse_int(payload.get("branch_id"), "branch_id", required=True, minimum=1)
+        if b_err is not None:
+            return b_err
+        if not is_owner and branch_id != current_user.branch_id:
+            return json_error("forbidden", "You can only modify media for your assigned branch.", 403)
+
+    asset, meta_err = upsert_slot_media_metadata(
+        slot_type=clean_slot,
+        branch_id=branch_id,
+        title=payload.get("title") or "",
+        alt=payload.get("alt") if "alt" in payload else None,
+        fallback_url=payload.get("fallback_url") or "",
+        actor_user_id=current_user.id,
+    )
+    if meta_err is not None:
+        code, msg, status = meta_err
+        return json_error(code, msg, status)
+
+    record_admin_audit(
+        actor_user_id=current_user.id,
+        action_type="media_updated",
+        target_type="media",
+        target_id=asset["id"],
+        branch_id=branch_id,
+        summary=f"Updated {clean_slot} image name to '{asset['title']}'.",
+    )
+    db.session.commit()
+    return jsonify({"message": "Image details updated successfully.", "asset": asset}), 200
 
 
 @media_bp.route("/media/gallery/<string:item_id>", methods=["DELETE"])
@@ -390,3 +457,54 @@ def replace_branch_photo(item_id: str):
     )
     db.session.commit()
     return jsonify({"message": "Photo replaced successfully.", "asset": new_asset}), 200
+
+
+@media_bp.route("/media/<string:item_id>", methods=["PATCH", "PUT"])
+@roles_required("owner", "branch_manager")
+def update_hotel_media_metadata(item_id: str):
+    """Update editable name/title, alt text, or gallery category on a branch/company image."""
+    current_user = get_current_user()
+    target = get_active_media_asset_by_uuid(item_id.strip())
+    if target is None:
+        return json_error("not_found", "Media photo was not found.", 404)
+
+    is_owner = current_user.role == "owner"
+    if not is_owner:
+        if target.slot_type in ("logo", "branch_photo") or target.branch_id != current_user.branch_id:
+            return json_error(
+                "forbidden",
+                "You do not have permission to edit this photo's details.",
+                403,
+            )
+
+    payload, err = get_json_body()
+    if err is not None:
+        return err
+
+    if not any(k in payload for k in ("title", "alt", "gallery_category")):
+        return json_error(
+            "validation_error",
+            "Provide at least one field to update: title, alt, or gallery_category.",
+            400,
+        )
+
+    updated, upd_err = update_media_asset_metadata(
+        item_id=target.asset_uuid,
+        title=payload.get("title") if "title" in payload else None,
+        alt=payload.get("alt") if "alt" in payload else None,
+        gallery_category=payload.get("gallery_category") if "gallery_category" in payload else None,
+    )
+    if upd_err is not None:
+        code, msg, status = upd_err
+        return json_error(code, msg, status)
+
+    record_admin_audit(
+        actor_user_id=current_user.id,
+        action_type="media_updated",
+        target_type="media",
+        target_id=target.asset_uuid,
+        branch_id=target.branch_id,
+        summary=f"Updated image metadata for {target.asset_uuid}.",
+    )
+    db.session.commit()
+    return jsonify({"message": "Image details updated successfully.", "asset": updated}), 200

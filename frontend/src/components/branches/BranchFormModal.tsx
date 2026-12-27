@@ -22,7 +22,9 @@ export function BranchFormModal({ isOpen, branch, onClose, onSaved }: BranchForm
   const isEditing = branch !== null;
   const identityLocked = Boolean(branch?.identity_locked);
 
-  const [values, setValues] = useState<BranchFormValues>(EMPTY_BRANCH_FORM);
+  const [values, setValues] = useState<BranchFormValues>(() =>
+    branch ? branchRecordToFormValues(branch) : EMPTY_BRANCH_FORM
+  );
   const [errors, setErrors] = useState<BranchFormErrors>({});
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -54,9 +56,10 @@ export function BranchFormModal({ isOpen, branch, onClose, onSaved }: BranchForm
     try {
       if (isEditing && branch) {
         const res = await updateAdminBranch(branch.id, {
+          name: values.name.trim(),
           ...(identityLocked
             ? {}
-            : { name: values.name.trim(), code: values.code.trim().toUpperCase() }),
+            : { code: values.code.trim().toUpperCase() }),
           city: values.city.trim(),
           state: values.state.trim() || null,
           country: values.country.trim(),
@@ -113,11 +116,11 @@ export function BranchFormModal({ isOpen, branch, onClose, onSaved }: BranchForm
             <div className="avail-banner avail-banner-warning" role="note" style={{ marginBottom: "var(--space-3)" }}>
               <div className="avail-banner-title">
                 <Lock size={15} aria-hidden="true" />
-                <span>Branch identity is protected</span>
+                <span>Branch code is protected</span>
               </div>
               <span>
-                Branch name and code are locked to preserve historical bookings and property ID #{branch?.id}.
-                Contact, address, WhatsApp, and Google Maps details remain editable.
+                Branch code is locked to preserve historical bookings and property ID #{branch?.id}.
+                Branch name, contact, address, WhatsApp, and Google Maps details remain editable.
               </span>
             </div>
           ) : null}
@@ -135,7 +138,6 @@ export function BranchFormModal({ isOpen, branch, onClose, onSaved }: BranchForm
                 id="branch-form-name"
                 className="input"
                 value={values.name}
-                disabled={identityLocked}
                 onChange={(e) => setValues({ ...values, name: e.target.value })}
               />
               {errors.name ? <span className="field-error">{errors.name}</span> : null}

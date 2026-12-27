@@ -95,7 +95,7 @@ export function BranchesPage() {
                     id="branch-search-input"
                     type="text"
                     className="input search-input-control"
-                    placeholder="Try Hastinapuram, Panjagutta, Hayathnagar, LB Nagar..."
+                    placeholder="Try Hayathnagar, LB Nagar, city, or branch code..."
                     value={searchQuery}
                     onChange={(event) => setSearchQuery(event.target.value)}
                     aria-describedby="branch-results-count"

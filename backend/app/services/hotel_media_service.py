@@ -287,9 +287,35 @@ def _remove_local_file_if_unreferenced(storage_key: str | None) -> None:
         pass
 
 
+HIDDEN_MEDIA_MARKER = "__hidden__"
+
+
 def serialize_media_asset(asset: HotelMediaAsset | None) -> dict[str, Any] | None:
     if asset is None:
         return None
+    is_hidden = asset.original_filename == HIDDEN_MEDIA_MARKER
+    if is_hidden:
+        return {
+            "id": asset.asset_uuid,
+            "url": "",
+            "thumbnail_url": "",
+            "card_url": "",
+            "hidden": True,
+            "storage_backend": asset.storage_backend,
+            "storage_key": None,
+            "filename": "",
+            "mime_type": asset.mime_type,
+            "format": asset.format,
+            "width": asset.width,
+            "height": asset.height,
+            "size_bytes": 0,
+            "title": "",
+            "alt": "",
+            "is_cover": False,
+            "sort_order": 0,
+            "updated_at": format_utc_iso(asset.updated_at or asset.created_at),
+            "branch_id": asset.branch_id,
+        }
     if asset.storage_backend == "supabase":
         fallback_url = (
             build_public_storage_url(get_media_bucket_name(), asset.storage_key)
@@ -300,7 +326,11 @@ def serialize_media_asset(asset: HotelMediaAsset | None) -> dict[str, Any] | Non
         thumb_url = base_url
         card_url = base_url
     else:
-        base_url = f"/api/public/media/files/{asset.storage_key}" if asset.storage_key else ""
+        if asset.storage_key:
+            base_url = f"/api/public/media/files/{asset.storage_key}"
+        else:
+            raw_static_url = str(asset.secure_url or "").strip()
+            base_url = raw_static_url if raw_static_url.startswith("/assets/") else ""
         thumb_url = base_url
         card_url = base_url
 
@@ -670,7 +700,62 @@ def get_active_media_asset_by_uuid(item_id: str) -> HotelMediaAsset | None:
     ).scalar_one_or_none()
 
 
-def delete_media_slot(*, slot_type: str, branch_id: int | None = None) -> bool:
+def update_media_asset_metadata(
+    *,
+    item_id: str,
+    title: str | None = None,
+    alt: str | None = None,
+    gallery_category: str | None = None,
+) -> tuple[dict[str, Any] | None, tuple[str, str, int] | None]:
+    """Update editable name/title, alt text, and gallery category on an active media asset."""
+    row = get_active_media_asset_by_uuid(item_id)
+    if row is None:
+        return None, ("not_found", "Media photo was not found.", 404)
+
+    if title is not None:
+        if not isinstance(title, str) or not title.strip():
+            return None, ("validation_error", "Image name/title is required.", 400)
+        cleaned_title = title.strip()
+        if len(cleaned_title) > 120:
+            return None, ("validation_error", "Image name/title must not exceed 120 characters.", 400)
+        row.title = cleaned_title
+        if alt is None and not (row.alt or "").strip():
+            row.alt = cleaned_title
+
+    if alt is not None:
+        if not isinstance(alt, str):
+            return None, ("validation_error", "alt description must be a string.", 400)
+        cleaned_alt = alt.strip()
+        if len(cleaned_alt) > 240:
+            return None, ("validation_error", "alt description must not exceed 240 characters.", 400)
+        row.alt = cleaned_alt
+
+    if gallery_category is not None:
+        if row.slot_type != "gallery":
+            return None, (
+                "validation_error",
+                "gallery_category can only be updated on gallery images.",
+                400,
+            )
+        clean_cat = str(gallery_category or "").strip().lower()
+        if clean_cat not in GALLERY_CATEGORIES:
+            return None, (
+                "validation_error",
+                f"gallery_category must be one of: {', '.join(GALLERY_CATEGORIES)}.",
+                400,
+            )
+        row.gallery_category = clean_cat
+
+    db.session.commit()
+    return serialize_media_asset(row), None
+
+
+def delete_media_slot(
+    *,
+    slot_type: str,
+    branch_id: int | None = None,
+    hide_default: bool = False,
+) -> bool:
     clean_slot = (slot_type or "").strip().lower()
     if clean_slot not in ("logo", *BRANCH_SINGLE_SLOTS):
         return False
@@ -681,23 +766,126 @@ def delete_media_slot(*, slot_type: str, branch_id: int | None = None) -> bool:
     )
     if clean_slot == "logo":
         query = query.where(HotelMediaAsset.branch_id.is_(None))
+        target_branch_id: int | None = None
     else:
         if branch_id is None:
             return False
         query = query.where(HotelMediaAsset.branch_id == branch_id)
+        target_branch_id = branch_id
 
     rows = db.session.execute(query).scalars().all()
-    if not rows:
+    if not rows and not hide_default:
         return False
 
     removed: list[tuple[str | None, str | None]] = []
     for row in rows:
         removed.append((row.storage_backend, row.storage_key))
         row.is_active = False
+
+    if hide_default:
+        hidden_row = HotelMediaAsset(
+            asset_uuid=str(uuid.uuid4()),
+            slot_type=clean_slot,
+            branch_id=target_branch_id,
+            gallery_category=None,
+            title="",
+            alt="",
+            original_filename=HIDDEN_MEDIA_MARKER,
+            public_id=None,
+            secure_url=None,
+            resource_type="image",
+            mime_type="image/jpeg",
+            format="jpg",
+            size_bytes=0,
+            storage_backend="local",
+            storage_key=None,
+            is_cover=False,
+            sort_order=0,
+            is_active=True,
+        )
+        db.session.add(hidden_row)
+
     db.session.commit()
 
     _delete_displaced_assets(removed)
     return True
+
+
+def upsert_slot_media_metadata(
+    *,
+    slot_type: str,
+    branch_id: int | None,
+    title: str,
+    alt: str | None,
+    fallback_url: str,
+    actor_user_id: int | None,
+) -> tuple[dict[str, Any] | None, tuple[str, str, int] | None]:
+    """Update or create metadata for a single slot image (including Built-in Default photos)."""
+    clean_slot = (slot_type or "").strip().lower()
+    if clean_slot not in ("logo", *BRANCH_SINGLE_SLOTS):
+        return None, ("validation_error", "Invalid media slot_type.", 400)
+
+    target_branch_id = None if clean_slot == "logo" else branch_id
+    if clean_slot in BRANCH_SINGLE_SLOTS and target_branch_id is None:
+        return None, ("validation_error", "branch_id is required for this photo slot.", 400)
+
+    if not isinstance(title, str) or not title.strip():
+        return None, ("validation_error", "Image name/title is required.", 400)
+    cleaned_title = title.strip()[:120]
+    cleaned_alt = (alt.strip()[:240] if isinstance(alt, str) and alt.strip() else cleaned_title)
+
+    clean_fallback = str(fallback_url or "").strip()
+    if not clean_fallback.startswith("/assets/"):
+        return None, ("validation_error", "Default asset path must start with /assets/.", 400)
+
+    query = db.select(HotelMediaAsset).where(
+        HotelMediaAsset.slot_type == clean_slot,
+        HotelMediaAsset.is_active.is_(True),
+    )
+    if target_branch_id is None:
+        query = query.where(HotelMediaAsset.branch_id.is_(None))
+    else:
+        query = query.where(HotelMediaAsset.branch_id == target_branch_id)
+
+    existing_rows = db.session.execute(query).scalars().all()
+    active_visible = next(
+        (r for r in existing_rows if r.original_filename != HIDDEN_MEDIA_MARKER),
+        None,
+    )
+    if active_visible is not None:
+        active_visible.title = cleaned_title
+        if isinstance(alt, str):
+            active_visible.alt = alt.strip()[:240]
+        db.session.commit()
+        return serialize_media_asset(active_visible), None
+
+    for row in existing_rows:
+        row.is_active = False
+
+    new_asset = HotelMediaAsset(
+        asset_uuid=str(uuid.uuid4()),
+        slot_type=clean_slot,
+        branch_id=target_branch_id,
+        gallery_category=None,
+        title=cleaned_title,
+        alt=cleaned_alt,
+        original_filename=Path(clean_fallback).name[:255],
+        public_id=None,
+        secure_url=clean_fallback,
+        resource_type="image",
+        mime_type="image/jpeg",
+        format=Path(clean_fallback).suffix.lstrip(".") or "jpg",
+        size_bytes=0,
+        storage_backend="local",
+        storage_key=None,
+        uploaded_by=actor_user_id,
+        is_cover=False,
+        sort_order=0,
+        is_active=True,
+    )
+    db.session.add(new_asset)
+    db.session.commit()
+    return serialize_media_asset(new_asset), None
 
 
 def delete_gallery_item(*, item_id: str, allowed_branch_id: int | None = None) -> tuple[bool, bool]:
@@ -723,7 +911,11 @@ def delete_gallery_item(*, item_id: str, allowed_branch_id: int | None = None) -
     return True, False
 
 
-def _active_media_rows(*, branch_ids: set[int] | None = None) -> list[HotelMediaAsset]:
+def _active_media_rows(
+    *,
+    branch_ids: set[int] | None = None,
+    active_branches_only: bool = False,
+) -> list[HotelMediaAsset]:
     query = (
         db.select(HotelMediaAsset)
         .where(HotelMediaAsset.is_active.is_(True))
@@ -734,6 +926,14 @@ def _active_media_rows(*, branch_ids: set[int] | None = None) -> list[HotelMedia
             HotelMediaAsset.id.desc(),
         )
     )
+    if active_branches_only:
+        active_branch_ids_subq = db.select(Branch.id).where(Branch.is_active.is_(True))
+        query = query.where(
+            db.or_(
+                HotelMediaAsset.branch_id.is_(None),
+                HotelMediaAsset.branch_id.in_(active_branch_ids_subq),
+            )
+        )
     if branch_ids is not None:
         if branch_ids:
             query = query.where(
@@ -747,8 +947,24 @@ def _active_media_rows(*, branch_ids: set[int] | None = None) -> list[HotelMedia
     return list(db.session.execute(query).scalars().all())
 
 
+def collect_branch_media_storage_refs(branch_id: int) -> list[tuple[str | None, str | None]]:
+    """Collect (storage_backend, storage_key) pairs for a branch before cascading DB deletion."""
+    rows = db.session.execute(
+        db.select(HotelMediaAsset.storage_backend, HotelMediaAsset.storage_key).where(
+            HotelMediaAsset.branch_id == branch_id
+        )
+    ).all()
+    return [(backend, key) for backend, key in rows]
+
+
+def purge_branch_media_storage(refs: list[tuple[str | None, str | None]]) -> None:
+    """Best-effort delete storage blobs for media rows removed by branch deletion."""
+    if refs:
+        _delete_displaced_assets(refs)
+
+
 def get_public_media_manifest() -> dict[str, Any]:
-    rows = _active_media_rows()
+    rows = _active_media_rows(active_branches_only=True)
     logo: dict[str, Any] | None = None
     branches_map: dict[str, dict[str, Any]] = {}
     company_gallery: list[dict[str, Any]] = []
@@ -776,6 +992,8 @@ def get_public_media_manifest() -> dict[str, Any]:
             if bucket[row.slot_type] is None:
                 bucket[row.slot_type] = serialized
         elif row.slot_type == "gallery":
+            if serialized.get("hidden"):
+                continue
             if row.branch_id is None:
                 company_gallery.append(serialized)
             else:
@@ -784,9 +1002,13 @@ def get_public_media_manifest() -> dict[str, Any]:
 
     for bucket in branches_map.values():
         cover_item = next((g for g in bucket["gallery"] if g.get("is_cover")), None)
-        if cover_item is not None and bucket["branch_photo"] is None:
+        explicit_branch_photo = bucket["branch_photo"]
+        if cover_item is not None and explicit_branch_photo is None:
             bucket["branch_photo"] = cover_item
-        bucket["cover_photo"] = cover_item or bucket["branch_photo"] or (bucket["gallery"][0] if bucket["gallery"] else None)
+        if explicit_branch_photo and explicit_branch_photo.get("hidden"):
+            bucket["cover_photo"] = cover_item
+        else:
+            bucket["cover_photo"] = cover_item or explicit_branch_photo or (bucket["gallery"][0] if bucket["gallery"] else None)
 
     return {
         "logo": logo,
@@ -825,6 +1047,8 @@ def get_staff_media_overview(*, user_role: str, user_branch_id: int | None, bran
             if by_branch[row.branch_id][row.slot_type] is None:
                 by_branch[row.branch_id][row.slot_type] = serialized
         elif row.slot_type == "gallery":
+            if serialized.get("hidden"):
+                continue
             if row.branch_id is None:
                 if is_owner:
                     company_gallery.append(serialized)
@@ -833,7 +1057,11 @@ def get_staff_media_overview(*, user_role: str, user_branch_id: int | None, bran
 
     for bucket in by_branch.values():
         cover_item = next((g for g in bucket["gallery"] if g.get("is_cover")), None)
-        bucket["cover_photo"] = cover_item or bucket["branch_photo"] or (bucket["gallery"][0] if bucket["gallery"] else None)
+        explicit_branch_photo = bucket["branch_photo"]
+        if explicit_branch_photo and explicit_branch_photo.get("hidden"):
+            bucket["cover_photo"] = cover_item
+        else:
+            bucket["cover_photo"] = cover_item or explicit_branch_photo or (bucket["gallery"][0] if bucket["gallery"] else None)
 
     return {
         "permissions": {

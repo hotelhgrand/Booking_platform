@@ -23,38 +23,6 @@ export const HOTEL_BRAND_ASSETS = {
 
 export const HOTEL_GALLERY_ITEMS: readonly HotelGalleryItem[] = [
   {
-    id: "ac-hastinapuram",
-    src: "/assets/ac-room-hastinapuram.jpg",
-    alt: "Hotel H Grand Hastinapuram AC double room with clean linens and split air-conditioning",
-    title: "AC Guest Room — Hastinapuram",
-    branchLabel: "Hastinapuram",
-    category: "ac",
-  },
-  {
-    id: "non-ac-hastinapuram",
-    src: "/assets/non-ac-room-hastinapuram.jpg",
-    alt: "Hotel H Grand Hastinapuram Non-AC double room interior",
-    title: "Non-AC Guest Room — Hastinapuram",
-    branchLabel: "Hastinapuram",
-    category: "non_ac",
-  },
-  {
-    id: "ac-panjagutta",
-    src: "/assets/ac-room-panjagutta.jpg",
-    alt: "Hotel H Grand Panjagutta AC double room with television and ambient lighting",
-    title: "AC Guest Room — Panjagutta",
-    branchLabel: "Panjagutta",
-    category: "ac",
-  },
-  {
-    id: "non-ac-panjagutta",
-    src: "/assets/non-ac-room-panjagutta.jpg",
-    alt: "Hotel H Grand Panjagutta Non-AC double bedroom interior",
-    title: "Non-AC Guest Room — Panjagutta",
-    branchLabel: "Panjagutta",
-    category: "non_ac",
-  },
-  {
     id: "ac-hayathnagar",
     src: "/assets/ac-room-hayathnagar.jpg",
     alt: "Hotel H Grand Hayathnagar AC double guest room",
@@ -69,14 +37,6 @@ export const HOTEL_GALLERY_ITEMS: readonly HotelGalleryItem[] = [
     title: "Non-AC Guest Room — Hayathnagar",
     branchLabel: "Hayathnagar",
     category: "non_ac",
-  },
-  {
-    id: "reception-hastinapuram",
-    src: "/assets/reception-hastinapuram.jpg",
-    alt: "Hotel H Grand Hastinapuram wooden reception front desk and lobby",
-    title: "Reception & Lobby — Hastinapuram",
-    branchLabel: "Hastinapuram",
-    category: "interior",
   },
   {
     id: "reception-hayathnagar",
@@ -102,15 +62,27 @@ export const HOTEL_GALLERY_ITEMS: readonly HotelGalleryItem[] = [
     branchLabel: "Hotel H Grand",
     category: "interior",
   },
-  {
-    id: "interior-panjagutta",
-    src: "/assets/interior-room-panjagutta.jpg",
-    alt: "Hotel H Grand Panjagutta branch guest room interior",
-    title: "Property Interior — Panjagutta",
-    branchLabel: "Panjagutta",
-    category: "interior",
-  },
 ];
+
+const GENERAL_GALLERY_LABELS = new Set(["hotel h grand", "branch gallery"]);
+
+export function filterGalleryItemsByActiveBranches(
+  items: readonly HotelGalleryItem[],
+  activeBranches?: readonly { name: string }[] | null
+): HotelGalleryItem[] {
+  if (!activeBranches) {
+    return [...items];
+  }
+  const activeNames = new Set(
+    activeBranches
+      .map((branch) => branch.name.trim().toLowerCase())
+      .filter(Boolean)
+  );
+  return items.filter((item) => {
+    const label = item.branchLabel.trim().toLowerCase();
+    return GENERAL_GALLERY_LABELS.has(label) || activeNames.has(label);
+  });
+}
 
 function matchBranchSlug(
   branch?: { name?: string | null; code?: string | null } | null
@@ -186,8 +158,14 @@ export function getCategoryRoomMedia(
         alt: "Hotel H Grand Hayathnagar Non-AC room interior",
       };
     }
+    if (slug === "hastinapuram") {
+      return {
+        src: "/assets/non-ac-room-hastinapuram.jpg",
+        alt: "Hotel H Grand Hastinapuram Non-AC room interior",
+      };
+    }
     return {
-      src: "/assets/non-ac-room-hastinapuram.jpg",
+      src: "/assets/interior-room-classic.jpg",
       alt: `Hotel H Grand${branch?.name ? ` ${branch.name}` : ""} Non-AC room interior`,
     };
   }
@@ -204,8 +182,14 @@ export function getCategoryRoomMedia(
       alt: "Hotel H Grand Hayathnagar AC room interior",
     };
   }
+  if (slug === "hastinapuram") {
+    return {
+      src: "/assets/ac-room-hastinapuram.jpg",
+      alt: "Hotel H Grand Hastinapuram AC room interior",
+    };
+  }
   return {
-    src: "/assets/ac-room-hastinapuram.jpg",
+    src: "/assets/interior-room-suite.jpg",
     alt: `Hotel H Grand${branch?.name ? ` ${branch.name}` : ""} AC room interior`,
   };
 }

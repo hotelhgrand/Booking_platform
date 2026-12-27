@@ -399,7 +399,7 @@ test("GuestConfirmationPageView renders feedback submission form for checked_out
   assert.doesNotMatch(submittedHtml, /Submit Feedback/);
 });
 
-test("OwnerFeedbackSection, BranchManagementView, and routes preserve access and validation", () => {
+test("OwnerFeedbackSection, BranchManagementView, and routes preserve access and validation", async () => {
   const fbItems: OwnerFeedbackRecord[] = [
     {
       id: 1,
@@ -548,4 +548,32 @@ test("OwnerFeedbackSection, BranchManagementView, and routes preserve access and
   assert.ok(!getNavItemsForRole(true, false).some((item) => item.to === "/manage/branches"));
   const appSource = fs.readFileSync(path.join(SRC_ROOT, "App.tsx"), "utf8");
   assert.match(appSource, /path="\/manage\/branches"/);
+
+  const { BranchFormModal } = await import("../src/components/branches/BranchFormModal.tsx");
+  const { EMPTY_BRANCH_FORM } = await import("../src/utils/branches.ts");
+
+  // Identity-locked branches still validate and allow Owner name edits while keeping code locked
+  const lockedMissingNameErr = validateBranchForm(
+    {
+      ...EMPTY_BRANCH_FORM,
+      name: "",
+      code: "HGR-HYD-04",
+      phone: "9963868833",
+    },
+    { identityLocked: true }
+  );
+  assert.ok(lockedMissingNameErr.name);
+  assert.equal(lockedMissingNameErr.code, undefined);
+
+  const formHtml = renderToStaticMarkup(
+    React.createElement(BranchFormModal, {
+      isOpen: true,
+      branch: { ...adminBranch, id: 4, name: "LB Nagar", code: "HGR-HYD-04", identity_locked: true },
+      onClose: () => undefined,
+      onSaved: () => undefined,
+    })
+  );
+  assert.match(formHtml, /id="branch-form-name"[^>]*value="LB Nagar"/);
+  assert.doesNotMatch(formHtml, /<input id="branch-form-name"[^>]*disabled/);
+  assert.match(formHtml, /<input id="branch-form-code"[^>]*disabled/);
 });

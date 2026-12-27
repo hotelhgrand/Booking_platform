@@ -1149,6 +1149,7 @@ export interface HotelMediaAsset {
   storage_key?: string | null;
   title: string;
   alt: string;
+  hidden?: boolean;
   width?: number;
   height?: number;
   mime_type?: string;

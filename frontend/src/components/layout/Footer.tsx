@@ -1,16 +1,19 @@
 import { Clock, ShieldCheck } from "lucide-react";
 import { Link } from "react-router-dom";
 import { useHotelMedia } from "../../context/MediaContext";
+import { useAsyncData } from "../../hooks/useAsyncData";
+import { fetchPublicBranches } from "../../services/publicApi";
 
-const PROPERTY_LINKS = [
-  { id: 1, name: "Hastinapuram" },
-  { id: 2, name: "Panjagutta" },
+const FALLBACK_PROPERTY_LINKS = [
   { id: 3, name: "Hayathnagar" },
   { id: 4, name: "LB Nagar" },
 ];
 
 export function Footer() {
   const { logoUrl } = useHotelMedia();
+  const { data: activeBranches } = useAsyncData((signal) => fetchPublicBranches(signal), []);
+  const propertyLinks =
+    activeBranches && activeBranches.length > 0 ? activeBranches : FALLBACK_PROPERTY_LINKS;
   return (
     <footer className="site-footer">
       <div className="container">
@@ -68,7 +71,7 @@ export function Footer() {
           <div>
             <div className="footer-col-title">Book by Property</div>
             <div className="footer-col-list">
-              {PROPERTY_LINKS.map((branch) => (
+              {propertyLinks.map((branch) => (
                 <Link key={branch.id} to={`/categories?branch_id=${branch.id}`}>
                   {branch.name}
                 </Link>

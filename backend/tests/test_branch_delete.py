@@ -5,7 +5,7 @@ from werkzeug.security import generate_password_hash
 
 from app import create_app
 from app.extensions import db
-from app.models import AdminAuditLog, Branch, RoomCategory, User
+from app.models import AdminAuditLog, Branch, HotelMediaAsset, RoomCategory, User
 
 
 class TestBranchDelete(unittest.TestCase):
@@ -140,6 +140,129 @@ class TestBranchDelete(unittest.TestCase):
             headers={"Authorization": f"Bearer {self.owner_token}"},
         )
         self.assertEqual(resp.status_code, 404)
+
+    def test_public_media_manifest_excludes_inactive_and_deleted_branches(self):
+        with self.app.app_context():
+            b2 = db.session.get(Branch, 2)
+            b2.is_active = False
+            db.session.add_all(
+                [
+                    HotelMediaAsset(
+                        slot_type="branch_photo",
+                        branch_id=2,
+                        title="Inactive Panjagutta Photo",
+                        storage_backend="local",
+                        storage_key="a" * 32 + ".jpg",
+                        is_active=True,
+                    ),
+                    HotelMediaAsset(
+                        slot_type="branch_photo",
+                        branch_id=3,
+                        title="Active Hayathnagar Photo",
+                        storage_backend="local",
+                        storage_key="b" * 32 + ".jpg",
+                        is_active=True,
+                    ),
+                    HotelMediaAsset(
+                        slot_type="gallery",
+                        branch_id=None,
+                        title="Company Lobby",
+                        storage_backend="local",
+                        storage_key="c" * 32 + ".jpg",
+                        is_active=True,
+                    ),
+                ]
+            )
+            db.session.commit()
+
+        manifest = self.client.get("/api/public/media").get_json()["media"]
+        self.assertNotIn("2", manifest["branches"])
+        self.assertIn("3", manifest["branches"])
+        self.assertEqual(len(manifest["company_gallery"]), 1)
+
+    def test_owner_can_update_and_delete_branch_image_names_with_rbac(self):
+        with self.app.app_context():
+            b3_photo = HotelMediaAsset(
+                slot_type="branch_photo",
+                branch_id=3,
+                title="Old Hayathnagar Cover",
+                alt="Old alt",
+                storage_backend="local",
+                storage_key="d" * 32 + ".jpg",
+                is_active=True,
+            )
+            b3_gallery = HotelMediaAsset(
+                slot_type="gallery",
+                branch_id=3,
+                gallery_category="interior",
+                title="Lobby Old",
+                alt="Lobby alt",
+                storage_backend="local",
+                storage_key="e" * 32 + ".jpg",
+                is_active=True,
+            )
+            db.session.add_all([b3_photo, b3_gallery])
+            db.session.commit()
+            photo_uuid = b3_photo.asset_uuid
+            gallery_uuid = b3_gallery.asset_uuid
+
+        # Branch manager cannot edit branch_photo slot metadata
+        mgr_blocked = self.client.patch(
+            f"/api/media/{photo_uuid}",
+            headers={"Authorization": f"Bearer {self.manager_token}"},
+            json={"title": "Manager Hack"},
+        )
+        self.assertEqual(mgr_blocked.status_code, 403)
+
+        # Owner can update branch_photo name & alt
+        owner_upd = self.client.patch(
+            f"/api/media/{photo_uuid}",
+            headers={"Authorization": f"Bearer {self.owner_token}"},
+            json={"title": "Hayathnagar Grand Entrance", "alt": "Refreshed exterior"},
+        )
+        self.assertEqual(owner_upd.status_code, 200)
+        self.assertEqual(owner_upd.get_json()["asset"]["title"], "Hayathnagar Grand Entrance")
+
+        # Owner can update gallery photo title & category, then delete it
+        gal_upd = self.client.patch(
+            f"/api/media/{gallery_uuid}",
+            headers={"Authorization": f"Bearer {self.owner_token}"},
+            json={"title": "Hayathnagar AC Suite", "gallery_category": "ac"},
+        )
+        self.assertEqual(gal_upd.status_code, 200)
+        self.assertEqual(gal_upd.get_json()["asset"]["title"], "Hayathnagar AC Suite")
+        self.assertEqual(gal_upd.get_json()["asset"]["category"], "ac")
+
+        gal_del = self.client.delete(
+            f"/api/media/gallery/{gallery_uuid}",
+            headers={"Authorization": f"Bearer {self.owner_token}"},
+        )
+        self.assertEqual(gal_del.status_code, 200)
+
+        # Owner can update a Built-in Default slot image name/title and delete/hide a default slot
+        slot_meta = self.client.put(
+            "/api/media/slots/ac_room/metadata",
+            headers={"Authorization": f"Bearer {self.owner_token}"},
+            json={
+                "branch_id": 3,
+                "title": "Hayathnagar Deluxe AC Room",
+                "alt": "Clean deluxe AC room",
+                "fallback_url": "/assets/ac-room-hayathnagar.jpg",
+            },
+        )
+        self.assertEqual(slot_meta.status_code, 200)
+        slot_asset = slot_meta.get_json()["asset"]
+        self.assertEqual(slot_asset["title"], "Hayathnagar Deluxe AC Room")
+        self.assertEqual(slot_asset["url"], "/assets/ac-room-hayathnagar.jpg")
+
+        slot_hide = self.client.delete(
+            "/api/media/slots/ac_room?branch_id=3&hide_default=1",
+            headers={"Authorization": f"Bearer {self.owner_token}"},
+        )
+        self.assertEqual(slot_hide.status_code, 200)
+        pub_after = self.client.get("/api/public/media").get_json()["media"]
+        self.assertTrue(pub_after["branches"]["3"]["ac_room"]["hidden"])
+        self.assertEqual(pub_after["branches"]["3"]["ac_room"]["url"], "")
 
 
 if __name__ == "__main__":

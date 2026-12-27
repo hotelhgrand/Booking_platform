@@ -77,8 +77,13 @@ registerHooks({
 const { NavbarView } = await import("../src/components/layout/Navbar.tsx");
 const { Footer } = await import("../src/components/layout/Footer.tsx");
 const { HomePage } = await import("../src/pages/HomePage.tsx");
-const { HOTEL_BRAND_ASSETS, HOTEL_GALLERY_ITEMS, getBranchMedia, getCategoryRoomMedia } =
-  await import("../src/utils/hotelMedia.ts");
+const {
+  HOTEL_BRAND_ASSETS,
+  HOTEL_GALLERY_ITEMS,
+  filterGalleryItemsByActiveBranches,
+  getBranchMedia,
+  getCategoryRoomMedia,
+} = await import("../src/utils/hotelMedia.ts");
 
 test("Unified Natural Indigo, Orange Peach & Odious Orange palette tokens exist cleanly", () => {
   const varsCss = fs.readFileSync(path.join(SRC_ROOT, "styles/variables.css"), "utf8").toLowerCase();
@@ -132,7 +137,14 @@ test("Unified Natural Indigo, Orange Peach & Odious Orange palette tokens exist 
 test("Downloaded Hotel H Grand images exist in public/assets and map accurately", () => {
   assert.ok(fs.existsSync(path.join(PUBLIC_ASSETS_DIR, "hotelhgrand-logo.jpg")));
   assert.ok(fs.existsSync(path.join(PUBLIC_ASSETS_DIR, "hero-hotelhgrand.webp")));
-  assert.equal(HOTEL_GALLERY_ITEMS.length, 11);
+  assert.equal(HOTEL_GALLERY_ITEMS.length, 5);
+  assert.ok(
+    HOTEL_GALLERY_ITEMS.every(
+      (item) =>
+        !/hastinapuram|panjagutta/i.test(`${item.title} ${item.branchLabel} ${item.src}`)
+    ),
+    "Deleted branches (Hastinapuram, Panjagutta) must not appear in HOTEL_GALLERY_ITEMS"
+  );
 
   for (const item of HOTEL_GALLERY_ITEMS) {
     const filename = path.basename(item.src);
@@ -142,6 +154,12 @@ test("Downloaded Hotel H Grand images exist in public/assets and map accurately"
     );
   }
 
+  const lbNagarOnlyGallery = filterGalleryItemsByActiveBranches(HOTEL_GALLERY_ITEMS, [
+    { name: "LB Nagar" },
+  ]);
+  assert.equal(lbNagarOnlyGallery.length, 2);
+  assert.ok(lbNagarOnlyGallery.every((item) => item.branchLabel === "Hotel H Grand"));
+
   assert.equal(getBranchMedia({ name: "Hastinapuram", code: "HGR-HYD-01" }).isAuthenticPropertyPhoto, true);
   assert.equal(getBranchMedia({ name: "Panjagutta", code: "HGR-HYD-02" }).isAuthenticPropertyPhoto, true);
   assert.equal(getBranchMedia({ name: "Hayathnagar", code: "HGR-HYD-03" }).isAuthenticPropertyPhoto, true);
@@ -149,6 +167,7 @@ test("Downloaded Hotel H Grand images exist in public/assets and map accurately"
 
   assert.match(getCategoryRoomMedia(true, { name: "Panjagutta", code: "HGR-HYD-02" }).src, /ac-room-panjagutta/);
   assert.match(getCategoryRoomMedia(false, { name: "Hayathnagar", code: "HGR-HYD-03" }).src, /non-ac-room-hayathnagar/);
+  assert.match(getCategoryRoomMedia(true, { name: "LB Nagar", code: "HGR-HYD-04" }).src, /interior-room-suite/);
 });
 
 test("Public Header and Footer expose clean Fit Song–inspired navigation without staff leakage", () => {
@@ -180,8 +199,9 @@ test("Public Header and Footer expose clean Fit Song–inspired navigation witho
     React.createElement(MemoryRouter, null, React.createElement(Footer))
   );
   assert.match(footerHtml, /src="\/assets\/hotelhgrand-logo\.jpg"/);
-  assert.match(footerHtml, /Hastinapuram/);
+  assert.match(footerHtml, /Hayathnagar/);
   assert.match(footerHtml, /LB Nagar/);
+  assert.doesNotMatch(footerHtml, /Hastinapuram|Panjagutta/i);
   assert.doesNotMatch(footerHtml, /login|register|owner|manager/i);
 });
 

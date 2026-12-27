@@ -75,13 +75,13 @@ export function validateBranchForm(
   options?: { identityLocked?: boolean }
 ): BranchFormErrors {
   const errors: BranchFormErrors = {};
+  const name = values.name.trim();
+  if (!name) {
+    errors.name = "Branch name is required.";
+  } else if (name.length > 120) {
+    errors.name = "Branch name must not exceed 120 characters.";
+  }
   if (!options?.identityLocked) {
-    const name = values.name.trim();
-    if (!name) {
-      errors.name = "Branch name is required.";
-    } else if (name.length > 120) {
-      errors.name = "Branch name must not exceed 120 characters.";
-    }
     const code = values.code.trim().toUpperCase();
     if (!code) {
       errors.code = "Branch code is required.";

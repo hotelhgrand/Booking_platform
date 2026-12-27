@@ -1,4 +1,4 @@
-import { API_BASE_URL, apiDelete, apiGet, apiPatch, apiPost } from "./api.ts";
+import { API_BASE_URL, apiDelete, apiGet, apiPatch, apiPost, apiPut } from "./api.ts";
 import type {
   HotelMediaAsset,
   HotelMediaSlotType,
@@ -77,10 +77,18 @@ export async function uploadHotelMediaAsset({
 
 export async function deleteHotelMediaSlot(
   slotType: Exclude<HotelMediaSlotType, "gallery">,
-  branchId?: number | null
+  branchId?: number | null,
+  options?: { hideDefault?: boolean }
 ): Promise<{ message: string }> {
+  const params: Record<string, string | number> = {};
+  if (branchId !== undefined && branchId !== null) {
+    params.branch_id = branchId;
+  }
+  if (options?.hideDefault) {
+    params.hide_default = "1";
+  }
   return apiDelete<{ message: string }>(`/media/slots/${encodeURIComponent(slotType)}`, {
-    params: branchId !== undefined && branchId !== null ? { branch_id: branchId } : undefined,
+    params: Object.keys(params).length > 0 ? params : undefined,
     auth: true,
   });
 }
@@ -153,4 +161,44 @@ export async function replaceBranchPhotoAsset(
   return apiPost(`/media/branch-photos/${encodeURIComponent(itemId)}/replace`, formData, {
     auth: true,
   });
+}
+
+export interface UpdateHotelMediaPayload {
+  title?: string;
+  alt?: string;
+  gallery_category?: "ac" | "non_ac" | "interior";
+}
+
+export async function updateHotelMediaAsset(
+  itemId: string,
+  payload: UpdateHotelMediaPayload
+): Promise<{ message: string; asset: HotelMediaAsset }> {
+  return apiPatch<{ message: string; asset: HotelMediaAsset }>(
+    `/media/${encodeURIComponent(itemId)}`,
+    payload,
+    { auth: true }
+  );
+}
+
+export async function updateSlotMediaMetadata(
+  slotType: Exclude<HotelMediaSlotType, "gallery">,
+  payload: {
+    branchId?: number | null;
+    title: string;
+    alt?: string;
+    fallbackUrl: string;
+  }
+): Promise<{ message: string; asset: HotelMediaAsset }> {
+  return apiPut<{ message: string; asset: HotelMediaAsset }>(
+    `/media/slots/${encodeURIComponent(slotType)}/metadata`,
+    {
+      ...(payload.branchId !== undefined && payload.branchId !== null
+        ? { branch_id: payload.branchId }
+        : {}),
+      title: payload.title,
+      alt: payload.alt,
+      fallback_url: payload.fallbackUrl,
+    },
+    { auth: true }
+  );
 }

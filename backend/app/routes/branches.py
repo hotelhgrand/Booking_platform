@@ -25,6 +25,10 @@ from app.models import (
     User,
 )
 from app.services.audit_service import record_admin_audit
+from app.services.hotel_media_service import (
+    collect_branch_media_storage_refs,
+    purge_branch_media_storage,
+)
 from app.routes.helpers import (
     escape_like_pattern,
     get_json_body,
@@ -488,12 +492,6 @@ def update_admin_branch(branch_id: int):
         parsed_name, name_err = _validate_required_text(payload.get("name"), "name", max_len=120)
         if name_err is not None:
             return name_err
-        if parsed_name != branch.name and identity_locked:
-            return json_error(
-                "branch_identity_locked",
-                "Core branch identities and branches with historical bookings cannot be renamed.",
-                409,
-            )
         next_name = parsed_name
 
     next_code = branch.code
@@ -784,6 +782,7 @@ def delete_admin_branch(branch_id: int):
     deleted_code = branch.code
     deleted_city = branch.city
     actor = get_current_user()
+    media_refs = collect_branch_media_storage_refs(deleted_id)
 
     try:
         db.session.delete(branch)
@@ -812,6 +811,8 @@ def delete_admin_branch(branch_id: int):
         db.session.rollback()
         current_app.logger.exception("Database error deleting branch id=%s", deleted_id)
         return json_error("database_error", "Unable to delete branch.", 503)
+
+    purge_branch_media_storage(media_refs)
 
     return (
         jsonify(

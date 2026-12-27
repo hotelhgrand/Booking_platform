@@ -1,4 +1,4 @@
-import { ArrowRight, Clock, MapPin, Snowflake, Users, Wind } from "lucide-react";
+import { ArrowRight, Camera, Clock, MapPin, Snowflake, Users, Wind } from "lucide-react";
 import type { BookingType, PublicCategoryOption } from "../../types/api";
 import {
   getConfiguredCategoryRateForBookingType,
@@ -60,7 +60,14 @@ export function CategoryCard({
   return (
     <Card interactive>
       <div className="room-showcase-media">
-        <img src={roomMedia.src} alt={roomMedia.alt} loading="lazy" />
+        {roomMedia.src ? (
+          <img src={roomMedia.src} alt={roomMedia.alt} loading="lazy" />
+        ) : (
+          <div className="branch-card-media-placeholder">
+            <Camera size={24} aria-hidden="true" />
+            <span style={{ fontSize: "0.78rem" }}>{option.name}</span>
+          </div>
+        )}
       </div>
 
       <CardBody className="room-card-body">

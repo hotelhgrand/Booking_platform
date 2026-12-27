@@ -2,6 +2,7 @@ import {
   ArrowLeft,
   ArrowRight,
   CalendarClock,
+  Camera,
   Check,
   CheckCircle2,
   Clock,
@@ -897,12 +898,19 @@ export function CategoryDetailsPage() {
                 </div>
 
                 <figure className="detail-media-frame" style={{ margin: 0 }}>
-                  <img
-                    src={resolveCategoryPhoto(selectedOption.is_ac, branch).src}
-                    alt={resolveCategoryPhoto(selectedOption.is_ac, branch).alt}
-                    fetchPriority="high"
-                    decoding="async"
-                  />
+                  {resolveCategoryPhoto(selectedOption.is_ac, branch).src ? (
+                    <img
+                      src={resolveCategoryPhoto(selectedOption.is_ac, branch).src}
+                      alt={resolveCategoryPhoto(selectedOption.is_ac, branch).alt}
+                      fetchPriority="high"
+                      decoding="async"
+                    />
+                  ) : (
+                    <div className="branch-card-media-placeholder" style={{ minHeight: "260px" }}>
+                      <Camera size={28} aria-hidden="true" />
+                      <span style={{ fontSize: "0.85rem" }}>Room photography not published yet</span>
+                    </div>
+                  )}
                   <figcaption className="media-caption">
                     {branch?.name ?? "HotelHGrand"} &middot;{" "}
                     {selectedOption.ac_label || category.name} interior preview

@@ -86,7 +86,9 @@ export function MediaProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const value = useMemo<MediaContextValue>(() => {
-    const customLogo = resolveBackendMediaUrl(manifest?.logo?.url);
+    const customLogo = manifest?.logo?.hidden
+      ? null
+      : resolveBackendMediaUrl(manifest?.logo?.url);
     const logoUrl = customLogo ?? HOTEL_BRAND_ASSETS.logo;
 
     const resolveBranchPhoto = (
@@ -97,8 +99,19 @@ export function MediaProvider({ children }: { children: ReactNode }) {
         branch?.id !== undefined && branch?.id !== null
           ? manifest?.branches?.[String(branch.id)]
           : null;
+      if (branchEntry?.branch_photo?.hidden && !branchEntry?.cover_photo) {
+        return {
+          src: null,
+          alt: `${branch?.name ?? "Hotel H Grand"} branch overview`,
+          caption: branch?.name ? `${branch.name} · Branch Photos Updating Soon` : "Hotel H Grand",
+          isAuthenticPropertyPhoto: false,
+        };
+      }
       const override =
-        branchEntry?.cover_photo ?? branchEntry?.branch_photo ?? branchEntry?.gallery?.[0] ?? null;
+        branchEntry?.cover_photo ??
+        (branchEntry?.branch_photo?.hidden ? null : branchEntry?.branch_photo) ??
+        branchEntry?.gallery?.[0] ??
+        null;
       const overrideUrl = resolveBackendMediaUrl(override?.card_url ?? override?.url);
       if (overrideUrl) {
         return {
@@ -121,6 +134,12 @@ export function MediaProvider({ children }: { children: ReactNode }) {
           ? manifest?.branches?.[String(branch.id)]
           : null;
       const slot = isAc === false ? branchOverrides?.non_ac_room : branchOverrides?.ac_room;
+      if (slot?.hidden) {
+        return {
+          src: "",
+          alt: fallback.alt,
+        };
+      }
       const overrideUrl = resolveBackendMediaUrl(slot?.card_url ?? slot?.url);
       if (overrideUrl) {
         return {
@@ -134,11 +153,13 @@ export function MediaProvider({ children }: { children: ReactNode }) {
     const customGallery: HotelGalleryItem[] = [];
     if (manifest) {
       for (const item of manifest.company_gallery ?? []) {
+        if (item.hidden) continue;
         const mapped = mapAssetToGalleryItem(item, "Hotel H Grand");
         if (mapped) customGallery.push(mapped);
       }
       for (const [, bucket] of Object.entries(manifest.branches ?? {})) {
         for (const item of bucket?.gallery ?? []) {
+          if (item.hidden) continue;
           const mapped = mapAssetToGalleryItem(item, "Branch Gallery");
           if (mapped) customGallery.push(mapped);
         }

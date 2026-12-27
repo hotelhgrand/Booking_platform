@@ -40,6 +40,7 @@ import { formatInr } from "../utils/format.ts";
 import { useHotelMedia } from "../context/MediaContext";
 import {
   HOTEL_BRAND_ASSETS,
+  filterGalleryItemsByActiveBranches,
   type HotelGalleryItem,
 } from "../utils/hotelMedia";
 import { useScrollReveal } from "../utils/scrollReveal";
@@ -187,10 +188,15 @@ export function HomePage() {
     [allCategoryOptions]
   );
 
+  const visibleGalleryItems = useMemo(
+    () => filterGalleryItemsByActiveBranches(galleryItems, branches),
+    [galleryItems, branches]
+  );
+
   const filteredGallery = useMemo(() => {
-    if (galleryFilter === "all") return [...galleryItems];
-    return galleryItems.filter((item) => item.category === galleryFilter);
-  }, [galleryFilter, galleryItems]);
+    if (galleryFilter === "all") return visibleGalleryItems;
+    return visibleGalleryItems.filter((item) => item.category === galleryFilter);
+  }, [galleryFilter, visibleGalleryItems]);
 
   const activeLightboxItem =
     lightboxIndex !== null && lightboxIndex >= 0 && lightboxIndex < filteredGallery.length
