@@ -292,7 +292,7 @@ export function LoginPage({ portalRole }: { portalRole: StaffPortalRole }) {
                     background: "none",
                     border: "none",
                     padding: "4px 0",
-                    color: "var(--color-primary, #16284C)",
+                    color: "var(--color-primary, #023441)",
                     textDecoration: "underline",
                     cursor: "pointer",
                     fontSize: "0.9rem",

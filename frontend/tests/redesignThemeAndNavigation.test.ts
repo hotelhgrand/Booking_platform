@@ -80,30 +80,35 @@ const { HomePage } = await import("../src/pages/HomePage.tsx");
 const { HOTEL_BRAND_ASSETS, HOTEL_GALLERY_ITEMS, getBranchMedia, getCategoryRoomMedia } =
   await import("../src/utils/hotelMedia.ts");
 
-test("Official Navy, Luxury Cream & Premium Amber palette tokens exist cleanly", () => {
+test("Unified Natural Indigo, Orange Peach & Odious Orange palette tokens exist cleanly", () => {
   const varsCss = fs.readFileSync(path.join(SRC_ROOT, "styles/variables.css"), "utf8").toLowerCase();
   const globalCss = fs.readFileSync(path.join(SRC_ROOT, "styles/global.css"), "utf8").toLowerCase();
   for (const expectedHex of [
-    "#16284c",
-    "#f2e8d5",
-    "#ffb547",
-    "#faf7f0",
+    "#023441",
+    "#04495b",
+    "#01252f",
+    "#efbb91",
+    "#e7aa79",
+    "#ffe0c0",
     "#ffffff",
-    "#101d36",
-    "#fff8eb",
-    "#5f6673",
-    "#6b7280",
-    "#e3d9c8",
-    "#e99d2e",
-    "#223a66",
+    "#f6f8f9",
     "#16794b",
     "#c0392b",
     "#b7791f",
     "#2563eb",
   ]) {
-    assert.ok(varsCss.includes(expectedHex), `Expected Official Brand token ${expectedHex} in variables.css`);
+    assert.ok(varsCss.includes(expectedHex), `Expected Unified Brand token ${expectedHex} in variables.css`);
   }
   for (const removedHex of [
+    "#16284c",
+    "#f2e8d5",
+    "#ffb547",
+    "#faf7f0",
+    "#101d36",
+    "#fff8eb",
+    "#e3d9c8",
+    "#e99d2e",
+    "#223a66",
     "#142d4e",
     "#0b1628",
     "#c5a46d",

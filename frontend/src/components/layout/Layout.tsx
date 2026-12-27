@@ -185,15 +185,21 @@ export function Layout({ children }: { children: ReactNode }) {
   const isStaffOrAdminRoute =
     location.pathname.startsWith("/manage") ||
     location.pathname.startsWith("/owner") ||
-    location.pathname.startsWith("/manager");
+    location.pathname.startsWith("/manager") ||
+    location.pathname.startsWith("/receptionist") ||
+    location.pathname.startsWith("/accept-owner-invite") ||
+    location.pathname.startsWith("/reset-password");
+  const surfaceScope = isPrivateWorkspace || isStaffOrAdminRoute ? "staff" : "public";
 
   useEffect(() => {
     if (typeof document === "undefined") {
       return;
     }
-    // Public website uses Classic Luxury Light Theme exclusively.
+    // Unified HotelHGrand palette (Natural Indigo, Orange Peach & Odious Orange) applies
+    // across all routes; data-surface-scope separates public layout from staff portals.
     document.documentElement.setAttribute("data-theme", isPrivateWorkspace ? theme : "light");
-  }, [isPrivateWorkspace, theme]);
+    document.documentElement.setAttribute("data-surface-scope", surfaceScope);
+  }, [isPrivateWorkspace, surfaceScope, theme]);
 
   useEffect(() => {
     setMobileDrawerOpen(false);
@@ -226,7 +232,10 @@ export function Layout({ children }: { children: ReactNode }) {
 
   if (!isPrivateWorkspace) {
     return (
-      <div className="app-shell">
+      <div
+        className={isStaffOrAdminRoute ? "app-shell" : "app-shell app-shell-public"}
+        data-surface-scope={surfaceScope}
+      >
         <Navbar />
         <main className="app-main">{children}</main>
         <Footer />
@@ -262,7 +271,10 @@ export function Layout({ children }: { children: ReactNode }) {
       ?.label ?? (isOwner ? "Owner Portal" : "Receptionist Portal");
 
   return (
-    <div className={`ops-shell${sidebarCollapsed ? " ops-shell-collapsed" : ""}`}>
+    <div
+      className={`ops-shell${sidebarCollapsed ? " ops-shell-collapsed" : ""}`}
+      data-surface-scope="staff"
+    >
       {mobileDrawerOpen ? (
         <div
           className="ops-sidebar-backdrop"

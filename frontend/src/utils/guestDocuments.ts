@@ -70,27 +70,28 @@ export async function buildGuestConfirmationPngBlob(
   }
   ctx.scale(scale, scale);
 
-  // Official HotelHGrand Palette: Deep Navy #16284C, Dark Navy #101D36, Luxury Cream #F2E8D5, Premium Amber #FFB547
-  const navy = "#16284C";
-  const gold = "#FFB547";
-  const ivory = "#FAF7F0";
+  // Unified HotelHGrand Brand Palette: Natural Indigo #023441, Orange Peach #EFBB91, Odious Orange #FFE0C0
+  const indigo = "#023441";
+  const orangePeach = "#EFBB91";
+  const odiousOrange = "#FFE0C0";
+  const backdrop = "#F6F8F9";
   const surface = "#FFFFFF";
-  const border = "#E3D9C8";
-  const ink = "#101D36";
-  const muted = "#5F6673";
+  const border = "#C8D6DA";
+  const ink = "#023441";
+  const muted = "#46646C";
   const successBg = "#EAF7EE";
   const successInk = "#16794B";
 
-  ctx.fillStyle = ivory;
+  ctx.fillStyle = backdrop;
   ctx.fillRect(0, 0, width, height);
 
   // Header band
-  ctx.fillStyle = navy;
+  ctx.fillStyle = indigo;
   ctx.fillRect(0, 0, width, 152);
-  ctx.fillStyle = gold;
+  ctx.fillStyle = orangePeach;
   ctx.fillRect(0, 146, width, 6);
 
-  ctx.fillStyle = gold;
+  ctx.fillStyle = orangePeach;
   ctx.font = "700 13px sans-serif";
   ctx.fillText("HOTELHGRAND HOSPITALITY · OFFICIAL BOOKING CONFIRMATION", 48, 46);
 
@@ -98,7 +99,7 @@ export async function buildGuestConfirmationPngBlob(
   ctx.font = "700 30px Georgia, serif";
   ctx.fillText("Reservation Confirmation & Receipt", 48, 86);
 
-  ctx.fillStyle = "#F2E8D5";
+  ctx.fillStyle = odiousOrange;
   ctx.font = "500 15px sans-serif";
   ctx.fillText(`Booking Reference: ${booking.booking_reference}`, 48, 120);
 
@@ -173,7 +174,7 @@ export async function buildGuestConfirmationPngBlob(
     ctx.fillText(truncated, 300, y);
 
     y += 18;
-    ctx.strokeStyle = "#F2E8D5";
+    ctx.strokeStyle = "#FFE0C0";
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(68, y);
