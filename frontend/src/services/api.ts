@@ -8,9 +8,9 @@ function resolveDefaultApiBaseUrl(): string {
   if (typeof configured === "string" && configured.trim()) {
     return configured.trim();
   }
-  // In Vite browser dev mode, route through the same-origin /api proxy so localhost/IPv6/port
-  // differences never trigger cross-origin fetch failures. Node/tsx tests still use :5000.
-  if (typeof window !== "undefined" && Boolean(import.meta.env?.DEV)) {
+  // In any browser runtime (dev proxy or same-origin Vercel production rewrite), default to /api
+  // so missing build-time env vars never fall back to the visitor's localhost. Node tests use :5000.
+  if (typeof window !== "undefined") {
     return "/api";
   }
   return DEFAULT_API_BASE_URL;
