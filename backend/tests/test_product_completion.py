@@ -502,9 +502,23 @@ class TestProductCompletionBatch(unittest.TestCase):
         )
         self.assertEqual(dup_res.status_code, 409)
 
-        # Core branch #1 (Hastinapuram): operational contact/maps edits succeed, identity rename/relabel blocked
+        # Protected core branch #4 (LB Nagar): identity rename/relabel blocked (409), operational edits on #1 succeed
+        core_b4 = Branch(
+            id=4,
+            name="LB Nagar",
+            code="HGR-HYD-04",
+            city="Hyderabad",
+            state="Telangana",
+            country="India",
+            phone="9963868833",
+            whatsapp="9963868833",
+            is_active=True,
+        )
+        db.session.add(core_b4)
+        db.session.commit()
+
         rename_blocked = self.client.patch(
-            "/api/branches/1",
+            "/api/branches/4",
             headers=owner_headers,
             json={"name": "Renamed Core Branch"},
         )
@@ -534,9 +548,17 @@ class TestProductCompletionBatch(unittest.TestCase):
             "https://www.google.com/maps?cid=13199079978181570136",
         )
 
-        # Safe deactivation blocked on Branch 1 because manager_1 is active (and active bookings if present)
+        # Once Branch 1 has a booking, both rename and deactivation are blocked (409)
         self._create_booking(branch_id=1, room_id=self.room1.id, status="confirmed", ref="HGR-BR-ACT")
         db.session.commit()
+        booked_rename_blocked = self.client.patch(
+            "/api/branches/1",
+            headers=owner_headers,
+            json={"name": "Renamed After Booking"},
+        )
+        self.assertEqual(booked_rename_blocked.status_code, 409)
+        self.assertEqual(booked_rename_blocked.get_json()["error"], "branch_identity_locked")
+
         deact_blocked = self.client.patch(
             "/api/branches/1/status",
             headers=owner_headers,
