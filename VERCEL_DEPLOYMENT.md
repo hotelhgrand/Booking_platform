@@ -5,7 +5,7 @@ This setup deploys **both** the React/Vite frontend and the Python Flask backend
 - **Vercel Python Serverless Function** → `api/index.py` (serves `/api/*` using pure-Python `pg8000`)
 - **Supabase PostgreSQL** → Transaction Pooler (`:6543`) with `DB_POOL_USE_NULLPOOL=true`
 - **SMTP Email** → Built-in `smtplib` (via env vars **or** encrypted in PostgreSQL via Owner Settings)
-- **Cloudinary** → Both hotel media **and** authenticated private expense receipts (`cld:` keys), manageable dynamically via Owner Settings + Supabase Vault (with env var fallback)
+- **Supabase Storage** → Both hotel media (`hotel-media` public bucket) **and** authenticated private expense receipts (`expense-receipts` private bucket, `sb:` keys) via server-side `SUPABASE_SERVICE_ROLE_KEY`
 - **Upstash Redis (REST)** → Shared sliding-window rate limiting across serverless instances (free tier)
 - **Vercel Cron / External Cron** → `/api/internal/cron/cancel-expired-unpaid` (protected by `CRON_SECRET`)
 
@@ -18,7 +18,7 @@ This setup deploys **both** the React/Vite frontend and the Python Flask backend
    flask --app run db upgrade
    ```
    Use the **Transaction Pooler URL** (port `6543`) for Vercel `DATABASE_URL`.
-2. **Cloudinary** account (Free tier) — copy `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET`.
+2. **Supabase Storage**: Create `hotel-media` (public) and `expense-receipts` (private) buckets in your Supabase project, and copy your `SUPABASE_URL` and server-side `SUPABASE_SERVICE_ROLE_KEY`.
 3. **Upstash Redis** database (Free tier, Mumbai/Singapore region) — copy `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN`.
 4. **SMTP Provider** (choose any one):
    - **Brevo SMTP** (recommended free tier: 300 emails/day, reliable deliverability): `smtp-relay.brevo.com`, port `587`, `SMTP_USE_TLS=true`
@@ -54,10 +54,11 @@ This setup deploys **both** the React/Vite frontend and the Python Flask backend
 
 | Variable | Value / Example |
 | :--- | :--- |
-| `CLOUDINARY_CLOUD_NAME` | Your Cloudinary cloud name |
-| `CLOUDINARY_API_KEY` | Your Cloudinary API key |
-| `CLOUDINARY_API_SECRET` | Your Cloudinary API secret |
-| `EXPENSE_RECEIPT_STORAGE` | `cloudinary` *(auto-enabled on Vercel when Cloudinary is set)* |
+| `SUPABASE_URL` | Your Supabase project URL (`https://<project>.supabase.co`) |
+| `SUPABASE_SERVICE_ROLE_KEY` | Server-side Supabase service-role / secret key *(never expose to frontend)* |
+| `SUPABASE_MEDIA_BUCKET` | `hotel-media` *(public bucket for hotel/branch/room/gallery images)* |
+| `SUPABASE_RECEIPTS_BUCKET` | `expense-receipts` *(private bucket for expense receipts)* |
+| `EXPENSE_RECEIPT_STORAGE` | `supabase` *(auto-enabled on Vercel when Supabase Storage is set)* |
 | `UPSTASH_REDIS_REST_URL` | `https://xxxx.upstash.io` |
 | `UPSTASH_REDIS_REST_TOKEN` | Your Upstash REST token |
 | `ONLINE_PAYMENTS_ENABLED` | `false` *(flip to `true` only after verifying Razorpay webhook)* |
@@ -99,6 +100,6 @@ https://yourdomain.com/api/webhooks/payments/razorpay
 ---
 
 ## 5. Known Serverless Limits to Keep in Mind
-- **Vercel request body limit is `4.5 MB`**: Media/receipt uploads via the API exceeding 4.5 MB are rejected by Vercel's edge before reaching Flask. Keep uploaded images/PDFs under ~4 MB (or migrate to direct browser-to-Cloudinary signed uploads later).
+- **Vercel request body limit is `4.5 MB`**: Media/receipt uploads via the API exceeding 4.5 MB are rejected by Vercel's edge before reaching Flask. Keep uploaded images/PDFs under ~4 MB.
 - **Cold starts**: The first request after idle may take ~1–3 s. Monitor Razorpay webhook delivery logs after enabling live payments.
 - **Database migrations**: Run `flask --app run db upgrade` against Supabase manually or via CI before deploying schema changes — never run migrations inside a serverless cold start.

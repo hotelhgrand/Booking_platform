@@ -63,7 +63,7 @@ flowchart LR
   API --> DB["PostgreSQL (Supabase via pg8000)\nTransaction Pooler :6543 / NullPool"]
   API --> RL["Rate Limiter\n(Upstash Redis REST / In-Memory)"]
   API --> RZP["Razorpay REST v1\n& Signed Webhooks"]
-  API --> CLD["Cloudinary\n(Hotel Media & Private Receipts)"]
+  API --> SB["Supabase Storage\n(Public Media & Private Receipts)"]
   API --> SMTP["SMTP Provider\n(Brevo / Resend / Gmail)"]
   Cron["Vercel Cron / QStash\n(CRON_SECRET Bearer)"] -->|"POST /api/internal/cron/..."| API
 ```
@@ -71,7 +71,7 @@ flowchart LR
 **Design Highlights**
 - **Route-level code splitting**: `HomePage` stays eager for fast LCP while all secondary guest routes and management portals load via `React.lazy()` + `Suspense` (initial JS payload reduced from `1,332.44 kB` / `332.82 kB` gzip to `383.88 kB` / `113.38 kB` gzip).
 - **Concurrency-safe bookings**: Row-level `FOR UPDATE` locking on rooms, bookings, and payments prevents double-booking under concurrent traffic.
-- **Stateless serverless compatibility**: Pure-Python `pg8000` driver, `DB_POOL_USE_NULLPOOL=true` support, encrypted DB-backed SMTP config (no read-only FS writes on Vercel), authenticated Cloudinary expense receipts (`cld:` keys), and Upstash Redis REST distributed rate limiting.
+- **Stateless serverless compatibility**: Pure-Python `pg8000` driver, `DB_POOL_USE_NULLPOOL=true` support, encrypted DB-backed SMTP config (no read-only FS writes on Vercel), authenticated Supabase Storage expense receipts (`sb:` keys), and Upstash Redis REST distributed rate limiting.
 
 ---
 
@@ -97,8 +97,8 @@ Room counts, categories, and inventory allocations are configurable per branch b
 | **Front-Desk & Receptionist** | Walk-in and offline booking creation, arrival/departure/pending/no-show queues, room status management (`available`, `cleaning`, `maintenance`, `out_of_service`), permitted guest-count/request edits, and audited check-in/check-out lifecycle actions. |
 | **Owner & Multi-Owner Admin** | Company-wide dashboard, multi-owner invitation & acceptance workflow, branch manager lifecycle, encrypted SMTP settings with live test-email action, and administrative audit logs. |
 | **Staff & Payroll** | Branch staff records, employment/deactivation tracking, attendance records, salary payment entries, correction/void workflows, and full payroll audit history. |
-| **Expenses, Finance & P&L** | Separate **branch-wise**, **company-wide**, and **consolidated** reporting scopes, private receipt attachments (local disk or authenticated Cloudinary), analytics charts, CSV/Excel/PDF exports, and strict separation of demo data from real P&L records. |
-| **Media Management** | Hotel logo, branch covers, and gallery uploads backed by Cloudinary (with local fallback), sorting/cover metadata, and responsive `srcSet` transform helpers. |
+| **Expenses, Finance & P&L** | Separate **branch-wise**, **company-wide**, and **consolidated** reporting scopes, private receipt attachments (local disk or private Supabase Storage), analytics charts, CSV/Excel/PDF exports, and strict separation of demo data from real P&L records. |
+| **Media Management** | Hotel logo, branch covers, room images, and gallery uploads backed by Supabase Storage (`hotel-media` bucket), sorting/cover metadata, and safe replacement cleanup. |
 | **Notifications & Email** | Operational dashboard notifications plus transactional email via `SMTP_*` env vars or Owner Settings (stored encrypted in PostgreSQL). |
 
 ---
@@ -154,7 +154,7 @@ These approved product rules must be preserved during any modification:
 | **Backend** | Python 3.12 / 3.13, Flask 3.1, SQLAlchemy 2.1, Alembic (`Flask-Migrate`), `Flask-JWT-Extended`, `flask-cors`, `openpyxl`, Waitress (WSGI) |
 | **Database** | PostgreSQL / Supabase (pure-Python `pg8000` driver); MySQL 8 (`PyMySQL`) fallback; SQLite for unit tests |
 | **Payments** | Razorpay REST API v1 + raw-body HMAC webhook verification |
-| **Storage & Media** | Cloudinary (hotel images & authenticated private expense receipts) |
+| **Storage & Media** | Supabase Storage (`hotel-media` public bucket & `expense-receipts` private bucket) |
 | **Rate Limiting** | Upstash Redis REST (atomic Lua sliding window) / bounded in-memory sliding window |
 | **Email (SMTP)** | Python `smtplib` (STARTTLS / SSL) — compatible with Brevo, Resend, Gmail, Zoho, or AWS SES |
 | **Hosting & CI** | Vercel Serverless (`api/index.py` + `frontend/dist/`), Docker / Docker Compose, GitHub Actions CI |
@@ -193,7 +193,7 @@ Booking_platform/
 │   │   ├── context/                 # AuthContext, MediaContext, ThemeContext
 │   │   ├── hooks/                   # Custom React hooks (useAsyncData, etc.)
 │   │   ├── pages/                   # Lazy-loaded public & management routes
-│   │   ├── services/                # Typed API clients + single-flight JWT refresh + Cloudinary srcSet
+│   │   ├── services/                # Typed API clients + single-flight JWT refresh + media URL helpers
 │   │   ├── styles/                  # Design tokens & global styles
 │   │   ├── types/                   # TypeScript API contracts
 │   │   ├── utils/                   # Booking, availability, pricing, validation, formatting helpers
@@ -227,7 +227,7 @@ All API routes are prefixed with `/api`. Protected endpoints enforce server-side
 | `payments` / `customers` / `feedback` | `/api/payments/*`, `/api/customers/*`, `/api/feedback/*` | Payment tracking, customer search/export, guest reviews |
 | `team` | `/api/team/*` | Branch staff records, attendance, salary payments, voids & corrections |
 | `expenses` / `finance` / `reports` | `/api/expenses/*`, `/api/finance/*`, `/api/reports/*` | Expense CRUD, private receipt streaming, branch/company/consolidated finance, P&L & exports |
-| `media` / `notifications` / `owner_settings` | `/api/media/*`, `/api/notifications/*`, `/api/owner-settings/*` | Cloudinary media management, dashboard alerts, encrypted SMTP config & test emails |
+| `media` / `notifications` / `owner_settings` | `/api/media/*`, `/api/notifications/*`, `/api/owner-settings/*` | Supabase Storage media management, dashboard alerts, encrypted SMTP config & test emails |
 | `internal_cron` | `GET/POST /api/internal/cron/cancel-expired-unpaid` | Secret-protected (`CRON_SECRET` Bearer) scheduled unpaid booking cleanup |
 
 ---
@@ -297,7 +297,7 @@ docker compose up --build
 
 ## Database Bootstrap & Migrations
 
-Current Alembic head revision: **`c9e2f4a8b1d0_add_cloudinary_settings_table.py`**
+Current Alembic head revision: **`e8a3c1d9f4b2_remove_cloudinary_settings_and_tighten_storage.py`**
 
 ```powershell
 cd backend
@@ -310,7 +310,7 @@ alembic -c migrations/alembic.ini heads
 
 To bootstrap a brand-new database in order:
 1. Configure `DATABASE_URL` (or `DB_*`) and `SECRET_KEY` in `backend/.env`.
-2. Run `flask --app run db upgrade` and confirm revision `c9e2f4a8b1d0`.
+2. Run `flask --app run db upgrade` and confirm revision `e8a3c1d9f4b2`.
 3. Create the four approved branches (`Hastinapuram`, `Panjagutta`, `Hayathnagar`, `LB Nagar`), their `Standard` (`max_occupancy = 4`) categories, and real room inventory. *(Never run `seed_branches.py` or `seed_dev_inventory.py` against production — `seed_branches.py` enforces safety blocks against non-local/production DBs.)*
 4. Seed approved production pricing rules (idempotent):
    ```powershell
@@ -320,7 +320,7 @@ To bootstrap a brand-new database in order:
    ```powershell
    flask --app run create-owner --full-name "Hotel Owner" --email "owner@example.com" --phone "+919876543210"
    ```
-6. Configure Cloudinary and SMTP (via env vars or Owner Settings), then verify `GET /api/health` and `GET /api/public/branches`.
+6. Configure Supabase Storage buckets (`hotel-media` public, `expense-receipts` private) and SMTP (via env vars or Owner Settings), then verify `GET /api/health` and `GET /api/public/branches`.
 
 ### Useful CLI Commands
 
@@ -329,7 +329,7 @@ flask --app run cancel-expired-unpaid-bookings --dry-run
 flask --app run cancel-expired-unpaid-bookings
 flask --app run audit-phone-e164 --default-region IN
 flask --app run create-branch-manager
-flask --app run migrate-media-cloudinary --dry-run
+flask --app run migrate-media-supabase --dry-run
 ```
 
 ---
@@ -343,7 +343,7 @@ Copy [backend/.env.example](backend/.env.example) → `backend/.env` and (for cr
 | **Core & Security** | `APP_ENV`, `SECRET_KEY`, `CORS_ALLOWED_ORIGINS`, `TRUSTED_PROXY_COUNT`, `AUTH_PUBLIC_REGISTRATION_ENABLED` | In `production`, `DEBUG` is forced off, weak/short `SECRET_KEY` values fail startup, and CORS rejects `*`. Set `AUTH_PUBLIC_REGISTRATION_ENABLED=false` for guest-only public sites. |
 | **Database** | `DATABASE_URL`, `DB_POOLER_MODE`, `DB_SSLMODE`, `DB_POOL_USE_NULLPOOL`, `DB_POOL_SIZE`, `DB_MAX_OVERFLOW` | Use Supabase Transaction Pooler (`:6543`) with `DB_POOL_USE_NULLPOOL=true` on serverless. MySQL 8 fallback uses `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`. |
 | **Payments** | `ONLINE_PAYMENTS_ENABLED`, `RAZORPAY_ENVIRONMENT`, `RAZORPAY_LIVE_MODE_APPROVED`, `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET` | Keep `ONLINE_PAYMENTS_ENABLED=false`, `RAZORPAY_ENVIRONMENT=test`, and `RAZORPAY_LIVE_MODE_APPROVED=false` until KYC & webhook checks pass. |
-| **Media & Receipts** | `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET`, `EXPENSE_RECEIPT_STORAGE` | Managed via Supabase Vault in Owner Settings (with `.env` fallback when unconfigured). Set `EXPENSE_RECEIPT_STORAGE=cloudinary` on stateless hosts (auto-enabled on Vercel). |
+| **Media & Receipts** | `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_MEDIA_BUCKET`, `SUPABASE_RECEIPTS_BUCKET`, `EXPENSE_RECEIPT_STORAGE` | Managed via Supabase Storage (`hotel-media` public bucket, `expense-receipts` private bucket). Keep `SUPABASE_SERVICE_ROLE_KEY` strictly on the backend. |
 | **SMTP Email** | `SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM_EMAIL`, `SMTP_FROM_NAME`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_USE_TLS`, `SMTP_USE_SSL` | Works with Brevo, Resend, Gmail (App Password), or Zoho. Can also be managed encrypted inside PostgreSQL via Owner Settings. |
 | **Serverless & Cron** | `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`, `CRON_SECRET` | Enables distributed Redis rate limiting across serverless instances and authenticates `/api/internal/cron/cancel-expired-unpaid`. |
 | **Observability** | `LOG_FORMAT`, `SENTRY_DSN`, `SENTRY_TRACES_SAMPLE_RATE` | `LOG_FORMAT=json` enables structured JSON logs with automatic secret redaction (default on `production` / Vercel). `SENTRY_DSN` is optional. |
@@ -356,7 +356,7 @@ Copy [backend/.env.example](backend/.env.example) → `backend/.env` and (for cr
 ### Option 1: Complete Vercel Serverless (Configured in Repo)
 This repository ships ready-to-deploy Vercel configuration ([vercel.json](vercel.json), [api/index.py](api/index.py), [requirements.txt](requirements.txt)). See **[VERCEL_DEPLOYMENT.md](VERCEL_DEPLOYMENT.md)** for the full step-by-step setup covering:
 - Supabase Transaction Pooler (`:6543`) + `NullPool`
-- Cloudinary hotel media & authenticated expense receipts
+- Supabase Storage hotel media & authenticated private expense receipts
 - Upstash Redis REST distributed rate limiting
 - SMTP email configuration (Brevo / Resend / Gmail)
 - Vercel Cron & external 3–5 min scheduler setup for `CRON_SECRET`-protected auto-cancellation
@@ -401,17 +401,17 @@ npm run build
 - **HTTP Hardening**: Explicit CORS allowlist (no `*`), `ProxyFix` hop configuration, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`, CSP `default-src 'none'`, and HSTS in production over HTTPS.
 - **Uploads**: Extension, size, and magic-byte validation on both hotel media and expense receipts.
 - **Request Tracing & Logging**: Every response includes an `X-Request-ID` header (validated/propagated or auto-generated). Structured JSON logs automatically redact passwords, tokens, API keys, and payment secrets.
-- **Never Commit**: Real `.env` files, `DATABASE_URL` credentials, `SECRET_KEY`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`, `CLOUDINARY_API_SECRET`, `UPSTASH_REDIS_REST_TOKEN`, `SMTP_PASSWORD`, `CRON_SECRET`, or database backups.
+- **Never Commit**: Real `.env` files, `DATABASE_URL` credentials, `SECRET_KEY`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`, `SUPABASE_SERVICE_ROLE_KEY`, `UPSTASH_REDIS_REST_TOKEN`, `SMTP_PASSWORD`, `CRON_SECRET`, or database backups.
 
 ---
 
 ## Pre-Launch Checklist
 
-- [ ] Provision production Supabase PostgreSQL (`ap-south-1`), run `flask --app run db upgrade`, and verify head `e6f4a9c21b08`.
+- [ ] Provision production Supabase PostgreSQL (`ap-south-1`), run `flask --app run db upgrade`, and verify head `e8a3c1d9f4b2`.
 - [ ] Configure the four real branches, room categories, physical room inventory, and approved pricing rules.
 - [ ] Create the initial Owner account via `flask --app run create-owner`.
 - [ ] Set all production environment variables (`APP_ENV=production`, strong `SECRET_KEY`, `CORS_ALLOWED_ORIGINS`, `TRUSTED_PROXY_COUNT`, `AUTH_PUBLIC_REGISTRATION_ENABLED=false`).
-- [ ] Configure Cloudinary credentials and verify hotel photo + private expense receipt upload/download.
+- [ ] Configure Supabase Storage buckets (`hotel-media` & `expense-receipts`) and verify hotel photo + private expense receipt upload/download.
 - [ ] Configure Upstash Redis REST credentials (for multi-instance/serverless rate limiting).
 - [ ] Configure SMTP and verify test email + owner invitation delivery end-to-end.
 - [ ] Complete Razorpay **test-mode** checkout, retry, failure, and duplicate-webhook tests before flipping `RAZORPAY_ENVIRONMENT=live` and `RAZORPAY_LIVE_MODE_APPROVED=true`.

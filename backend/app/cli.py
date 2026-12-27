@@ -452,20 +452,20 @@ def register_cli_commands(app) -> None:
             f"Demo branch managers summary: created={created}, reset={updated}, skipped={skipped}."
         )
 
-    @app.cli.command("migrate-media-cloudinary")
+    @app.cli.command("migrate-media-supabase")
     @click.option(
         "--dry-run",
         is_flag=True,
         default=False,
-        help="Preview local images that would be uploaded to Cloudinary without modifying DB or cloud.",
+        help="Preview local images that would be uploaded to Supabase Storage without modifying DB or cloud.",
     )
-    def migrate_media_cloudinary_command(dry_run: bool) -> None:
-        """Idempotently migrate local hotel images and built-in assets to Cloudinary + hotel_media_assets."""
-        from app.services.hotel_media_service import migrate_local_media_to_cloudinary
+    def migrate_media_supabase_command(dry_run: bool) -> None:
+        """Idempotently migrate local hotel images and built-in assets to Supabase Storage + hotel_media_assets."""
+        from app.services.hotel_media_service import migrate_local_media_to_supabase
 
-        report = migrate_local_media_to_cloudinary(dry_run=dry_run)
+        report = migrate_local_media_to_supabase(dry_run=dry_run)
         click.echo(
-            f"Cloudinary media migration (dry_run={dry_run}): "
+            f"Supabase Storage media migration (dry_run={dry_run}): "
             f"uploaded={len(report['uploaded'])}, "
             f"skipped={len(report['skipped'])}, "
             f"errors={len(report['errors'])}"

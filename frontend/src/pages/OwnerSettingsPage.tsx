@@ -23,22 +23,18 @@ import {
   changeOwnerPassword,
   fetchOwnerSettings,
   requestOwnerEmailChange,
-  saveOwnerCloudinarySettings,
   saveOwnerSmtpSettings,
   sendOwnerSmtpTestEmail,
-  testOwnerCloudinaryConnection,
   updateOwnerProfile,
   verifyOwnerEmailChange,
 } from "../services/ownerSettingsApi.ts";
 import type { AuthUser, OwnerSettingsData } from "../types/api";
 import {
-  validateOwnerCloudinaryForm,
   validateOwnerEmailChangeForm,
   validateOwnerPasswordChangeForm,
   validateOwnerProfileForm,
   validateOwnerSmtpForm,
   validateSmtpTestRecipient,
-  type OwnerCloudinaryFormErrors,
   type OwnerEmailFormErrors,
   type OwnerPasswordFormErrors,
   type OwnerProfileFormErrors,
@@ -98,20 +94,6 @@ export interface OwnerSettingsViewProps {
   onSmtpTestRecipientChange?: (value: string) => void;
   onSubmitSmtpSettings?: (event: FormEvent<HTMLFormElement>) => void;
   onSendSmtpTestEmail?: () => void;
-  cloudinaryCloudName?: string;
-  cloudinaryApiKey?: string;
-  cloudinaryApiSecret?: string;
-  showCloudinarySecret?: boolean;
-  cloudinaryErrors?: OwnerCloudinaryFormErrors;
-  cloudinaryFeedback?: { type: "success" | "error" | "warning"; message: string } | null;
-  savingCloudinary?: boolean;
-  testingCloudinary?: boolean;
-  onCloudinaryCloudNameChange?: (value: string) => void;
-  onCloudinaryApiKeyChange?: (value: string) => void;
-  onCloudinaryApiSecretChange?: (value: string) => void;
-  onToggleCloudinarySecret?: () => void;
-  onSubmitCloudinarySettings?: (event: FormEvent<HTMLFormElement>) => void;
-  onTestCloudinaryConnection?: () => void;
   onRetry: () => void;
   onFullNameChange: (value: string) => void;
   onSubmitProfile: (event: FormEvent<HTMLFormElement>) => void;
@@ -186,20 +168,6 @@ export function OwnerSettingsView({
   onSmtpTestRecipientChange,
   onSubmitSmtpSettings,
   onSendSmtpTestEmail,
-  cloudinaryCloudName = "",
-  cloudinaryApiKey = "",
-  cloudinaryApiSecret = "",
-  showCloudinarySecret = false,
-  cloudinaryErrors = {},
-  cloudinaryFeedback = null,
-  savingCloudinary = false,
-  testingCloudinary = false,
-  onCloudinaryCloudNameChange,
-  onCloudinaryApiKeyChange,
-  onCloudinaryApiSecretChange,
-  onToggleCloudinarySecret,
-  onSubmitCloudinarySettings,
-  onTestCloudinaryConnection,
   onRetry,
   onFullNameChange,
   onSubmitProfile,
@@ -959,231 +927,6 @@ export function OwnerSettingsView({
                 </div>
               </div>
             </section>
-
-            {/* Section 5: Cloudinary Media & Receipt Storage (Supabase Vault) */}
-            <section className="ops-section-card" aria-labelledby="owner-cloudinary-heading">
-              <div className="ops-section-header">
-                <div className="ops-section-title-group">
-                  <span className="eyebrow">Cloud Media &amp; Receipt Storage</span>
-                  <h2 id="owner-cloudinary-heading" style={{ fontSize: "1.25rem" }}>
-                    Cloudinary Configuration (Supabase Vault)
-                  </h2>
-                  <p className="ops-status-note">
-                    Manage Cloudinary credentials used for hotel photos and expense receipts. API
-                    secrets are encrypted in Supabase Vault, validated before activation, and never
-                    returned to the browser.
-                  </p>
-                </div>
-                <div className="ops-inline-badges">
-                  <span
-                    className={`badge ${
-                      settings?.cloudinary?.source === "supabase_vault_error"
-                        ? "badge-danger"
-                        : settings?.cloudinary?.configured
-                          ? "badge-success"
-                          : "badge-warning"
-                    }`}
-                  >
-                    {settings?.cloudinary?.source === "supabase_vault_error"
-                      ? "Configuration Error"
-                      : settings?.cloudinary?.configured
-                        ? "Cloudinary Active"
-                        : "Not Configured"}
-                  </span>
-                  <span
-                    className={`badge ${
-                      settings?.cloudinary?.source === "supabase_vault"
-                        ? "badge-gold"
-                        : "badge-neutral"
-                    }`}
-                  >
-                    {settings?.cloudinary?.source === "supabase_vault"
-                      ? "Supabase Vault"
-                      : settings?.cloudinary?.source === "environment"
-                        ? ".env Fallback"
-                        : settings?.cloudinary?.source === "supabase_vault_error"
-                          ? "Vault Unavailable"
-                          : "Unconfigured"}
-                  </span>
-                  <span
-                    className={`badge ${
-                      settings?.cloudinary?.last_test_status === "verified"
-                        ? "badge-success"
-                        : settings?.cloudinary?.last_test_status === "failed"
-                          ? "badge-danger"
-                          : "badge-neutral"
-                    }`}
-                  >
-                    {settings?.cloudinary?.last_test_status === "verified"
-                      ? "Verified"
-                      : settings?.cloudinary?.last_test_status === "failed"
-                        ? "Verification Failed"
-                        : "Unverified"}
-                  </span>
-                </div>
-              </div>
-
-              {settings?.cloudinary?.last_tested_at ? (
-                <p className="ops-status-note" style={{ marginBottom: "10px" }}>
-                  Last validated:{" "}
-                  <span className="ops-cell-mono">
-                    {new Date(settings.cloudinary.last_tested_at).toLocaleString()}
-                  </span>
-                </p>
-              ) : null}
-
-              {settings?.cloudinary?.error ||
-              (settings?.cloudinary?.last_test_status === "failed" &&
-                settings.cloudinary.last_test_error) ? (
-                <div
-                  className="avail-banner avail-banner-error"
-                  role="alert"
-                  style={{ marginBottom: "10px" }}
-                >
-                  <span>
-                    {settings.cloudinary.error ||
-                      `Last Cloudinary verification error: ${settings.cloudinary.last_test_error}`}
-                  </span>
-                </div>
-              ) : null}
-
-              {cloudinaryFeedback ? (
-                <div
-                  className={`avail-banner ${
-                    cloudinaryFeedback.type === "success"
-                      ? "avail-banner-success"
-                      : cloudinaryFeedback.type === "warning"
-                        ? "avail-banner-warning"
-                        : "avail-banner-error"
-                  }`}
-                  role={cloudinaryFeedback.type === "error" ? "alert" : "status"}
-                >
-                  {cloudinaryFeedback.message}
-                </div>
-              ) : null}
-
-              <form
-                onSubmit={onSubmitCloudinarySettings ?? ((e) => e.preventDefault())}
-                className="avail-form"
-                noValidate
-              >
-                <div className="form-grid-2">
-                  <div className="field-group">
-                    <label htmlFor="owner-cloudinary-cloud-name" className="field-label">
-                      Cloudinary Cloud Name
-                    </label>
-                    <input
-                      id="owner-cloudinary-cloud-name"
-                      type="text"
-                      autoComplete="off"
-                      className={cloudinaryErrors.cloudName ? "input input-invalid" : "input"}
-                      placeholder="your-cloud-name"
-                      value={cloudinaryCloudName}
-                      onChange={(e) => onCloudinaryCloudNameChange?.(e.target.value)}
-                      disabled={savingCloudinary || testingCloudinary}
-                      aria-invalid={Boolean(cloudinaryErrors.cloudName)}
-                    />
-                    {cloudinaryErrors.cloudName ? (
-                      <span className="field-error" role="alert">
-                        {cloudinaryErrors.cloudName}
-                      </span>
-                    ) : null}
-                  </div>
-
-                  <div className="field-group">
-                    <label htmlFor="owner-cloudinary-api-key" className="field-label">
-                      Cloudinary API Key
-                    </label>
-                    <input
-                      id="owner-cloudinary-api-key"
-                      type="text"
-                      autoComplete="off"
-                      className={cloudinaryErrors.apiKey ? "input input-invalid" : "input"}
-                      placeholder="123456789012345"
-                      value={cloudinaryApiKey}
-                      onChange={(e) => onCloudinaryApiKeyChange?.(e.target.value)}
-                      disabled={savingCloudinary || testingCloudinary}
-                      aria-invalid={Boolean(cloudinaryErrors.apiKey)}
-                    />
-                    {cloudinaryErrors.apiKey ? (
-                      <span className="field-error" role="alert">
-                        {cloudinaryErrors.apiKey}
-                      </span>
-                    ) : null}
-                  </div>
-
-                  <div className="field-group" style={{ gridColumn: "1 / -1" }}>
-                    <label htmlFor="owner-cloudinary-api-secret" className="field-label">
-                      Cloudinary API Secret
-                      {settings?.cloudinary?.api_secret_configured
-                        ? settings.cloudinary.vault_backed
-                          ? " (Stored in Supabase Vault)"
-                          : " (Loaded from Environment)"
-                        : ""}
-                    </label>
-                    <div className="search-input-wrap">
-                      <input
-                        id="owner-cloudinary-api-secret"
-                        type={showCloudinarySecret ? "text" : "password"}
-                        autoComplete="new-password"
-                        className={cloudinaryErrors.apiSecret ? "input input-invalid" : "input"}
-                        style={{ paddingRight: "44px" }}
-                        placeholder={
-                          settings?.cloudinary?.api_secret_configured
-                            ? "•••••••••••• (leave blank to keep current secret)"
-                            : "Enter Cloudinary API Secret"
-                        }
-                        value={cloudinaryApiSecret}
-                        onChange={(e) => onCloudinaryApiSecretChange?.(e.target.value)}
-                        disabled={savingCloudinary || testingCloudinary}
-                        aria-invalid={Boolean(cloudinaryErrors.apiSecret)}
-                      />
-                      <button
-                        type="button"
-                        className="search-clear-btn"
-                        onClick={onToggleCloudinarySecret}
-                        aria-label={
-                          showCloudinarySecret
-                            ? "Hide Cloudinary API secret"
-                            : "Show Cloudinary API secret"
-                        }
-                      >
-                        {showCloudinarySecret ? (
-                          <EyeOff size={16} aria-hidden="true" />
-                        ) : (
-                          <Eye size={16} aria-hidden="true" />
-                        )}
-                      </button>
-                    </div>
-                    {cloudinaryErrors.apiSecret ? (
-                      <span className="field-error" role="alert">
-                        {cloudinaryErrors.apiSecret}
-                      </span>
-                    ) : null}
-                  </div>
-                </div>
-
-                <div className="auth-actions-row">
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    onClick={() => onTestCloudinaryConnection?.()}
-                    disabled={savingCloudinary || testingCloudinary}
-                  >
-                    <CheckCircle2 size={15} aria-hidden="true" />
-                    {testingCloudinary ? "Testing Connection..." : "Test Connection"}
-                  </Button>
-                  <Button
-                    type="submit"
-                    variant="primary"
-                    disabled={savingCloudinary || testingCloudinary}
-                  >
-                    <Save size={15} aria-hidden="true" />
-                    {savingCloudinary ? "Verifying & Saving..." : "Save Cloudinary Settings"}
-                  </Button>
-                </div>
-              </form>
-            </section>
           </div>
         ) : null}
       </div>
@@ -1653,18 +1396,6 @@ export function OwnerSettingsPage() {
   const [savingSmtp, setSavingSmtp] = useState(false);
   const [testingSmtp, setTestingSmtp] = useState(false);
 
-  const [cloudinaryCloudName, setCloudinaryCloudName] = useState("");
-  const [cloudinaryApiKey, setCloudinaryApiKey] = useState("");
-  const [cloudinaryApiSecret, setCloudinaryApiSecret] = useState("");
-  const [showCloudinarySecret, setShowCloudinarySecret] = useState(false);
-  const [cloudinaryErrors, setCloudinaryErrors] = useState<OwnerCloudinaryFormErrors>({});
-  const [cloudinaryFeedback, setCloudinaryFeedback] = useState<{
-    type: "success" | "error" | "warning";
-    message: string;
-  } | null>(null);
-  const [savingCloudinary, setSavingCloudinary] = useState(false);
-  const [testingCloudinary, setTestingCloudinary] = useState(false);
-
   useEffect(() => {
     if (settingsState.data) {
       setLocalSettings(settingsState.data);
@@ -1680,10 +1411,6 @@ export function OwnerSettingsPage() {
             "contact@hotelhgrand.in"
         );
         setSmtpUsername(settingsState.data.smtp.username ?? "");
-      }
-      if (settingsState.data.cloudinary) {
-        setCloudinaryCloudName(settingsState.data.cloudinary.cloud_name ?? "");
-        setCloudinaryApiKey(settingsState.data.cloudinary.api_key ?? "");
       }
       if (settingsState.data.user.email && !smtpTestRecipientEmail) {
         setSmtpTestRecipientEmail(settingsState.data.user.email);
@@ -1941,86 +1668,6 @@ export function OwnerSettingsPage() {
     }
   }, [smtpTestRecipientEmail, settingsState]);
 
-  const handleSubmitCloudinarySettings = useCallback(
-    async (e: FormEvent<HTMLFormElement>) => {
-      e.preventDefault();
-      setCloudinaryFeedback(null);
-      const hasExistingSecret = Boolean(resolvedSettings?.cloudinary?.api_secret_configured);
-      const check = validateOwnerCloudinaryForm({
-        cloudName: cloudinaryCloudName,
-        apiKey: cloudinaryApiKey,
-        apiSecret: cloudinaryApiSecret,
-        hasExistingSecret,
-      });
-      if (!check.ok) {
-        setCloudinaryErrors(check.errors);
-        return;
-      }
-
-      setCloudinaryErrors({});
-      setSavingCloudinary(true);
-      try {
-        const res = await saveOwnerCloudinarySettings(check.payload);
-        setLocalSettings(res.settings);
-        setCloudinaryApiSecret("");
-        setShowCloudinarySecret(false);
-        setCloudinaryFeedback({
-          type: "success",
-          message:
-            res.message ||
-            "Cloudinary configuration verified and saved securely in Supabase Vault.",
-        });
-      } catch (err) {
-        setCloudinaryFeedback({
-          type: "error",
-          message:
-            err instanceof Error
-              ? err.message
-              : "Unable to verify and save Cloudinary configuration. Previous working configuration preserved.",
-        });
-      } finally {
-        setSavingCloudinary(false);
-      }
-    },
-    [cloudinaryCloudName, cloudinaryApiKey, cloudinaryApiSecret, resolvedSettings]
-  );
-
-  const handleTestCloudinaryConnection = useCallback(async () => {
-    setCloudinaryFeedback(null);
-    const hasExistingSecret = Boolean(resolvedSettings?.cloudinary?.api_secret_configured);
-    const check = validateOwnerCloudinaryForm({
-      cloudName: cloudinaryCloudName,
-      apiKey: cloudinaryApiKey,
-      apiSecret: cloudinaryApiSecret,
-      hasExistingSecret,
-    });
-    if (!check.ok) {
-      setCloudinaryErrors(check.errors);
-      return;
-    }
-
-    setCloudinaryErrors({});
-    setTestingCloudinary(true);
-    try {
-      const res = await testOwnerCloudinaryConnection(check.payload);
-      setCloudinaryFeedback({
-        type: "success",
-        message:
-          res.message || `Cloudinary connection verified for cloud '${res.result.cloud_name}'.`,
-      });
-      settingsState.reload();
-    } catch (err) {
-      setCloudinaryFeedback({
-        type: "error",
-        message:
-          err instanceof Error ? err.message : "Failed to verify Cloudinary connection.",
-      });
-      settingsState.reload();
-    } finally {
-      setTestingCloudinary(false);
-    }
-  }, [cloudinaryCloudName, cloudinaryApiKey, cloudinaryApiSecret, resolvedSettings, settingsState]);
-
   if (!isOwner) {
     return <StaffSecuritySettingsPage />;
   }
@@ -2113,32 +1760,6 @@ export function OwnerSettingsPage() {
       }}
       onSubmitSmtpSettings={handleSubmitSmtpSettings}
       onSendSmtpTestEmail={handleSendSmtpTestEmail}
-      cloudinaryCloudName={cloudinaryCloudName}
-      cloudinaryApiKey={cloudinaryApiKey}
-      cloudinaryApiSecret={cloudinaryApiSecret}
-      showCloudinarySecret={showCloudinarySecret}
-      cloudinaryErrors={cloudinaryErrors}
-      cloudinaryFeedback={cloudinaryFeedback}
-      savingCloudinary={savingCloudinary}
-      testingCloudinary={testingCloudinary}
-      onCloudinaryCloudNameChange={(val) => {
-        setCloudinaryCloudName(val);
-        setCloudinaryErrors((prev) => ({ ...prev, cloudName: undefined }));
-        setCloudinaryFeedback(null);
-      }}
-      onCloudinaryApiKeyChange={(val) => {
-        setCloudinaryApiKey(val);
-        setCloudinaryErrors((prev) => ({ ...prev, apiKey: undefined }));
-        setCloudinaryFeedback(null);
-      }}
-      onCloudinaryApiSecretChange={(val) => {
-        setCloudinaryApiSecret(val);
-        setCloudinaryErrors((prev) => ({ ...prev, apiSecret: undefined }));
-        setCloudinaryFeedback(null);
-      }}
-      onToggleCloudinarySecret={() => setShowCloudinarySecret((prev) => !prev)}
-      onSubmitCloudinarySettings={handleSubmitCloudinarySettings}
-      onTestCloudinaryConnection={handleTestCloudinaryConnection}
       onRetry={() => settingsState.reload()}
       onFullNameChange={(val) => {
         setFullNameInput(val);

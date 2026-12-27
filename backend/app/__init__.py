@@ -631,11 +631,14 @@ def create_app(test_config: dict | None = None):
     app.config["MEDIA_MAX_BYTES"] = int(
         os.getenv("MEDIA_MAX_BYTES", str(5 * 1024 * 1024))
     )
-    app.config["CLOUDINARY_CLOUD_NAME"] = os.getenv("CLOUDINARY_CLOUD_NAME", "").strip()
-    app.config["CLOUDINARY_API_KEY"] = os.getenv("CLOUDINARY_API_KEY", "").strip()
-    app.config["CLOUDINARY_API_SECRET"] = os.getenv("CLOUDINARY_API_SECRET", "").strip()
     app.config["EXPENSE_RECEIPT_STORAGE"] = (
         os.getenv("EXPENSE_RECEIPT_STORAGE", "").strip().lower()
+    )
+    app.config["SUPABASE_MEDIA_BUCKET"] = (
+        os.getenv("SUPABASE_MEDIA_BUCKET", "hotel-media").strip() or "hotel-media"
+    )
+    app.config["SUPABASE_RECEIPTS_BUCKET"] = (
+        os.getenv("SUPABASE_RECEIPTS_BUCKET", "expense-receipts").strip() or "expense-receipts"
     )
     app.config["CRON_SECRET"] = os.getenv("CRON_SECRET", "").strip()
     app.config["UPSTASH_REDIS_REST_URL"] = os.getenv("UPSTASH_REDIS_REST_URL", "").strip()

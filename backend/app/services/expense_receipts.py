@@ -1,19 +1,19 @@
-import io
 import os
 import re
-import time
-import urllib.error
-import urllib.request
 import uuid
 from pathlib import Path
 
 from flask import current_app
 from werkzeug.utils import secure_filename
 
-from app.services.cloudinary_config_service import (
-    CloudinaryConfigurationError,
-    get_cloudinary_credentials,
-    resolve_cloudinary_runtime_config,
+from app.services.supabase_storage_service import (
+    SupabaseStorageError,
+    SupabaseStorageNotConfiguredError,
+    delete_storage_object,
+    download_storage_object,
+    get_receipts_bucket_name,
+    is_supabase_storage_configured,
+    upload_storage_object,
 )
 
 DEFAULT_MAX_RECEIPT_BYTES = 5 * 1024 * 1024  # 5 MiB
@@ -27,102 +27,83 @@ ALLOWED_RECEIPT_EXTENSIONS: dict[str, str] = {
 }
 
 _STORAGE_KEY_RE = re.compile(r"^[a-f0-9]{32}\.(pdf|png|jpg|jpeg|webp)$")
-_CLOUDINARY_KEY_PREFIX = "cld:"
-_CLOUDINARY_KEY_RE = re.compile(r"^cld:[a-f0-9]{32}\.(pdf|png|jpg|jpeg|webp)$")
-_CLOUDINARY_RECEIPT_FOLDER = "hotelhgrand/expense_receipts"
+_SUPABASE_KEY_PREFIX = "sb:"
+_SUPABASE_KEY_RE = re.compile(r"^sb:[a-f0-9]{32}\.(pdf|png|jpg|jpeg|webp)$")
+_SUPABASE_RECEIPT_FOLDER = "receipts"
 
 
-def _is_cloudinary_configured() -> bool:
-    return resolve_cloudinary_runtime_config().configured
+def _is_supabase_receipts_ready() -> bool:
+    return bool(
+        is_supabase_storage_configured()
+        or current_app.config.get("SUPABASE_STORAGE_UPLOAD_HANDLER") is not None
+    )
 
 
-def _should_use_cloudinary_receipts() -> bool:
+def _should_use_supabase_receipts() -> bool:
     mode = str(current_app.config.get("EXPENSE_RECEIPT_STORAGE") or "").strip().lower()
     if mode == "local":
         return False
-    if mode == "cloudinary":
+    if mode == "supabase":
         return True
-    # Auto-use Cloudinary on stateless serverless runtimes when credentials are configured
-    # (or when an active Supabase Cloudinary config exists and needs to report an explicit error).
     if os.getenv("VERCEL") or os.getenv("SERVERLESS"):
-        cfg = resolve_cloudinary_runtime_config()
-        if cfg.configured or cfg.source == "supabase_vault_error":
-            return True
+        return True
+    # In non-test runtimes (or whenever Supabase Storage is configured), use private Supabase Storage.
+    if _is_supabase_receipts_ready() and (
+        not current_app.config.get("TESTING")
+        or current_app.config.get("SUPABASE_STORAGE_UPLOAD_HANDLER") is not None
+    ):
+        return True
     return False
 
 
-def is_cloudinary_receipt_key(storage_key: str | None) -> bool:
-    return bool(storage_key and _CLOUDINARY_KEY_RE.fullmatch(storage_key))
+def is_supabase_receipt_key(storage_key: str | None) -> bool:
+    return bool(storage_key and _SUPABASE_KEY_RE.fullmatch(storage_key))
 
 
-def _cloudinary_resource_and_public_id(storage_key: str) -> tuple[str, str, str]:
-    raw_name = storage_key[len(_CLOUDINARY_KEY_PREFIX) :]
-    stem = Path(raw_name).stem
+def _supabase_receipt_object_path(storage_key: str) -> tuple[str, str]:
+    raw_name = storage_key[len(_SUPABASE_KEY_PREFIX) :]
     ext = Path(raw_name).suffix.lower()
-    if ext == ".pdf":
-        return "raw", f"{_CLOUDINARY_RECEIPT_FOLDER}/{raw_name}", ext.lstrip(".")
-    return "image", f"{_CLOUDINARY_RECEIPT_FOLDER}/{stem}", ext.lstrip(".")
+    return f"{_SUPABASE_RECEIPT_FOLDER}/{raw_name}", ext.lstrip(".")
 
 
-def _upload_receipt_to_cloudinary(content: bytes, ext: str) -> tuple[str | None, tuple[str, str, int] | None]:
-    try:
-        creds = get_cloudinary_credentials()
-    except CloudinaryConfigurationError as exc:
-        return None, ("receipt_storage_misconfigured", str(exc), 503)
-
-    if not all(creds.values()):
+def _upload_receipt_to_supabase(
+    content: bytes,
+    ext: str,
+) -> tuple[str | None, tuple[str, str, int] | None]:
+    if not _is_supabase_receipts_ready():
         return None, (
             "receipt_storage_not_configured",
-            "Cloudinary credentials must be configured for cloud expense receipt storage.",
+            "Supabase Storage credentials must be configured for cloud expense receipt storage.",
             503,
         )
-    storage_key = f"{_CLOUDINARY_KEY_PREFIX}{uuid.uuid4().hex}{ext}"
-    resource_type, public_id, _fmt = _cloudinary_resource_and_public_id(storage_key)
-    try:
-        import cloudinary.uploader
 
-        upload_kwargs = dict(
-            public_id=public_id,
-            resource_type=resource_type,
-            type="authenticated",
-            overwrite=False,
-            unique_filename=False,
-            use_filename=False,
-            secure=True,
+    storage_key = f"{_SUPABASE_KEY_PREFIX}{uuid.uuid4().hex}{ext}"
+    object_path, _fmt = _supabase_receipt_object_path(storage_key)
+    mime_type = ALLOWED_RECEIPT_EXTENSIONS.get(ext, "application/octet-stream")
+    try:
+        upload_storage_object(
+            get_receipts_bucket_name(),
+            object_path,
+            content,
+            mime_type,
+            upsert=False,
+            cache_control="private, no-store",
+            public=False,
         )
-        try:
-            cloudinary.uploader.upload(
-                io.BytesIO(content),
-                cloud_name=creds["cloud_name"],
-                api_key=creds["api_key"],
-                api_secret=creds["api_secret"],
-                **upload_kwargs,
-            )
-        except Exception as exc:
-            if "401" in str(exc) or "unauthorized" in str(exc).lower() or "authorization" in exc.__class__.__name__.lower():
-                refreshed = get_cloudinary_credentials(force_refresh=True)
-                if refreshed != creds and all(refreshed.values()):
-                    cloudinary.uploader.upload(
-                        io.BytesIO(content),
-                        cloud_name=refreshed["cloud_name"],
-                        api_key=refreshed["api_key"],
-                        api_secret=refreshed["api_secret"],
-                        **upload_kwargs,
-                    )
-                else:
-                    raise
-            else:
-                raise
-    except CloudinaryConfigurationError as exc:
-        return None, ("receipt_storage_misconfigured", str(exc), 503)
-    except Exception:
-        current_app.logger.exception("Failed uploading expense receipt to Cloudinary")
+    except SupabaseStorageNotConfiguredError:
+        return None, (
+            "receipt_storage_not_configured",
+            "Supabase Storage credentials must be configured for cloud expense receipt storage.",
+            503,
+        )
+    except (SupabaseStorageError, Exception):
+        current_app.logger.exception("Failed uploading expense receipt to Supabase Storage")
         return None, ("receipt_upload_failed", "Unable to store receipt in cloud storage.", 502)
     return storage_key, None
 
 
 def get_receipt_upload_root() -> Path:
-    """Resolve the configured directory where expense receipts are stored."""
+    """Resolve the configured directory where local expense receipts are stored."""
     configured = current_app.config.get("EXPENSE_RECEIPT_UPLOAD_DIR")
     if configured:
         root = Path(configured)
@@ -167,10 +148,7 @@ def _sanitize_display_filename(raw_filename: str | None, ext: str) -> str:
 
 
 def save_receipt_file(file_storage) -> tuple[dict | None, tuple[str, str, int] | None]:
-    """Validate and persist an uploaded receipt file safely on disk.
-
-    Returns (metadata_dict, None) on success, or (None, (error_code, message, status_code)).
-    """
+    """Validate and persist an uploaded receipt file in private Supabase Storage or local test dir."""
     if file_storage is None:
         return None, ("validation_error", "Receipt file is required.", 400)
 
@@ -211,8 +189,8 @@ def save_receipt_file(file_storage) -> tuple[dict | None, tuple[str, str, int] |
             400,
         )
 
-    if _should_use_cloudinary_receipts():
-        storage_key, upload_err = _upload_receipt_to_cloudinary(content, ext)
+    if _should_use_supabase_receipts():
+        storage_key, upload_err = _upload_receipt_to_supabase(content, ext)
         if upload_err is not None:
             return None, upload_err
         return (
@@ -245,42 +223,21 @@ def save_receipt_file(file_storage) -> tuple[dict | None, tuple[str, str, int] |
 
 
 def fetch_receipt_bytes(storage_key: str | None) -> tuple[bytes | None, str | None]:
-    """Fetch receipt bytes from Cloudinary authenticated storage when key uses cld: prefix."""
-    if not is_cloudinary_receipt_key(storage_key):
-        return None, None
-    try:
-        creds = get_cloudinary_credentials()
-    except CloudinaryConfigurationError as exc:
-        current_app.logger.warning("Cloudinary config error fetching expense receipt: %s", exc.__class__.__name__)
-        return None, None
-    if not all(creds.values()):
+    """Fetch receipt bytes from private Supabase Storage when key uses sb: prefix."""
+    if not is_supabase_receipt_key(storage_key):
         return None, None
     assert storage_key is not None
-    resource_type, public_id, fmt = _cloudinary_resource_and_public_id(storage_key)
-    expires_at = int(time.time()) + 120
+    object_path, fmt = _supabase_receipt_object_path(storage_key)
     try:
-        import cloudinary.utils
-
-        signed_url = cloudinary.utils.private_download_url(
-            public_id,
-            fmt,
-            resource_type=resource_type,
-            type="authenticated",
-            expires_at=expires_at,
-            cloud_name=creds["cloud_name"],
-            api_key=creds["api_key"],
-            api_secret=creds["api_secret"],
-            secure=True,
-        )
-        with urllib.request.urlopen(signed_url, timeout=10) as resp:
-            return resp.read(), f".{fmt}"
-    except (urllib.error.URLError, TimeoutError, OSError, Exception):
-        current_app.logger.exception("Failed fetching expense receipt from Cloudinary")
+        data = download_storage_object(get_receipts_bucket_name(), object_path)
+        return data, f".{fmt}"
+    except (SupabaseStorageError, Exception):
+        current_app.logger.exception("Failed fetching expense receipt from Supabase Storage")
         return None, None
 
 
 def resolve_receipt_path(storage_key: str | None) -> Path | None:
-    """Safely resolve an existing receipt file path inside the upload root."""
+    """Safely resolve an existing receipt file path inside the local upload root."""
     if not storage_key or not _STORAGE_KEY_RE.fullmatch(storage_key):
         return None
     upload_root = get_receipt_upload_root()
@@ -291,29 +248,12 @@ def resolve_receipt_path(storage_key: str | None) -> Path | None:
 
 
 def delete_receipt_file(storage_key: str | None) -> None:
-    """Best-effort safe deletion of a receipt file from Cloudinary or local upload root."""
-    if is_cloudinary_receipt_key(storage_key):
-        try:
-            creds = get_cloudinary_credentials()
-        except CloudinaryConfigurationError:
-            return
-        if not all(creds.values()):
-            return
+    """Best-effort safe deletion of a receipt file from Supabase Storage or local upload root."""
+    if is_supabase_receipt_key(storage_key):
         assert storage_key is not None
-        resource_type, public_id, _fmt = _cloudinary_resource_and_public_id(storage_key)
+        object_path, _fmt = _supabase_receipt_object_path(storage_key)
         try:
-            import cloudinary.uploader
-
-            cloudinary.uploader.destroy(
-                public_id,
-                resource_type=resource_type,
-                type="authenticated",
-                invalidate=True,
-                cloud_name=creds["cloud_name"],
-                api_key=creds["api_key"],
-                api_secret=creds["api_secret"],
-                secure=True,
-            )
+            delete_storage_object(get_receipts_bucket_name(), object_path)
         except Exception:
             pass
         return

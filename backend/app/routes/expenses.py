@@ -32,7 +32,7 @@ from app.services.availability import CENT, SUPPORTED_CURRENCY, ZERO_MONEY
 from app.services.expense_receipts import (
     delete_receipt_file,
     fetch_receipt_bytes,
-    is_cloudinary_receipt_key,
+    is_supabase_receipt_key,
     resolve_receipt_path,
     save_receipt_file,
 )
@@ -940,7 +940,7 @@ def download_expense_receipt(expense_id: int):
     mime_type = (expense.receipt_mime_type or "application/octet-stream").strip().lower()
     as_download = request.args.get("download", "").strip().lower() in ("1", "true", "yes")
 
-    if is_cloudinary_receipt_key(expense.receipt_storage_key):
+    if is_supabase_receipt_key(expense.receipt_storage_key):
         data, suffix = fetch_receipt_bytes(expense.receipt_storage_key)
         if data is None:
             return json_error("receipt_not_found", "Receipt attachment file was not found.", 404)

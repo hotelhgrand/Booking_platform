@@ -6,7 +6,7 @@ from app.extensions import db
 from app.models.base import TimestampMixin
 
 MEDIA_SLOT_TYPES = ("logo", "branch_photo", "ac_room", "non_ac_room", "gallery")
-MEDIA_STORAGE_BACKENDS = ("cloudinary", "local")
+MEDIA_STORAGE_BACKENDS = ("supabase", "local")
 
 
 class HotelMediaAsset(TimestampMixin, db.Model):
@@ -39,7 +39,7 @@ class HotelMediaAsset(TimestampMixin, db.Model):
     width = db.Column(db.Integer, nullable=True)
     height = db.Column(db.Integer, nullable=True)
     size_bytes = db.Column(db.Integer, nullable=False, default=0)
-    storage_backend = db.Column(db.String(32), nullable=False, default="cloudinary")
+    storage_backend = db.Column(db.String(32), nullable=False, default="supabase")
     storage_key = db.Column(db.String(255), nullable=True)
     uploaded_by = db.Column(
         db.Integer,
@@ -75,7 +75,7 @@ class HotelMediaAsset(TimestampMixin, db.Model):
             name="ck_hotel_media_assets_slot_type_valid",
         ),
         db.CheckConstraint(
-            "storage_backend IN ('cloudinary', 'local')",
+            "storage_backend IN ('supabase', 'local')",
             name="ck_hotel_media_assets_storage_backend_valid",
         ),
         db.Index(

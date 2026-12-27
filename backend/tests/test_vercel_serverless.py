@@ -6,8 +6,8 @@ from unittest.mock import patch
 from app import create_app
 from app.services.email_service import _resolve_smtp_settings_file
 from app.services.expense_receipts import (
-    _should_use_cloudinary_receipts,
-    is_cloudinary_receipt_key,
+    _should_use_supabase_receipts,
+    is_supabase_receipt_key,
 )
 from app.services.rate_limiter import RateLimiterError, UpstashRedisSlidingWindowLimiter
 
@@ -85,19 +85,18 @@ class TestVercelServerlessReadiness(unittest.TestCase):
             with patch.dict(os.environ, {"VERCEL": "1"}):
                 self.assertIsNone(_resolve_smtp_settings_file())
 
-    def test_cloudinary_receipt_mode_and_key_detection(self):
-        self.assertTrue(is_cloudinary_receipt_key("cld:" + "a" * 32 + ".pdf"))
-        self.assertTrue(is_cloudinary_receipt_key("cld:" + "b" * 32 + ".jpg"))
-        self.assertFalse(is_cloudinary_receipt_key("a" * 32 + ".pdf"))
-        self.assertFalse(is_cloudinary_receipt_key("cld:../evil.pdf"))
+    def test_supabase_receipt_mode_and_key_detection(self):
+        self.assertTrue(is_supabase_receipt_key("sb:" + "a" * 32 + ".pdf"))
+        self.assertTrue(is_supabase_receipt_key("sb:" + "b" * 32 + ".jpg"))
+        self.assertFalse(is_supabase_receipt_key("a" * 32 + ".pdf"))
+        self.assertFalse(is_supabase_receipt_key("sb:../evil.pdf"))
 
         with self.app.app_context():
-            self.app.config["CLOUDINARY_CLOUD_NAME"] = "demo"
-            self.app.config["CLOUDINARY_API_KEY"] = "key"
-            self.app.config["CLOUDINARY_API_SECRET"] = "secret"
+            self.app.config["SUPABASE_URL"] = "https://example.supabase.co"
+            self.app.config["SUPABASE_SERVICE_ROLE_KEY"] = "sb_secret_test_key"
             self.app.config["EXPENSE_RECEIPT_STORAGE"] = ""
             with patch.dict(os.environ, {"VERCEL": "1"}):
-                self.assertTrue(_should_use_cloudinary_receipts())
+                self.assertTrue(_should_use_supabase_receipts())
 
     def test_upstash_redis_limiter_check_and_record(self):
         calls = []

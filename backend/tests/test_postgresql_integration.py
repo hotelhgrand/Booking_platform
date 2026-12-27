@@ -243,7 +243,7 @@ class PostgreSQLIntegrationTestCase(unittest.TestCase):
             self._reset_schema_and_replay_migrations()
 
             rev = db.session.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-            self.assertEqual(rev, "c9e2f4a8b1d0")
+            self.assertEqual(rev, "e8a3c1d9f4b2")
 
             insp = sa_inspect(db.engine)
             self.assertEqual(insp.dialect.name, "postgresql")
@@ -256,7 +256,6 @@ class PostgreSQLIntegrationTestCase(unittest.TestCase):
                 "branch_pricing_rules",
                 "branch_staff",
                 "branches",
-                "cloudinary_settings",
                 "customer_feedbacks",
                 "dashboard_notifications",
                 "expenses",
@@ -308,7 +307,7 @@ class PostgreSQLIntegrationTestCase(unittest.TestCase):
             upgrade(directory=_MIGRATIONS_DIR, revision="head")
             self.assertEqual(
                 db.session.execute(text("SELECT version_num FROM alembic_version")).scalar_one(),
-                "c9e2f4a8b1d0",
+                "e8a3c1d9f4b2",
             )
 
     def test_02_case_insensitive_functional_unique_indexes_reject_variants(self):

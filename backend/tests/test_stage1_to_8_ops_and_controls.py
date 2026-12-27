@@ -25,7 +25,7 @@ from app.models import (
     RoomCategory,
     User,
 )
-from app.services.hotel_media_service import migrate_local_media_to_cloudinary
+from app.services.hotel_media_service import migrate_local_media_to_supabase
 from app.services.payment_gateway import GatewayConfigurationError, RazorpayAdapter
 
 
@@ -69,9 +69,8 @@ class TestStage1To8OperationsAndOwnerControls(unittest.TestCase):
                 "OPERATIONS_RATE_LIMIT_ENABLED": False,
                 "SMTP_SETTINGS_PATH": str(self._smtp_path),
                 "MEDIA_UPLOAD_DIR": str(self._media_dir),
-                "CLOUDINARY_CLOUD_NAME": "",
-                "CLOUDINARY_API_KEY": "",
-                "CLOUDINARY_API_SECRET": "",
+                "SUPABASE_URL": "",
+                "SUPABASE_SERVICE_ROLE_KEY": "",
                 "ONLINE_PAYMENTS_ENABLED": True,
                 "RAZORPAY_PROVIDER": "razorpay",
                 "RAZORPAY_ENVIRONMENT": "test",
@@ -1069,32 +1068,26 @@ class TestStage1To8OperationsAndOwnerControls(unittest.TestCase):
             data["user_id"],
         )
 
-    def test_cloudinary_upload_rollback_refcount_cleanup_and_migration_idempotency(self):
+    def test_supabase_storage_upload_rollback_refcount_cleanup_and_migration_idempotency(self):
         uploaded_calls = []
-        destroyed_ids = []
+        deleted_keys = []
 
         def fake_upload(**kwargs):
-            uploaded_calls.append({"folder": kwargs["folder"], "public_id": kwargs["public_id"]})
-            pid = kwargs["public_id"]
-            ext = kwargs["ext"].lstrip(".")
+            uploaded_calls.append({"bucket": kwargs["bucket"], "object_path": kwargs["object_path"]})
             return {
-                "public_id": pid,
-                "secure_url": f"https://res.cloudinary.com/dg6yfnano/image/upload/v1700000/{pid}.{ext}",
-                "resource_type": "image",
-                "format": ext,
-                "width": 480,
-                "height": 320,
-                "bytes": len(kwargs["raw_bytes"]),
+                "bucket": kwargs["bucket"],
+                "storage_key": kwargs["object_path"],
+                "secure_url": f"https://example.supabase.co/storage/v1/object/public/{kwargs['bucket']}/{kwargs['object_path']}",
+                "size_bytes": len(kwargs["raw_bytes"]),
             }
 
-        def fake_destroy(public_id):
-            destroyed_ids.append(public_id)
+        def fake_delete(bucket, object_path):
+            deleted_keys.append((bucket, object_path))
 
-        self.app.config["CLOUDINARY_CLOUD_NAME"] = "dg6yfnano"
-        self.app.config["CLOUDINARY_API_KEY"] = "test-key"
-        self.app.config["CLOUDINARY_API_SECRET"] = "test-secret"
-        self.app.config["CLOUDINARY_UPLOAD_HANDLER"] = fake_upload
-        self.app.config["CLOUDINARY_DESTROY_HANDLER"] = fake_destroy
+        self.app.config["SUPABASE_URL"] = "https://example.supabase.co"
+        self.app.config["SUPABASE_SERVICE_ROLE_KEY"] = "sb_secret_test_key"
+        self.app.config["SUPABASE_STORAGE_UPLOAD_HANDLER"] = fake_upload
+        self.app.config["SUPABASE_STORAGE_DELETE_HANDLER"] = fake_delete
 
         owner_hdrs = self._login_headers("owner@hotelhgrand.in", "OwnerPass#2026")
         png = _make_valid_png(480, 320)
@@ -1108,16 +1101,18 @@ class TestStage1To8OperationsAndOwnerControls(unittest.TestCase):
         )
         self.assertEqual(up1.status_code, 201)
         asset1 = up1.get_json()["asset"]
-        self.assertEqual(asset1["storage_backend"], "cloudinary")
-        self.assertTrue(asset1["url"].startswith("https://res.cloudinary.com/dg6yfnano/image/upload/"))
-        self.assertIn("f_auto,q_auto", asset1["card_url"])
-        self.assertEqual(uploaded_calls[-1]["folder"], "hotelhgrand/rooms/ac")
+        self.assertEqual(asset1["storage_backend"], "supabase")
+        self.assertTrue(
+            asset1["url"].startswith("https://example.supabase.co/storage/v1/object/public/hotel-media/")
+        )
+        self.assertEqual(uploaded_calls[-1]["bucket"], "hotel-media")
+        self.assertTrue(uploaded_calls[-1]["object_path"].startswith(f"rooms/{b1_id}/ac/"))
 
-        # Simulated upload failure keeps existing DB record untouched and destroys nothing
+        # Simulated upload failure keeps existing DB record untouched and deletes nothing
         def failing_upload(**kwargs):
             raise RuntimeError("Network timeout")
 
-        self.app.config["CLOUDINARY_UPLOAD_HANDLER"] = failing_upload
+        self.app.config["SUPABASE_STORAGE_UPLOAD_HANDLER"] = failing_upload
         failed_replace = self.client.post(
             "/api/media/upload",
             headers=owner_hdrs,
@@ -1125,10 +1120,10 @@ class TestStage1To8OperationsAndOwnerControls(unittest.TestCase):
             content_type="multipart/form-data",
         )
         self.assertEqual(failed_replace.status_code, 502)
-        self.assertEqual(len(destroyed_ids), 0)
+        self.assertEqual(len(deleted_keys), 0)
 
-        # Successful replacement destroys old public_id only after commit
-        self.app.config["CLOUDINARY_UPLOAD_HANDLER"] = fake_upload
+        # Successful replacement deletes old object only after commit
+        self.app.config["SUPABASE_STORAGE_UPLOAD_HANDLER"] = fake_upload
         up2 = self.client.post(
             "/api/media/upload",
             headers=owner_hdrs,
@@ -1136,19 +1131,19 @@ class TestStage1To8OperationsAndOwnerControls(unittest.TestCase):
             content_type="multipart/form-data",
         )
         self.assertEqual(up2.status_code, 201)
-        self.assertEqual(destroyed_ids, [asset1["public_id"]])
+        self.assertEqual(deleted_keys, [("hotel-media", asset1["storage_key"])])
 
         # Migration is idempotent: second run skips everything already in DB
-        first_mig = migrate_local_media_to_cloudinary(dry_run=False)
+        first_mig = migrate_local_media_to_supabase(dry_run=False)
         self.assertEqual(len(first_mig["errors"]), 0)
-        second_mig = migrate_local_media_to_cloudinary(dry_run=False)
+        second_mig = migrate_local_media_to_supabase(dry_run=False)
         self.assertEqual(len(second_mig["uploaded"]), 0)
         self.assertGreaterEqual(len(second_mig["skipped"]), 1)
 
         # Active records stored cleanly in DB
         active_cnt = db.session.execute(
             db.select(db.func.count(HotelMediaAsset.id)).where(
-                HotelMediaAsset.storage_backend == "cloudinary",
+                HotelMediaAsset.storage_backend == "supabase",
                 HotelMediaAsset.is_active.is_(True),
             )
         ).scalar_one()
@@ -1248,10 +1243,10 @@ class TestStage1To8OperationsAndOwnerControls(unittest.TestCase):
         owner_relogin = self._login_headers("owner@hotelhgrand.in", "OwnerPass#2026")
         mgr_relogin = self._login_headers("mgr1@hotelhgrand.in", "MgrPass#2026")
 
-        # Owner queries history with branch/date/initiator filters
-        today_ist = (datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)).date().isoformat()
+        # Owner queries history with branch/date/initiator filters (parse_date_range filters UTC calendar days)
+        today_utc = datetime.now(timezone.utc).date().isoformat()
         owner_all = self.client.get(
-            f"/api/bookings/history?status=cancelled&cancelled_from={today_ist}&cancelled_to={today_ist}",
+            f"/api/bookings/history?status=cancelled&cancelled_from={today_utc}&cancelled_to={today_utc}",
             headers=owner_relogin,
         )
         self.assertEqual(owner_all.status_code, 200)

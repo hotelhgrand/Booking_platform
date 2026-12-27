@@ -17,10 +17,14 @@ from werkzeug.utils import secure_filename
 from app.extensions import db
 from app.models import Branch, HotelMediaAsset
 from app.models.base import format_utc_iso, utcnow
-from app.services.cloudinary_config_service import (
-    CloudinaryConfigurationError,
-    get_cloudinary_credentials,
-    resolve_cloudinary_runtime_config,
+from app.services.supabase_storage_service import (
+    SupabaseStorageError,
+    SupabaseStorageNotConfiguredError,
+    build_public_storage_url,
+    delete_storage_object,
+    get_media_bucket_name,
+    is_supabase_storage_configured,
+    upload_storage_object,
 )
 
 ALLOWED_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
@@ -29,14 +33,6 @@ SLOT_TYPES = ("logo", "branch_photo", "ac_room", "non_ac_room", "gallery")
 BRANCH_SINGLE_SLOTS = ("branch_photo", "ac_room", "non_ac_room")
 GALLERY_CATEGORIES = ("ac", "non_ac", "interior")
 SAFE_STORAGE_KEY_RE = re.compile(r"^[a-f0-9]{24,64}\.(jpg|png|webp)$")
-
-CLOUDINARY_FOLDERS: dict[str, str] = {
-    "logo": "hotelhgrand/logo",
-    "branch_photo": "hotelhgrand/branches",
-    "ac_room": "hotelhgrand/rooms/ac",
-    "non_ac_room": "hotelhgrand/rooms/non-ac",
-    "gallery": "hotelhgrand/gallery",
-}
 
 DEFAULT_MAX_IMAGE_BYTES = 5 * 1024 * 1024
 
@@ -62,51 +58,39 @@ def _legacy_manifest_path() -> Path:
     return _upload_dir() / "media_manifest.json"
 
 
-def _cloudinary_credentials(*, force_refresh: bool = False) -> dict[str, str]:
-    return get_cloudinary_credentials(force_refresh=force_refresh)
-
-
-def is_cloudinary_configured() -> bool:
-    return resolve_cloudinary_runtime_config().configured
-
-
-def _is_cloudinary_partially_configured() -> bool:
-    return resolve_cloudinary_runtime_config().partially_configured
+def is_supabase_media_configured() -> bool:
+    return bool(
+        is_supabase_storage_configured()
+        or current_app.config.get("SUPABASE_STORAGE_UPLOAD_HANDLER") is not None
+    )
 
 
 def _allow_local_fallback() -> bool:
-    cfg = resolve_cloudinary_runtime_config()
-    if cfg.source == "supabase_vault_error" or cfg.configured or cfg.partially_configured:
-        return False
-    if current_app.config.get("CLOUDINARY_UPLOAD_HANDLER") is not None:
+    if is_supabase_media_configured():
         return False
     return bool(current_app.config.get("TESTING"))
 
 
-def _cloudinary_folder_for_slot(slot_type: str) -> str:
-    return CLOUDINARY_FOLDERS.get(slot_type, "hotelhgrand/gallery")
-
-
-def _build_cloudinary_variant_url(
-    secure_url: str | None,
+def _supabase_media_object_path(
     *,
-    width: int,
-    height: int | None = None,
-    crop: str = "limit",
-) -> str | None:
-    if not secure_url or not isinstance(secure_url, str):
-        return None
-    marker = "/image/upload/"
-    if marker not in secure_url:
-        return secure_url
-    parts = ["f_auto", "q_auto", f"c_{crop}", f"w_{int(width)}"]
-    if height is not None:
-        parts.append(f"h_{int(height)}")
-        if crop == "fill":
-            parts.append("g_auto")
-    transform = ",".join(parts)
-    head, tail = secure_url.split(marker, 1)
-    return f"{head}{marker}{transform}/{tail}"
+    slot_type: str,
+    branch_id: int | None,
+    gallery_category: str | None,
+    asset_uuid: str,
+    ext: str,
+) -> str:
+    clean_ext = ext.lower() if ext.startswith(".") else f".{ext.lower()}"
+    if slot_type == "logo":
+        return f"logo/{asset_uuid}{clean_ext}"
+    if slot_type == "branch_photo":
+        return f"branches/{branch_id}/{asset_uuid}{clean_ext}"
+    if slot_type == "ac_room":
+        return f"rooms/{branch_id}/ac/{asset_uuid}{clean_ext}"
+    if slot_type == "non_ac_room":
+        return f"rooms/{branch_id}/non_ac/{asset_uuid}{clean_ext}"
+    scope = f"branch-{branch_id}" if branch_id is not None else "company"
+    category_seg = (gallery_category or "interior").strip().lower()
+    return f"gallery/{scope}/{category_seg}/{asset_uuid}{clean_ext}"
 
 
 def _parse_image_dimensions(raw: bytes) -> tuple[str, str, int, int] | None:
@@ -186,129 +170,61 @@ def _ensure_https_url(url: str) -> str:
     return cleaned
 
 
-def _upload_bytes_to_cloudinary(
+def _upload_bytes_to_supabase_storage(
     raw_bytes: bytes,
     *,
     slot_type: str,
     branch_id: int | None,
+    gallery_category: str | None,
     asset_uuid: str,
     ext: str,
     content_type: str,
-    original_filename: str,
 ) -> tuple[dict[str, Any] | None, tuple[str, str, int] | None]:
-    folder = _cloudinary_folder_for_slot(slot_type)
-    scope_prefix = f"branch-{branch_id}" if branch_id is not None else "company"
-    public_leaf = f"{scope_prefix}-{slot_type}-{asset_uuid[:12]}"
-
-    custom_handler = current_app.config.get("CLOUDINARY_UPLOAD_HANDLER")
-    if callable(custom_handler):
-        try:
-            result = custom_handler(
-                raw_bytes=raw_bytes,
-                folder=folder,
-                public_id=f"{folder}/{public_leaf}",
-                slot_type=slot_type,
-                branch_id=branch_id,
-                asset_uuid=asset_uuid,
-                ext=ext,
-                content_type=content_type,
-                original_filename=original_filename,
-            )
-            secure_url = _ensure_https_url((result or {}).get("secure_url") or "")
-            public_id = str((result or {}).get("public_id") or "").strip()
-            if not secure_url.startswith("https://") or not public_id:
-                return None, ("media_upload_failed", "Cloud media provider returned an invalid asset reference.", 502)
-            return {
-                "public_id": public_id,
-                "secure_url": secure_url,
-                "resource_type": str((result or {}).get("resource_type") or "image"),
-                "format": str((result or {}).get("format") or ext.lstrip(".")),
-                "width": (result or {}).get("width"),
-                "height": (result or {}).get("height"),
-                "size_bytes": int((result or {}).get("bytes") or len(raw_bytes)),
-            }, None
-        except Exception as exc:
-            current_app.logger.warning("Cloud media upload handler failed: %s", exc.__class__.__name__)
-            return None, ("media_upload_failed", "Unable to upload image to cloud storage. Please try again.", 502)
-
-    cfg = resolve_cloudinary_runtime_config()
-    if cfg.source == "supabase_vault_error":
-        return None, (
-            "media_storage_misconfigured",
-            cfg.error or "Saved Supabase Cloudinary configuration is invalid.",
-            503,
-        )
-
-    if cfg.partially_configured:
-        return None, (
-            "media_storage_misconfigured",
-            "Cloudinary media storage credentials are incomplete on the server.",
-            503,
-        )
-
-    try:
-        creds = _cloudinary_credentials()
-    except CloudinaryConfigurationError as exc:
-        return None, ("media_storage_misconfigured", str(exc), 503)
-
-    if not all(creds.values()):
+    if not is_supabase_media_configured():
         return None, (
             "media_storage_unavailable",
-            "Cloud image storage (Cloudinary) is not configured on the server.",
+            "Cloud image storage (Supabase Storage) is not configured on the server.",
             503,
         )
 
-    try:
-        import cloudinary.uploader
+    bucket = get_media_bucket_name()
+    object_path = _supabase_media_object_path(
+        slot_type=slot_type,
+        branch_id=branch_id,
+        gallery_category=gallery_category,
+        asset_uuid=asset_uuid,
+        ext=ext,
+    )
 
-        upload_kwargs = dict(
-            secure=True,
-            resource_type="image",
-            type="upload",
-            folder=folder,
-            public_id=public_leaf,
-            overwrite=False,
-            unique_filename=False,
-            use_filename=False,
-            invalidate=True,
+    try:
+        upload_res = upload_storage_object(
+            bucket,
+            object_path,
+            raw_bytes,
+            content_type,
+            upsert=False,
+            cache_control="public, max-age=31536000",
+            public=True,
         )
-        try:
-            upload_result = cloudinary.uploader.upload(
-                io.BytesIO(raw_bytes),
-                cloud_name=creds["cloud_name"],
-                api_key=creds["api_key"],
-                api_secret=creds["api_secret"],
-                **upload_kwargs,
-            )
-        except Exception as exc:
-            if "401" in str(exc) or "unauthorized" in str(exc).lower() or "authorization" in exc.__class__.__name__.lower():
-                refreshed = _cloudinary_credentials(force_refresh=True)
-                if refreshed != creds and all(refreshed.values()):
-                    upload_result = cloudinary.uploader.upload(
-                        io.BytesIO(raw_bytes),
-                        cloud_name=refreshed["cloud_name"],
-                        api_key=refreshed["api_key"],
-                        api_secret=refreshed["api_secret"],
-                        **upload_kwargs,
-                    )
-                else:
-                    raise
-            else:
-                raise
-    except CloudinaryConfigurationError as exc:
-        return None, ("media_storage_misconfigured", str(exc), 503)
-    except Exception as exc:
-        current_app.logger.warning("Cloudinary upload failed: %s", exc.__class__.__name__)
+    except SupabaseStorageNotConfiguredError:
+        return None, (
+            "media_storage_unavailable",
+            "Cloud image storage (Supabase Storage) is not configured on the server.",
+            503,
+        )
+    except (SupabaseStorageError, Exception) as exc:
+        current_app.logger.warning("Supabase Storage media upload failed: %s", exc.__class__.__name__)
         return None, (
             "media_upload_failed",
             "Cloud image upload failed. Existing hotel images were preserved.",
             502,
         )
 
-    secure_url = _ensure_https_url((upload_result or {}).get("secure_url") or "")
-    public_id = str((upload_result or {}).get("public_id") or "").strip()
-    if not secure_url.startswith("https://") or not public_id:
-        current_app.logger.warning("Cloudinary returned unexpected payload missing secure_url or public_id")
+    raw_secure_url = str((upload_res or {}).get("secure_url") or build_public_storage_url(bucket, object_path)).strip()
+    secure_url = _ensure_https_url(raw_secure_url)
+    resolved_key = str((upload_res or {}).get("storage_key") or object_path).strip()
+    if not secure_url.startswith("https://") or not resolved_key:
+        current_app.logger.warning("Supabase Storage returned unexpected upload payload missing secure_url or storage_key")
         return None, (
             "media_upload_failed",
             "Cloud storage did not return a valid HTTPS image URL.",
@@ -316,62 +232,40 @@ def _upload_bytes_to_cloudinary(
         )
 
     return {
-        "public_id": public_id,
+        "storage_key": resolved_key,
         "secure_url": secure_url,
-        "resource_type": str((upload_result or {}).get("resource_type") or "image"),
-        "format": str((upload_result or {}).get("format") or ext.lstrip(".")),
-        "width": (upload_result or {}).get("width"),
-        "height": (upload_result or {}).get("height"),
-        "size_bytes": int((upload_result or {}).get("bytes") or len(raw_bytes)),
+        "resource_type": "image",
+        "format": ext.lstrip("."),
+        "size_bytes": int((upload_res or {}).get("size_bytes") or len(raw_bytes)),
     }, None
 
 
-def _destroy_cloudinary_public_id(public_id: str | None) -> bool:
-    if not public_id:
+def _delete_supabase_object_if_unreferenced(storage_key: str | None) -> bool:
+    clean_key = str(storage_key or "").strip()
+    if not clean_key:
         return False
 
-    # Reference check: never destroy a Cloudinary asset still referenced by an active DB record.
     remaining = db.session.execute(
         db.select(db.func.count(HotelMediaAsset.id)).where(
-            HotelMediaAsset.public_id == public_id,
+            HotelMediaAsset.storage_backend == "supabase",
+            HotelMediaAsset.storage_key == clean_key,
             HotelMediaAsset.is_active.is_(True),
         )
     ).scalar_one()
     if int(remaining or 0) > 0:
         return False
 
-    custom_destroy = current_app.config.get("CLOUDINARY_DESTROY_HANDLER")
-    if callable(custom_destroy):
-        try:
-            custom_destroy(public_id)
-            return True
-        except Exception as exc:
-            current_app.logger.warning("Custom Cloudinary destroy failed: %s", exc.__class__.__name__)
-            return False
+    return delete_storage_object(get_media_bucket_name(), clean_key)
 
-    try:
-        creds = _cloudinary_credentials()
-    except CloudinaryConfigurationError as exc:
-        current_app.logger.warning("Cloudinary configuration error during destroy: %s", exc.__class__.__name__)
-        return False
-    if not all(creds.values()):
-        return False
 
-    try:
-        import cloudinary.uploader
-
-        res = cloudinary.uploader.destroy(
-            public_id,
-            cloud_name=creds["cloud_name"],
-            api_key=creds["api_key"],
-            api_secret=creds["api_secret"],
-            resource_type="image",
-            invalidate=True,
-        )
-        return str((res or {}).get("result") or "").lower() in {"ok", "not found"}
-    except Exception as exc:
-        current_app.logger.warning("Cloudinary destroy failed: %s", exc.__class__.__name__)
-        return False
+def _delete_displaced_assets(removed_items: list[tuple[str | None, str | None]]) -> None:
+    for backend, storage_key in removed_items:
+        if not storage_key:
+            continue
+        if backend == "supabase":
+            _delete_supabase_object_if_unreferenced(storage_key)
+        elif backend == "local":
+            _remove_local_file_if_unreferenced(storage_key)
 
 
 def _remove_local_file_if_unreferenced(storage_key: str | None) -> None:
@@ -396,10 +290,15 @@ def _remove_local_file_if_unreferenced(storage_key: str | None) -> None:
 def serialize_media_asset(asset: HotelMediaAsset | None) -> dict[str, Any] | None:
     if asset is None:
         return None
-    if asset.storage_backend == "cloudinary" and asset.secure_url:
-        base_url = _ensure_https_url(asset.secure_url)
-        thumb_url = _build_cloudinary_variant_url(base_url, width=480, height=320, crop="fill")
-        card_url = _build_cloudinary_variant_url(base_url, width=960, crop="limit")
+    if asset.storage_backend == "supabase":
+        fallback_url = (
+            build_public_storage_url(get_media_bucket_name(), asset.storage_key)
+            if asset.storage_key
+            else ""
+        )
+        base_url = _ensure_https_url(asset.secure_url or fallback_url)
+        thumb_url = base_url
+        card_url = base_url
     else:
         base_url = f"/api/public/media/files/{asset.storage_key}" if asset.storage_key else ""
         thumb_url = base_url
@@ -411,8 +310,8 @@ def serialize_media_asset(asset: HotelMediaAsset | None) -> dict[str, Any] | Non
         "thumbnail_url": thumb_url or base_url,
         "card_url": card_url or base_url,
         "storage_backend": asset.storage_backend,
-        "public_id": asset.public_id,
-        "filename": asset.original_filename or asset.storage_key or asset.public_id or "",
+        "storage_key": asset.storage_key,
+        "filename": asset.original_filename or asset.storage_key or "",
         "mime_type": asset.mime_type,
         "format": asset.format,
         "size_bytes": asset.size_bytes,
@@ -521,14 +420,14 @@ def _store_asset_record(
         temp_path.write_bytes(raw_bytes)
         os.replace(temp_path, final_path)
     else:
-        cloud_meta, cloud_err = _upload_bytes_to_cloudinary(
+        cloud_meta, cloud_err = _upload_bytes_to_supabase_storage(
             raw_bytes,
             slot_type=clean_slot,
             branch_id=target_branch_id,
+            gallery_category=clean_gallery_category,
             asset_uuid=asset_uuid,
             ext=canonical_ext,
             content_type=detected_mime,
-            original_filename=clean_name,
         )
         if cloud_err is not None or cloud_meta is None:
             return None, cloud_err
@@ -550,7 +449,7 @@ def _store_asset_record(
                     )
                 ).scalar_one_or_none()
                 if target_old is not None:
-                    displaced_rows.append((target_old.public_id, target_old.storage_key))
+                    displaced_rows.append((target_old.storage_backend, target_old.storage_key))
                     resolved_is_cover = bool(target_old.is_cover)
                     if sort_order is None:
                         resolved_sort_order = int(target_old.sort_order or 0)
@@ -566,7 +465,7 @@ def _store_asset_record(
                     existing_query = existing_query.where(HotelMediaAsset.branch_id == target_branch_id)
                 existing_rows = db.session.execute(existing_query).scalars().all()
                 for row in existing_rows:
-                    displaced_rows.append((row.public_id, row.storage_key))
+                    displaced_rows.append((row.storage_backend, row.storage_key))
                     row.is_active = False
             elif clean_slot == "gallery":
                 if resolved_is_cover and target_branch_id is not None:
@@ -600,16 +499,16 @@ def _store_asset_record(
                 title=(title or clean_name).strip()[:120],
                 alt=(alt or title or clean_name).strip()[:240],
                 original_filename=clean_name[:255],
-                public_id=cloud_meta["public_id"] if cloud_meta else None,
+                public_id=None,
                 secure_url=cloud_meta["secure_url"] if cloud_meta else None,
                 resource_type=cloud_meta["resource_type"] if cloud_meta else "image",
                 mime_type=detected_mime,
                 format=cloud_meta["format"] if cloud_meta else canonical_ext.lstrip("."),
-                width=int(cloud_meta["width"] or width) if cloud_meta else width,
-                height=int(cloud_meta["height"] or height) if cloud_meta else height,
+                width=width,
+                height=height,
                 size_bytes=int(cloud_meta["size_bytes"] or len(raw_bytes)) if cloud_meta else len(raw_bytes),
-                storage_backend="local" if use_local else "cloudinary",
-                storage_key=local_storage_key,
+                storage_backend="local" if use_local else "supabase",
+                storage_key=local_storage_key if use_local else (cloud_meta["storage_key"] if cloud_meta else None),
                 uploaded_by=actor_user_id,
                 is_cover=resolved_is_cover,
                 sort_order=resolved_sort_order,
@@ -635,18 +534,14 @@ def _store_asset_record(
             "Failed persisting media asset metadata: %s",
             last_exc.__class__.__name__ if last_exc else "UnknownError",
         )
-        if cloud_meta and cloud_meta.get("public_id"):
-            _destroy_cloudinary_public_id(cloud_meta["public_id"])
+        if cloud_meta and cloud_meta.get("storage_key"):
+            _delete_supabase_object_if_unreferenced(cloud_meta["storage_key"])
         if local_storage_key:
             _remove_local_file_if_unreferenced(local_storage_key)
         return None, ("media_persistence_failed", "Unable to save image metadata.", 500)
 
     # Clean up old displaced assets only after DB commit succeeds AND references are 0.
-    for old_public_id, old_storage_key in displaced_rows:
-        if old_public_id:
-            _destroy_cloudinary_public_id(old_public_id)
-        if old_storage_key:
-            _remove_local_file_if_unreferenced(old_storage_key)
+    _delete_displaced_assets(displaced_rows)
 
     return serialize_media_asset(new_asset), None
 
@@ -797,15 +692,11 @@ def delete_media_slot(*, slot_type: str, branch_id: int | None = None) -> bool:
 
     removed: list[tuple[str | None, str | None]] = []
     for row in rows:
-        removed.append((row.public_id, row.storage_key))
+        removed.append((row.storage_backend, row.storage_key))
         row.is_active = False
     db.session.commit()
 
-    for public_id, storage_key in removed:
-        if public_id:
-            _destroy_cloudinary_public_id(public_id)
-        if storage_key:
-            _remove_local_file_if_unreferenced(storage_key)
+    _delete_displaced_assets(removed)
     return True
 
 
@@ -824,14 +715,11 @@ def delete_gallery_item(*, item_id: str, allowed_branch_id: int | None = None) -
     if allowed_branch_id is not None and row.branch_id != allowed_branch_id:
         return False, True
 
-    old_pid, old_key = row.public_id, row.storage_key
+    old_backend, old_key = row.storage_backend, row.storage_key
     row.is_active = False
     db.session.commit()
 
-    if old_pid:
-        _destroy_cloudinary_public_id(old_pid)
-    if old_key:
-        _remove_local_file_if_unreferenced(old_key)
+    _delete_displaced_assets([(old_backend, old_key)])
     return True, False
 
 
@@ -972,10 +860,10 @@ def resolve_media_file_path(storage_key: str) -> Path | None:
     return target
 
 
-def _slot_has_cloudinary_asset(slot_type: str, branch_id: int | None) -> bool:
+def _slot_has_supabase_asset(slot_type: str, branch_id: int | None) -> bool:
     query = db.select(HotelMediaAsset.id).where(
         HotelMediaAsset.slot_type == slot_type,
-        HotelMediaAsset.storage_backend == "cloudinary",
+        HotelMediaAsset.storage_backend == "supabase",
         HotelMediaAsset.is_active.is_(True),
     )
     if branch_id is None:
@@ -985,11 +873,11 @@ def _slot_has_cloudinary_asset(slot_type: str, branch_id: int | None) -> bool:
     return db.session.execute(query.limit(1)).scalar_one_or_none() is not None
 
 
-def _gallery_has_cloudinary_filename(original_filename: str, branch_id: int | None) -> bool:
+def _gallery_has_supabase_filename(original_filename: str, branch_id: int | None) -> bool:
     query = db.select(HotelMediaAsset.id).where(
         HotelMediaAsset.slot_type == "gallery",
         HotelMediaAsset.original_filename == original_filename,
-        HotelMediaAsset.storage_backend == "cloudinary",
+        HotelMediaAsset.storage_backend == "supabase",
         HotelMediaAsset.is_active.is_(True),
     )
     if branch_id is None:
@@ -999,11 +887,11 @@ def _gallery_has_cloudinary_filename(original_filename: str, branch_id: int | No
     return db.session.execute(query.limit(1)).scalar_one_or_none() is not None
 
 
-def migrate_local_media_to_cloudinary(*, dry_run: bool = False) -> dict[str, Any]:
-    """Idempotently upload existing local media overrides and built-in frontend assets to Cloudinary."""
-    if not is_cloudinary_configured() and current_app.config.get("CLOUDINARY_UPLOAD_HANDLER") is None:
+def migrate_local_media_to_supabase(*, dry_run: bool = False) -> dict[str, Any]:
+    """Idempotently upload existing local media overrides and built-in frontend assets to Supabase Storage."""
+    if not is_supabase_media_configured():
         raise RuntimeError(
-            "Cloudinary credentials (CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET) must be configured."
+            "Supabase Storage credentials (SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY) must be configured."
         )
 
     branches = list(db.session.execute(db.select(Branch).order_by(Branch.id.asc())).scalars().all())
@@ -1031,16 +919,16 @@ def migrate_local_media_to_cloudinary(*, dry_run: bool = False) -> dict[str, Any
             return
 
         if slot_type == "gallery":
-            already = _gallery_has_cloudinary_filename(secure_filename(path.name), branch_id)
+            already = _gallery_has_supabase_filename(secure_filename(path.name), branch_id)
         else:
-            already = _slot_has_cloudinary_asset(slot_type, branch_id)
+            already = _slot_has_supabase_asset(slot_type, branch_id)
 
         if already:
             report["skipped"].append({
                 "slot_type": slot_type,
                 "branch_id": branch_id,
                 "file": path.name,
-                "reason": "already_in_cloudinary_db",
+                "reason": "already_in_supabase_db",
             })
             return
 
@@ -1072,7 +960,7 @@ def migrate_local_media_to_cloudinary(*, dry_run: bool = False) -> dict[str, Any
                 "slot_type": slot_type,
                 "branch_id": branch_id,
                 "file": path.name,
-                "public_id": asset.get("public_id"),
+                "storage_key": asset.get("storage_key"),
                 "url": asset.get("url"),
             })
 
