@@ -505,6 +505,45 @@ test("OwnerFeedbackSection, BranchManagementView, and routes preserve access and
   assert.match(branchHtml, /#1 · Hastinapuram/);
   assert.match(branchHtml, /Identity Protected/);
 
+  // Unordered branches with ID gaps sort ascending and render sequential #1, #2, #3 display order
+  const orderedGapHtml = renderToStaticMarkup(
+    React.createElement(BranchManagementView, {
+      user: OWNER_USER,
+      branches: [
+        { ...adminBranch, id: 4, name: "LB Nagar", code: "HGR-HYD-04" },
+        { ...adminBranch, id: 2, name: "Panjagutta", code: "HGR-HYD-02", is_active: false },
+        { ...adminBranch, id: 3, name: "Hayathnagar", code: "HGR-HYD-03" },
+      ],
+      loading: false,
+      error: null,
+      searchQuery: "",
+      statusFilter: "",
+      feedbackBanner: null,
+      formModalOpen: false,
+      editingBranch: null,
+      statusConfirmBranch: null,
+      statusSubmitting: false,
+      statusError: null,
+      onSearchQueryChange: () => undefined,
+      onStatusFilterChange: () => undefined,
+      onResetFilters: () => undefined,
+      onRefresh: () => undefined,
+      onDismissBanner: () => undefined,
+      onOpenCreate: () => undefined,
+      onOpenEdit: () => undefined,
+      onCloseFormModal: () => undefined,
+      onFormSaved: () => undefined,
+      onRequestStatusToggle: () => undefined,
+      onConfirmStatusToggle: () => undefined,
+      onCancelStatusToggle: () => undefined,
+    })
+  );
+  assert.match(orderedGapHtml, /#1 · Panjagutta/);
+  assert.match(orderedGapHtml, /#2 · Hayathnagar/);
+  assert.match(orderedGapHtml, /#3 · LB Nagar/);
+  assert.ok(orderedGapHtml.indexOf("Panjagutta") < orderedGapHtml.indexOf("Hayathnagar"));
+  assert.ok(orderedGapHtml.indexOf("Hayathnagar") < orderedGapHtml.indexOf("LB Nagar"));
+
   assert.ok(getNavItemsForRole(true, true).some((item) => item.to === "/manage/branches"));
   assert.ok(!getNavItemsForRole(true, false).some((item) => item.to === "/manage/branches"));
   const appSource = fs.readFileSync(path.join(SRC_ROOT, "App.tsx"), "utf8");

@@ -151,7 +151,8 @@ export function filterAdminBranches(
   filters: { q: string; status: "" | "active" | "inactive" }
 ): AdminBranchRecord[] {
   const query = filters.q.trim().toLowerCase();
-  return branches.filter((branch) => {
+  const ordered = [...branches].sort((a, b) => a.id - b.id);
+  return ordered.filter((branch) => {
     if (filters.status === "active" && !branch.is_active) {
       return false;
     }

@@ -31,6 +31,23 @@ const WEEKDAY_LABELS = [
   "Sunday",
 ] as const;
 
+const IST_OFFSET_MS = 330 * 60 * 1000;
+
+function isoUtcToIstDateInput(iso: string | null): string {
+  if (!iso) {
+    return "";
+  }
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) {
+    return "";
+  }
+  const ist = new Date(ms + IST_OFFSET_MS);
+  const y = ist.getUTCFullYear();
+  const m = String(ist.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(ist.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
 export function canManageBranchPricing(role: UserRole | null | undefined): boolean {
   return role === "owner";
 }
@@ -82,6 +99,8 @@ export function BranchPricingSection({
   const [weekdayInput, setWeekdayInput] = useState<string>("");
   const [specialNameInput, setSpecialNameInput] = useState<string>("");
   const [specialInclusionsInput, setSpecialInclusionsInput] = useState<string>("");
+  const [validFromDateInput, setValidFromDateInput] = useState<string>("");
+  const [validUntilDateInput, setValidUntilDateInput] = useState<string>("");
   const [reasonInput, setReasonInput] = useState<string>("");
   const [saving, setSaving] = useState(false);
   const [busyRuleId, setBusyRuleId] = useState<number | null>(null);
@@ -125,6 +144,8 @@ export function BranchPricingSection({
     setWeekdayInput("");
     setSpecialNameInput("");
     setSpecialInclusionsInput("");
+    setValidFromDateInput("");
+    setValidUntilDateInput("");
     setReasonInput("");
     setFormOpen(true);
   };
@@ -145,6 +166,8 @@ export function BranchPricingSection({
     setWeekdayInput(rule.weekday !== null ? String(rule.weekday) : "");
     setSpecialNameInput(rule.special_name ?? "");
     setSpecialInclusionsInput(rule.special_inclusions ?? "");
+    setValidFromDateInput(isoUtcToIstDateInput(rule.valid_from));
+    setValidUntilDateInput(isoUtcToIstDateInput(rule.valid_until));
     setReasonInput("");
     setFormOpen(true);
   };
@@ -189,6 +212,11 @@ export function BranchPricingSection({
       return;
     }
 
+    if (validFromDateInput && validUntilDateInput && validUntilDateInput < validFromDateInput) {
+      setBanner({ type: "error", message: "Valid Until date must be on or after Valid From date." });
+      return;
+    }
+
     const payload: CreateBranchPricingRulePayload = {
       branch_id: branchId,
       category_id: categoryIdInput ? Number(categoryIdInput) : null,
@@ -201,6 +229,8 @@ export function BranchPricingSection({
       weekday: weekdayInput !== "" ? Number(weekdayInput) : null,
       special_name: specialNameInput.trim() || null,
       special_inclusions: specialInclusionsInput.trim() || null,
+      valid_from: validFromDateInput ? `${validFromDateInput}T00:00:00+05:30` : null,
+      valid_until: validUntilDateInput ? `${validUntilDateInput}T23:59:59+05:30` : null,
       reason: reasonInput.trim() || null,
     };
 
@@ -474,6 +504,33 @@ export function BranchPricingSection({
                   className="input"
                   value={specialInclusionsInput}
                   onChange={(e) => setSpecialInclusionsInput(e.target.value)}
+                />
+              </div>
+
+              <div className="field-group">
+                <label htmlFor="pr-valid-from" className="field-label">
+                  Valid From Date (IST, optional)
+                </label>
+                <input
+                  id="pr-valid-from"
+                  type="date"
+                  className="input"
+                  value={validFromDateInput}
+                  onChange={(e) => setValidFromDateInput(e.target.value)}
+                />
+              </div>
+
+              <div className="field-group">
+                <label htmlFor="pr-valid-until" className="field-label">
+                  Valid Until Date (IST, optional)
+                </label>
+                <input
+                  id="pr-valid-until"
+                  type="date"
+                  className="input"
+                  min={validFromDateInput || undefined}
+                  value={validUntilDateInput}
+                  onChange={(e) => setValidUntilDateInput(e.target.value)}
                 />
               </div>
 

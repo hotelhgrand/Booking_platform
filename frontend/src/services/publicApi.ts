@@ -14,6 +14,7 @@ import type {
   PublicCategoriesResponse,
   PublicCategoryDetailResponse,
   PublicGuestFeedbackStateResponse,
+  PublicOffersResponse,
   PublicRoom,
   RetrieveGuestBookingPayload,
   RetrieveGuestBookingResponse,
@@ -373,6 +374,20 @@ export async function retrievePublicGuestBooking(
 ): Promise<RetrieveGuestBookingResponse> {
   return apiPost<RetrieveGuestBookingResponse>("/public/bookings/retrieve", payload, {
     auth: false,
+    signal,
+  });
+}
+
+/** Fetch currently active promotional marquee offers and IST weekday specials for the Home page. */
+export async function fetchPublicOffers(
+  branchId?: number | null,
+  signal?: AbortSignal
+): Promise<PublicOffersResponse> {
+  return apiGet<PublicOffersResponse>("/public/offers", {
+    auth: false,
+    params: {
+      branch_id: branchId ?? undefined,
+    },
     signal,
   });
 }

@@ -1,8 +1,24 @@
-import { Building2, CheckCircle2, ExternalLink, MapPin, Phone, Plus, Power, RefreshCw, ShieldCheck, Trash2, X } from "lucide-react";
+import {
+  Building2,
+  CheckCircle2,
+  Edit3,
+  ExternalLink,
+  Lock,
+  MapPin,
+  Phone,
+  Plus,
+  Power,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  Trash2,
+  X,
+} from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 import { BranchDeleteConfirmModal } from "../components/branches/BranchDeleteConfirmModal.tsx";
 import { BranchFormModal } from "../components/branches/BranchFormModal.tsx";
 import { BranchStatusConfirmModal } from "../components/branches/BranchStatusConfirmModal.tsx";
+import { ActionMenu, type ActionMenuItem } from "../components/common/ActionMenu.tsx";
 import { Button } from "../components/common/Button.tsx";
 import { EmptyState, ErrorState, LoadingState } from "../components/common/StateFeedback.tsx";
 import { OperationsKpiGrid, type OperationsKpiItem } from "../components/operations/OperationsKpiGrid.tsx";
@@ -81,13 +97,47 @@ export function BranchManagementView({
   onConfirmDelete,
   onCancelDelete,
 }: BranchManagementViewProps) {
-  const filteredBranches = useMemo(
-    () => filterAdminBranches(branches, { q: searchQuery, status: statusFilter }),
-    [branches, searchQuery, statusFilter]
+  const orderedBranches = useMemo(
+    () => [...branches].sort((a, b) => a.id - b.id),
+    [branches]
   );
 
-  const stats = useMemo(() => summarizeAdminBranches(branches), [branches]);
+  const displayOrderById = useMemo(() => {
+    const map = new Map<number, number>();
+    orderedBranches.forEach((branch, index) => {
+      map.set(branch.id, index + 1);
+    });
+    return map;
+  }, [orderedBranches]);
+
+  const filteredBranches = useMemo(
+    () => filterAdminBranches(orderedBranches, { q: searchQuery, status: statusFilter }),
+    [orderedBranches, searchQuery, statusFilter]
+  );
+
+  const stats = useMemo(() => summarizeAdminBranches(orderedBranches), [orderedBranches]);
   const hasFilters = Boolean(searchQuery.trim() || statusFilter);
+
+  const buildBranchActionItems = (branch: AdminBranchRecord): ActionMenuItem[] => {
+    const items: ActionMenuItem[] = [
+      {
+        id: "toggle-status",
+        label: branch.is_active ? "Deactivate Branch" : "Activate Branch",
+        icon: <Power size={14} />,
+        onSelect: () => onRequestStatusToggle(branch),
+      },
+    ];
+    if (onRequestDelete) {
+      items.push({
+        id: "delete",
+        label: "Delete Branch",
+        icon: <Trash2 size={14} />,
+        danger: true,
+        onSelect: () => onRequestDelete(branch),
+      });
+    }
+    return items;
+  };
 
   const kpis: OperationsKpiItem[] = [
     {
@@ -180,22 +230,25 @@ export function BranchManagementView({
           <OperationsKpiGrid columns={4} items={kpis} ariaLabel="Branch portfolio KPIs" />
 
           <section className="ops-section-card" aria-label="Branch filters and directory">
-            <div className="ops-filter-grid">
-              <div className="field-group">
+            <div className="br-filter-toolbar">
+              <div className="field-group br-filter-search">
                 <label htmlFor="br-search-input" className="field-label">
                   Search Branch
                 </label>
-                <input
-                  id="br-search-input"
-                  type="search"
-                  className="input"
-                  placeholder="Name, code, city, or phone..."
-                  value={searchQuery}
-                  onChange={(e) => onSearchQueryChange(e.target.value)}
-                />
+                <div className="br-search-input-wrap">
+                  <Search size={15} className="br-search-icon" aria-hidden="true" />
+                  <input
+                    id="br-search-input"
+                    type="search"
+                    className="input br-search-input"
+                    placeholder="Search by name, code, city, or phone..."
+                    value={searchQuery}
+                    onChange={(e) => onSearchQueryChange(e.target.value)}
+                  />
+                </div>
               </div>
 
-              <div className="field-group">
+              <div className="field-group br-filter-status">
                 <label htmlFor="br-status-filter" className="field-label">
                   Status
                 </label>
@@ -207,19 +260,24 @@ export function BranchManagementView({
                     onStatusFilterChange(e.target.value as "" | "active" | "inactive")
                   }
                 >
-                  <option value="">All statuses</option>
-                  <option value="active">Active only</option>
-                  <option value="inactive">Inactive only</option>
+                  <option value="">All statuses ({orderedBranches.length})</option>
+                  <option value="active">Active only ({stats.active})</option>
+                  <option value="inactive">Inactive only ({stats.inactive})</option>
                 </select>
               </div>
 
-              {hasFilters ? (
-                <div className="ops-filter-actions">
+              <div className="br-filter-meta">
+                <span className="ops-status-note">
+                  Showing <strong>{filteredBranches.length}</strong> of{" "}
+                  <strong>{orderedBranches.length}</strong> branch
+                  {orderedBranches.length === 1 ? "" : "es"}
+                </span>
+                {hasFilters ? (
                   <Button variant="secondary" size="sm" onClick={onResetFilters}>
-                    Reset filters
+                    Reset
                   </Button>
-                </div>
-              ) : null}
+                ) : null}
+              </div>
             </div>
 
             {loading && branches.length === 0 ? (
@@ -239,97 +297,107 @@ export function BranchManagementView({
                 />
               </div>
             ) : (
-              <div className="ops-table-card" style={{ marginTop: "var(--space-3)" }}>
+              <div className="ops-table-card" style={{ marginTop: "var(--space-4)" }}>
                 <div className="ops-table-wrap" tabIndex={0}>
-                  <table className="ops-table ops-table-compact">
+                  <table className="ops-table ops-table-compact br-directory-table">
                     <thead>
                       <tr>
-                        <th scope="col">ID &amp; Branch</th>
+                        <th scope="col">Order &amp; Branch</th>
                         <th scope="col">Contact &amp; Location</th>
                         <th scope="col" className="ops-cell-num">Rooms</th>
                         <th scope="col" className="ops-cell-num">Active Mgrs</th>
-                        <th scope="col" className="ops-cell-num">Active Bookings</th>
+                        <th scope="col" className="ops-cell-num">Bookings</th>
                         <th scope="col">Status</th>
-                        <th scope="col">Actions</th>
+                        <th scope="col" className="ops-cell-num">Actions</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {filteredBranches.map((branch) => (
-                        <tr key={branch.id}>
-                          <th scope="row" style={{ fontWeight: 500 }}>
-                            <div className="ops-cell-primary">
-                              #{branch.id} · {branch.name}
-                            </div>
-                            <div className="ops-cell-secondary">
-                              {branch.code}
-                              {branch.identity_locked ? " · Identity Protected" : ""}
-                            </div>
-                          </th>
-                          <td>
-                            <div className="ops-cell-primary">
-                              <Phone size={12} aria-hidden="true" /> {branch.phone}
-                              {branch.whatsapp ? ` · WA: ${branch.whatsapp}` : ""}
-                            </div>
-                            <div className="ops-cell-secondary">
-                              {[branch.address, branch.city, branch.state].filter(Boolean).join(", ")}
-                              {branch.google_maps_url ? (
-                                <>
-                                  {" · "}
+                      {filteredBranches.map((branch, idx) => {
+                        const displayOrder = displayOrderById.get(branch.id) ?? idx + 1;
+                        const locationText = [branch.address, branch.city, branch.state]
+                          .filter(Boolean)
+                          .join(", ");
+                        return (
+                          <tr key={branch.id}>
+                            <th scope="row" style={{ fontWeight: 500 }}>
+                              <div className="br-branch-title-row">
+                                <span className="ops-cell-primary">
+                                  #{displayOrder} · {branch.name}
+                                </span>
+                              </div>
+                              <div className="br-branch-meta-row">
+                                <span className="br-code-pill">{branch.code}</span>
+                                {branch.id !== displayOrder ? (
+                                  <span className="ops-cell-secondary">ID #{branch.id}</span>
+                                ) : null}
+                                {branch.identity_locked ? (
+                                  <span className="br-lock-note" title="Core branch identity protected">
+                                    <Lock size={11} aria-hidden="true" />
+                                    Identity Protected
+                                  </span>
+                                ) : null}
+                              </div>
+                            </th>
+                            <td>
+                              <div className="br-contact-line">
+                                <Phone size={12} aria-hidden="true" />
+                                <span>{branch.phone}</span>
+                                {branch.whatsapp ? (
+                                  <span className="br-wa-tag">WA: {branch.whatsapp}</span>
+                                ) : null}
+                              </div>
+                              <div className="br-location-line">
+                                <span className="br-address-text" title={locationText}>
+                                  {locationText || "Location not set"}
+                                </span>
+                                {branch.google_maps_url ? (
                                   <a
                                     href={branch.google_maps_url}
                                     target="_blank"
                                     rel="noopener noreferrer"
+                                    className="br-map-link"
                                   >
                                     Map <ExternalLink size={11} aria-hidden="true" />
                                   </a>
-                                </>
-                              ) : null}
-                            </div>
-                          </td>
-                          <td className="ops-cell-num">
-                            {branch.active_rooms_count} / {branch.total_rooms_count}
-                          </td>
-                          <td className="ops-cell-num">{branch.active_managers_count}</td>
-                          <td className="ops-cell-num">{branch.active_bookings_count}</td>
-                          <td>
-                            <span
-                              className={`badge ${branch.is_active ? "badge-success" : "badge-neutral"}`}
-                            >
-                              {branch.is_active ? "Active" : "Inactive"}
-                            </span>
-                          </td>
-                          <td>
-                            <div className="ops-inline-badges">
-                              <Button
-                                variant="secondary"
-                                size="sm"
-                                onClick={() => onOpenEdit(branch)}
+                                ) : null}
+                              </div>
+                            </td>
+                            <td className="ops-cell-num">
+                              <span className="br-metric-strong">{branch.active_rooms_count}</span>
+                              <span className="br-metric-sub"> / {branch.total_rooms_count}</span>
+                            </td>
+                            <td className="ops-cell-num">
+                              <span className="br-metric-strong">{branch.active_managers_count}</span>
+                            </td>
+                            <td className="ops-cell-num">
+                              <span className="br-metric-strong">{branch.active_bookings_count}</span>
+                            </td>
+                            <td>
+                              <span
+                                className={`badge ${branch.is_active ? "badge-success" : "badge-neutral"}`}
                               >
-                                Edit
-                              </Button>
-                              <Button
-                                variant={branch.is_active ? "ghost" : "primary"}
-                                size="sm"
-                                onClick={() => onRequestStatusToggle(branch)}
-                              >
-                                {branch.is_active ? "Deactivate" : "Activate"}
-                              </Button>
-                              {onRequestDelete ? (
+                                {branch.is_active ? "Active" : "Inactive"}
+                              </span>
+                            </td>
+                            <td className="ops-cell-num">
+                              <div className="br-table-actions">
                                 <Button
                                   variant="secondary"
                                   size="sm"
-                                  className="ops-btn-danger"
-                                  onClick={() => onRequestDelete(branch)}
-                                  aria-label={`Delete branch ${branch.name}`}
+                                  onClick={() => onOpenEdit(branch)}
                                 >
-                                  <Trash2 size={14} aria-hidden="true" />
-                                  Delete
+                                  <Edit3 size={13} aria-hidden="true" />
+                                  Edit
                                 </Button>
-                              ) : null}
-                            </div>
-                          </td>
-                        </tr>
-                      ))}
+                                <ActionMenu
+                                  label={`More actions for ${branch.name}`}
+                                  items={buildBranchActionItems(branch)}
+                                />
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>

@@ -13,11 +13,11 @@ Mako==1.4.3
 MarkupSafe==3.0.4
 openpyxl==3.1.5
 pg8000==1.31.8
-phonenumbers==9.0.45
+phonenumbers==9.0.46
 PyJWT==2.15.1
 PyMySQL==1.2.4
 python-dotenv==1.2.4
-SQLAlchemy==2.1.9
+SQLAlchemy==2.1.10
 typing_extensions==4.16.0
 waitress==3.0.2
 Werkzeug==3.1.9

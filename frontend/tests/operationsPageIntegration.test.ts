@@ -649,6 +649,7 @@ test("OperationsDashboardView renders Owner portfolio view, Branch Manager scope
   assert.match(ownerHtml, /HGR-OPS501/);
   assert.match(ownerHtml, /Showing 1–20 of 42 bookings · Page 1 of 3/);
   assert.match(ownerHtml, /href="\/manage\/rooms"/);
+  assert.match(ownerHtml, /Post Offer/);
 
   // Branch Manager view: locked to assigned branch, hides selector & comparison table, shows 4-col KPIs
   const managerUser: AuthUser = {
@@ -734,6 +735,7 @@ test("OperationsDashboardView renders Owner portfolio view, Branch Manager scope
   assert.match(managerHtml, /Today&#x27;s Bookings/);
   assert.match(managerHtml, /New Walk-in/);
   assert.match(managerHtml, /Offline Booking/);
+  assert.match(managerHtml, /Post Offer/);
   assert.doesNotMatch(managerHtml, /Room 201/);
   assert.doesNotMatch(managerHtml, /\/manage\/finance/);
   assert.doesNotMatch(managerHtml, /\/manage\/team/);
@@ -790,6 +792,7 @@ test("OperationsDashboardView renders Owner portfolio view, Branch Manager scope
 
   assert.match(missingBranchHtml, /Assigned branch is missing/);
   assert.doesNotMatch(missingBranchHtml, /Live Room Operational Status/);
+  assert.doesNotMatch(missingBranchHtml, /Post Offer/);
 
   // Full OperationsPage SSR mount smoke test inside AuthProvider + MemoryRouter
   const pageSmokeHtml = renderToStaticMarkup(

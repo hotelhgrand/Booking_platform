@@ -23,9 +23,10 @@ import {
 import { useEffect, useMemo, useState } from "react";
 import { Button, ButtonLink } from "../components/common/Button";
 import { Card, CardBody } from "../components/common/Card";
+import { OfferMarquee } from "../components/common/OfferMarquee";
 import { ErrorState, LoadingState } from "../components/common/StateFeedback";
 import { useAsyncData } from "../hooks/useAsyncData";
-import { fetchPublicBranches, fetchPublicCategories } from "../services/publicApi";
+import { fetchPublicBranches, fetchPublicCategories, fetchPublicOffers } from "../services/publicApi";
 import type { PublicBranch, PublicCategoryOption, PublicPricingPackage } from "../types/api";
 import {
   formatBranchCoordinates,
@@ -157,6 +158,11 @@ export function HomePage() {
     reload: reloadCategories,
   } = useAsyncData((signal) => fetchPublicCategories({}, signal), []);
 
+  const { data: offersResponse } = useAsyncData(
+    (signal) => fetchPublicOffers(null, signal),
+    []
+  );
+
   const { galleryItems, resolveCategoryPhoto } = useHotelMedia();
   const [galleryFilter, setGalleryFilter] = useState<GalleryCategoryFilter>("all");
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
@@ -239,6 +245,8 @@ export function HomePage() {
 
   return (
     <>
+      <OfferMarquee offers={offersResponse?.offers ?? []} />
+
       {/* 1. Full-Screen Cinematic Hospitality Hero */}
       <section className="hero-band">
         <div className="hero-backdrop" aria-hidden="true">

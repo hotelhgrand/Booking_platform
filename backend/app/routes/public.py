@@ -17,8 +17,14 @@ from app.models import (
     Booking,
     Branch,
     CustomerFeedback,
+    PromotionalOffer,
     Room,
     RoomCategory,
+)
+from app.models.base import utcnow
+from app.models.promotional_offer import (
+    PROPERTY_TIMEZONE,
+    format_offer_schedule_label,
 )
 from app.routes.helpers import (
     build_rate_limiter_unavailable_error,
@@ -207,6 +213,83 @@ def get_public_branch(branch_id: int):
     if branch is None:
         return json_error("not_found", "Branch was not found.", 404)
     return jsonify({"branch": _serialize_public_branch(branch)}), 200
+
+
+@public_bp.route("/offers", methods=["GET"])
+def list_public_offers():
+    """Return active promotional marquee offers posted by Owner or Branch Managers."""
+    limit_err = _enforce_public_discovery_rate_limit()
+    if limit_err is not None:
+        return limit_err
+
+    scoped_branch_id = None
+    raw_branch_id = request.args.get("branch_id")
+    if raw_branch_id is not None and raw_branch_id != "":
+        parsed_bid, b_err = parse_int(raw_branch_id, "branch_id", required=True, minimum=1)
+        if b_err is not None:
+            return b_err
+        branch = db.session.get(Branch, parsed_bid)
+        if branch is None or not branch.is_active:
+            return json_error("branch_not_found", "Target active branch was not found.", 404)
+        scoped_branch_id = branch.id
+
+    now_utc = utcnow()
+    ist_now = now_utc.astimezone(PROPERTY_TIMEZONE)
+    ist_date = ist_now.date()
+    ist_weekday = ist_now.weekday()
+
+    offer_stmt = (
+        db.select(PromotionalOffer)
+        .options(selectinload(PromotionalOffer.branch))
+        .where(PromotionalOffer.is_active.is_(True))
+        .order_by(PromotionalOffer.created_at.desc(), PromotionalOffer.id.desc())
+    )
+    if scoped_branch_id is not None:
+        offer_stmt = offer_stmt.where(
+            (PromotionalOffer.branch_id.is_(None))
+            | (PromotionalOffer.branch_id == scoped_branch_id)
+        )
+
+    marquee_items: list[dict] = []
+    for offer in db.session.execute(offer_stmt).scalars().all():
+        if offer.branch_id is not None and (offer.branch is None or not offer.branch.is_active):
+            continue
+        if not offer.is_displayable_at(now_utc):
+            continue
+        marquee_items.append(
+            {
+                "id": f"offer-{offer.id}",
+                "source": "promotional_offer",
+                "offer_id": offer.id,
+                "branch_id": offer.branch_id,
+                "branch_name": offer.branch.name if offer.branch is not None else "All Branches",
+                "title": offer.title,
+                "marquee_text": offer.marquee_text,
+                "badge_text": offer.badge_text or "LIMITED OFFER",
+                "start_date": offer.start_date.isoformat() if offer.start_date else None,
+                "end_date": offer.end_date.isoformat() if offer.end_date else None,
+                "weekdays": list(offer.weekdays) if offer.weekdays else [],
+                "is_offering_day_today": offer.is_offering_day_at(now_utc),
+                "schedule_label": format_offer_schedule_label(
+                    start_date=offer.start_date,
+                    end_date=offer.end_date,
+                    weekdays=list(offer.weekdays) if offer.weekdays else None,
+                ),
+                "cta_url": f"/categories?branch_id={offer.branch_id}" if offer.branch_id else "/categories",
+            }
+        )
+
+    return (
+        jsonify(
+            {
+                "offers": marquee_items,
+                "today_ist": ist_date.isoformat(),
+                "weekday_ist": ist_weekday,
+                "as_of_ist": ist_now.isoformat(),
+            }
+        ),
+        200,
+    )
 
 
 def _parse_category_query_filters(*, allow_branch_filter: bool):

@@ -17,6 +17,7 @@ import { Button } from "../components/common/Button.tsx";
 import { EmptyState, ErrorState, LoadingState } from "../components/common/StateFeedback.tsx";
 import { useAuth } from "../context/AuthContext.tsx";
 import { useHotelMedia } from "../context/MediaContext.tsx";
+import { PromotionalOffersPanel } from "../components/operations/PromotionalOffersPanel.tsx";
 import { useAsyncData } from "../hooks/useAsyncData.ts";
 import {
   deleteHotelGalleryItem,
@@ -829,6 +830,15 @@ export function MediaManagementPage() {
                   </section>
                 );
               })
+            ) : null}
+
+            {overview.permissions.can_manage_logo ? (
+              <PromotionalOffersPanel
+                isOwner={isOwner}
+                branches={overview.branches.map((g) => g.branch)}
+                assignedBranchId={user?.branch_id ?? null}
+                assignedBranchName={user?.branch?.name ?? null}
+              />
             ) : null}
 
             {overview.permissions.can_manage_logo ? (

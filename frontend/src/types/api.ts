@@ -1954,3 +1954,80 @@ export interface TeamSummaryResponse {
     salary_outstanding: number;
   }>;
 }
+
+export type PromotionalOfferDisplayStatus =
+  | "active_now"
+  | "paused"
+  | "scheduled"
+  | "expired"
+  | "off_day";
+
+export interface PromotionalOfferRecord {
+  id: number;
+  branch_id: number | null;
+  branch_name: string | null;
+  branch_code: string | null;
+  scope: "company_wide" | "branch";
+  title: string;
+  marquee_text: string;
+  badge_text: string | null;
+  start_date: string | null;
+  end_date: string | null;
+  weekdays: number[];
+  schedule_label: string;
+  is_active: boolean;
+  is_currently_visible: boolean;
+  is_offering_day_today: boolean;
+  display_status: PromotionalOfferDisplayStatus;
+  created_by_user_id: number | null;
+  created_by_name: string | null;
+  updated_by_user_id: number | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface CreatePromotionalOfferPayload {
+  branch_id?: number | null;
+  title: string;
+  marquee_text: string;
+  badge_text?: string | null;
+  start_date?: string | null;
+  end_date?: string | null;
+  weekdays?: number[] | null;
+  is_active?: boolean;
+}
+
+export interface UpdatePromotionalOfferPayload {
+  branch_id?: number | null;
+  title?: string;
+  marquee_text?: string;
+  badge_text?: string | null;
+  start_date?: string | null;
+  end_date?: string | null;
+  weekdays?: number[] | null;
+  is_active?: boolean;
+}
+
+export interface PublicMarqueeOfferItem {
+  id: string;
+  source: "promotional_offer" | "pricing_special";
+  offer_id: number;
+  branch_id: number | null;
+  branch_name: string;
+  title: string;
+  marquee_text: string;
+  badge_text: string;
+  start_date: string | null;
+  end_date: string | null;
+  weekdays: number[];
+  is_offering_day_today: boolean;
+  schedule_label: string;
+  cta_url: string;
+}
+
+export interface PublicOffersResponse {
+  offers: PublicMarqueeOfferItem[];
+  today_ist: string;
+  weekday_ist: number;
+  as_of_ist: string;
+}

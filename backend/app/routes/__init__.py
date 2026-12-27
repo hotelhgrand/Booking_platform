@@ -8,6 +8,7 @@ from app.routes.finance import finance_bp
 from app.routes.internal_cron import internal_cron_bp
 from app.routes.media import media_bp
 from app.routes.notifications import notifications_bp
+from app.routes.offers import offers_bp
 from app.routes.owner_settings import owner_settings_bp
 from app.routes.payments import payments_bp
 from app.routes.pricing import pricing_bp
@@ -29,6 +30,7 @@ __all__ = [
     "internal_cron_bp",
     "media_bp",
     "notifications_bp",
+    "offers_bp",
     "owner_settings_bp",
     "payments_bp",
     "pricing_bp",

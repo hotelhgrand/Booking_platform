@@ -869,6 +869,7 @@ def create_app(test_config: dict | None = None):
         internal_cron_bp,
         media_bp,
         notifications_bp,
+        offers_bp,
         owner_settings_bp,
         payments_bp,
         pricing_bp,
@@ -891,6 +892,7 @@ def create_app(test_config: dict | None = None):
     app.register_blueprint(internal_cron_bp)
     app.register_blueprint(media_bp)
     app.register_blueprint(notifications_bp)
+    app.register_blueprint(offers_bp)
     app.register_blueprint(owner_settings_bp)
     app.register_blueprint(payments_bp)
     app.register_blueprint(pricing_bp)

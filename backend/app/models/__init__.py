@@ -68,6 +68,11 @@ from app.models.payment_webhook_event import (
     WEBHOOK_PROCESSING_STATUSES,
     PaymentWebhookEvent,
 )
+from app.models.promotional_offer import (
+    PromotionalOffer,
+    format_offer_schedule_label,
+    normalize_offer_weekdays,
+)
 from app.models.room import ROOM_STATUSES, Room
 from app.models.room_category import RoomCategory
 from app.models.token_blocklist import TokenBlocklist
@@ -119,7 +124,10 @@ __all__ = [
     "PaymentAttempt",
     "PaymentWebhookEvent",
     "PricingAuditLog",
+    "PromotionalOffer",
     "RECONCILIATION_STATUSES",
+    "format_offer_schedule_label",
+    "normalize_offer_weekdays",
     "ROOM_STATUSES",
     "Room",
     "RoomCategory",

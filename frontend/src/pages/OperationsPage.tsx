@@ -8,6 +8,7 @@ import {
   Download,
   Footprints,
   IndianRupee,
+  Megaphone,
   Phone,
   RefreshCw,
   Users,
@@ -42,6 +43,10 @@ import {
 import { NotificationsPanel } from "../components/operations/NotificationsPanel";
 import { OperationalQueuesSection } from "../components/operations/OperationalQueuesSection";
 import { OwnerFeedbackSection } from "../components/operations/OwnerFeedbackSection";
+import {
+  PromotionalOfferModal,
+  PromotionalOffersPanel,
+} from "../components/operations/PromotionalOffersPanel";
 import {
   RoomStatusActionsPanel,
 } from "../components/operations/RoomStatusActionsPanel";
@@ -2137,6 +2142,10 @@ export function OperationsDashboardView({
     [scope.isOwner, queueBookings, roomSummary, todayCheckInsCount]
   );
 
+  const [quickOfferModalOpen, setQuickOfferModalOpen] = useState(false);
+  const [offersRefreshKey, setOffersRefreshKey] = useState(0);
+  const [quickOfferSuccess, setQuickOfferSuccess] = useState<string | null>(null);
+
   const filtersActive = hasActiveBookingFilters(filters);
   const lifecycleRefreshIssue =
     lifecycleSuccess && (bookingsError || roomsError)
@@ -2229,6 +2238,19 @@ export function OperationsDashboardView({
                   </Button>
                 </>
               ) : null}
+              {(scope.isOwner || scope.isBranchManager) && !scope.missingAssignedBranch ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    setQuickOfferSuccess(null);
+                    setQuickOfferModalOpen(true);
+                  }}
+                >
+                  <Megaphone size={15} aria-hidden="true" />
+                  Post Offer
+                </Button>
+              ) : null}
               {(scope.isOwner || scope.isBranchManager) &&
               !scope.missingAssignedBranch &&
               onExportCustomersExcel ? (
@@ -2271,6 +2293,23 @@ export function OperationsDashboardView({
             </div>
           </div>
         </header>
+
+        {quickOfferSuccess ? (
+          <div
+            className="avail-banner avail-banner-success"
+            role="status"
+            style={{ marginBottom: "16px", display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px" }}
+          >
+            <span>{quickOfferSuccess}</span>
+            <button
+              type="button"
+              className="inline-link-btn"
+              onClick={() => setQuickOfferSuccess(null)}
+            >
+              Dismiss
+            </button>
+          </div>
+        ) : null}
 
         {scope.missingAssignedBranch ? (
           <ErrorState
@@ -2626,6 +2665,15 @@ export function OperationsDashboardView({
                   onDismissSuccess={onDismissRoomStatusSuccess}
                   onDismissError={onDismissRoomStatusError}
                 />
+
+                {/* Promotional Offers & Home Screen Marquee */}
+                <PromotionalOffersPanel
+                  isOwner={true}
+                  branches={branches}
+                  assignedBranchId={null}
+                  selectedBranchId={selectedBranchId}
+                  refreshKey={offersRefreshKey}
+                />
                   </>
                 ) : null}
 
@@ -2830,6 +2878,14 @@ export function OperationsDashboardView({
                         }
                       />
                     ) : null}
+
+                    <PromotionalOffersPanel
+                      isOwner={false}
+                      branches={branches}
+                      assignedBranchId={scope.effectiveBranchId}
+                      assignedBranchName={user?.branch?.name ?? null}
+                      refreshKey={offersRefreshKey}
+                    />
                   </>
                 ) : null}
 
@@ -3157,6 +3213,22 @@ export function OperationsDashboardView({
           onClose={onCloseEditBooking ?? (() => {})}
           onSubmit={onSubmitBookingEdit ?? (() => {})}
         />
+
+        {(scope.isOwner || scope.isBranchManager) && !scope.missingAssignedBranch ? (
+          <PromotionalOfferModal
+            isOpen={quickOfferModalOpen}
+            isOwner={scope.isOwner}
+            branches={branches}
+            assignedBranchId={scope.effectiveBranchId}
+            assignedBranchName={user?.branch?.name ?? null}
+            selectedBranchId={selectedBranchId}
+            onClose={() => setQuickOfferModalOpen(false)}
+            onCreated={(_offer, message) => {
+              setQuickOfferSuccess(message);
+              setOffersRefreshKey((prev) => prev + 1);
+            }}
+          />
+        ) : null}
 
         {(scope.isOwner || scope.isBranchManager) && !scope.missingAssignedBranch ? (
           <StaffBookingCreateModal
