@@ -10,6 +10,12 @@ from pathlib import Path
 from flask import current_app
 from werkzeug.utils import secure_filename
 
+from app.services.cloudinary_config_service import (
+    CloudinaryConfigurationError,
+    get_cloudinary_credentials,
+    resolve_cloudinary_runtime_config,
+)
+
 DEFAULT_MAX_RECEIPT_BYTES = 5 * 1024 * 1024  # 5 MiB
 
 ALLOWED_RECEIPT_EXTENSIONS: dict[str, str] = {
@@ -27,11 +33,7 @@ _CLOUDINARY_RECEIPT_FOLDER = "hotelhgrand/expense_receipts"
 
 
 def _is_cloudinary_configured() -> bool:
-    return bool(
-        str(current_app.config.get("CLOUDINARY_CLOUD_NAME") or "").strip()
-        and str(current_app.config.get("CLOUDINARY_API_KEY") or "").strip()
-        and str(current_app.config.get("CLOUDINARY_API_SECRET") or "").strip()
-    )
+    return resolve_cloudinary_runtime_config().configured
 
 
 def _should_use_cloudinary_receipts() -> bool:
@@ -40,9 +42,12 @@ def _should_use_cloudinary_receipts() -> bool:
         return False
     if mode == "cloudinary":
         return True
-    # Auto-use Cloudinary on stateless serverless runtimes when credentials are configured.
-    if (os.getenv("VERCEL") or os.getenv("SERVERLESS")) and _is_cloudinary_configured():
-        return True
+    # Auto-use Cloudinary on stateless serverless runtimes when credentials are configured
+    # (or when an active Supabase Cloudinary config exists and needs to report an explicit error).
+    if os.getenv("VERCEL") or os.getenv("SERVERLESS"):
+        cfg = resolve_cloudinary_runtime_config()
+        if cfg.configured or cfg.source == "supabase_vault_error":
+            return True
     return False
 
 
@@ -59,22 +64,13 @@ def _cloudinary_resource_and_public_id(storage_key: str) -> tuple[str, str, str]
     return "image", f"{_CLOUDINARY_RECEIPT_FOLDER}/{stem}", ext.lstrip(".")
 
 
-def _configure_cloudinary():
-    import cloudinary
-    import cloudinary.uploader
-    import cloudinary.utils
-
-    cloudinary.config(
-        cloud_name=str(current_app.config.get("CLOUDINARY_CLOUD_NAME") or "").strip(),
-        api_key=str(current_app.config.get("CLOUDINARY_API_KEY") or "").strip(),
-        api_secret=str(current_app.config.get("CLOUDINARY_API_SECRET") or "").strip(),
-        secure=True,
-    )
-    return cloudinary
-
-
 def _upload_receipt_to_cloudinary(content: bytes, ext: str) -> tuple[str | None, tuple[str, str, int] | None]:
-    if not _is_cloudinary_configured():
+    try:
+        creds = get_cloudinary_credentials()
+    except CloudinaryConfigurationError as exc:
+        return None, ("receipt_storage_misconfigured", str(exc), 503)
+
+    if not all(creds.values()):
         return None, (
             "receipt_storage_not_configured",
             "Cloudinary credentials must be configured for cloud expense receipt storage.",
@@ -82,17 +78,43 @@ def _upload_receipt_to_cloudinary(content: bytes, ext: str) -> tuple[str | None,
         )
     storage_key = f"{_CLOUDINARY_KEY_PREFIX}{uuid.uuid4().hex}{ext}"
     resource_type, public_id, _fmt = _cloudinary_resource_and_public_id(storage_key)
-    cld = _configure_cloudinary()
     try:
-        cld.uploader.upload(
-            io.BytesIO(content),
+        import cloudinary.uploader
+
+        upload_kwargs = dict(
             public_id=public_id,
             resource_type=resource_type,
             type="authenticated",
             overwrite=False,
             unique_filename=False,
             use_filename=False,
+            secure=True,
         )
+        try:
+            cloudinary.uploader.upload(
+                io.BytesIO(content),
+                cloud_name=creds["cloud_name"],
+                api_key=creds["api_key"],
+                api_secret=creds["api_secret"],
+                **upload_kwargs,
+            )
+        except Exception as exc:
+            if "401" in str(exc) or "unauthorized" in str(exc).lower() or "authorization" in exc.__class__.__name__.lower():
+                refreshed = get_cloudinary_credentials(force_refresh=True)
+                if refreshed != creds and all(refreshed.values()):
+                    cloudinary.uploader.upload(
+                        io.BytesIO(content),
+                        cloud_name=refreshed["cloud_name"],
+                        api_key=refreshed["api_key"],
+                        api_secret=refreshed["api_secret"],
+                        **upload_kwargs,
+                    )
+                else:
+                    raise
+            else:
+                raise
+    except CloudinaryConfigurationError as exc:
+        return None, ("receipt_storage_misconfigured", str(exc), 503)
     except Exception:
         current_app.logger.exception("Failed uploading expense receipt to Cloudinary")
         return None, ("receipt_upload_failed", "Unable to store receipt in cloud storage.", 502)
@@ -224,19 +246,31 @@ def save_receipt_file(file_storage) -> tuple[dict | None, tuple[str, str, int] |
 
 def fetch_receipt_bytes(storage_key: str | None) -> tuple[bytes | None, str | None]:
     """Fetch receipt bytes from Cloudinary authenticated storage when key uses cld: prefix."""
-    if not is_cloudinary_receipt_key(storage_key) or not _is_cloudinary_configured():
+    if not is_cloudinary_receipt_key(storage_key):
+        return None, None
+    try:
+        creds = get_cloudinary_credentials()
+    except CloudinaryConfigurationError as exc:
+        current_app.logger.warning("Cloudinary config error fetching expense receipt: %s", exc.__class__.__name__)
+        return None, None
+    if not all(creds.values()):
         return None, None
     assert storage_key is not None
     resource_type, public_id, fmt = _cloudinary_resource_and_public_id(storage_key)
-    cld = _configure_cloudinary()
     expires_at = int(time.time()) + 120
     try:
-        signed_url = cld.utils.private_download_url(
+        import cloudinary.utils
+
+        signed_url = cloudinary.utils.private_download_url(
             public_id,
             fmt,
             resource_type=resource_type,
             type="authenticated",
             expires_at=expires_at,
+            cloud_name=creds["cloud_name"],
+            api_key=creds["api_key"],
+            api_secret=creds["api_secret"],
+            secure=True,
         )
         with urllib.request.urlopen(signed_url, timeout=10) as resp:
             return resp.read(), f".{fmt}"
@@ -259,17 +293,26 @@ def resolve_receipt_path(storage_key: str | None) -> Path | None:
 def delete_receipt_file(storage_key: str | None) -> None:
     """Best-effort safe deletion of a receipt file from Cloudinary or local upload root."""
     if is_cloudinary_receipt_key(storage_key):
-        if not _is_cloudinary_configured():
+        try:
+            creds = get_cloudinary_credentials()
+        except CloudinaryConfigurationError:
+            return
+        if not all(creds.values()):
             return
         assert storage_key is not None
         resource_type, public_id, _fmt = _cloudinary_resource_and_public_id(storage_key)
-        cld = _configure_cloudinary()
         try:
-            cld.uploader.destroy(
+            import cloudinary.uploader
+
+            cloudinary.uploader.destroy(
                 public_id,
                 resource_type=resource_type,
                 type="authenticated",
                 invalidate=True,
+                cloud_name=creds["cloud_name"],
+                api_key=creds["api_key"],
+                api_secret=creds["api_secret"],
+                secure=True,
             )
         except Exception:
             pass

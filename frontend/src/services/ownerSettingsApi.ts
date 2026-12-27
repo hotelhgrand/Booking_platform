@@ -14,7 +14,10 @@ import type {
   OwnerSettingsData,
   OwnerSettingsResponse,
   RequestOwnerEmailChangePayload,
+  TestCloudinaryConnectionPayload,
+  TestCloudinaryConnectionResponse,
   TestSmtpEmailResponse,
+  UpdateCloudinarySettingsPayload,
   UpdateOwnerProfilePayload,
   UpdateSmtpSettingsPayload,
   VerifyOwnerEmailChangePayload,
@@ -104,6 +107,26 @@ export async function sendOwnerSmtpTestEmail(
   return apiPost<TestSmtpEmailResponse>(
     "/auth/owner/settings/smtp/test",
     { recipient_email: recipientEmail },
+    { auth: true }
+  );
+}
+
+/** Validate, verify live, and save Owner Cloudinary config in Supabase Vault (Owner-only). */
+export async function saveOwnerCloudinarySettings(
+  payload: UpdateCloudinarySettingsPayload
+): Promise<OwnerSettingsResponse> {
+  return apiPut<OwnerSettingsResponse>("/auth/owner/settings/cloudinary", payload, {
+    auth: true,
+  });
+}
+
+/** Test draft or active Cloudinary credentials without overwriting saved config (Owner-only). */
+export async function testOwnerCloudinaryConnection(
+  payload?: TestCloudinaryConnectionPayload
+): Promise<TestCloudinaryConnectionResponse> {
+  return apiPost<TestCloudinaryConnectionResponse>(
+    "/auth/owner/settings/cloudinary/test",
+    payload ?? {},
     { auth: true }
   );
 }

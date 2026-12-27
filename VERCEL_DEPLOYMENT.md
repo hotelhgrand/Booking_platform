@@ -5,7 +5,7 @@ This setup deploys **both** the React/Vite frontend and the Python Flask backend
 - **Vercel Python Serverless Function** → `api/index.py` (serves `/api/*` using pure-Python `pg8000`)
 - **Supabase PostgreSQL** → Transaction Pooler (`:6543`) with `DB_POOL_USE_NULLPOOL=true`
 - **SMTP Email** → Built-in `smtplib` (via env vars **or** encrypted in PostgreSQL via Owner Settings)
-- **Cloudinary** → Both hotel media **and** authenticated private expense receipts (`cld:` keys)
+- **Cloudinary** → Both hotel media **and** authenticated private expense receipts (`cld:` keys), manageable dynamically via Owner Settings + Supabase Vault (with env var fallback)
 - **Upstash Redis (REST)** → Shared sliding-window rate limiting across serverless instances (free tier)
 - **Vercel Cron / External Cron** → `/api/internal/cron/cancel-expired-unpaid` (protected by `CRON_SECRET`)
 

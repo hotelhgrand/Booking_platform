@@ -30,6 +30,14 @@ from app.routes.helpers import (
     record_rate_limit_buckets,
 )
 from app.services.audit_service import record_admin_audit
+from app.services.cloudinary_config_service import (
+    CloudinaryConfigurationValidationError,
+    CloudinaryConnectionError,
+    CloudinaryVaultError,
+    get_safe_cloudinary_status,
+    test_cloudinary_settings,
+    validate_and_save_cloudinary_settings,
+)
 from app.services.email_service import (
     EmailDeliveryFailedError,
     EmailDeliveryNotConfiguredError,
@@ -173,6 +181,7 @@ def _serialize_owner_settings(user: User) -> dict:
         "pending_email_expires_at": pending_expires_str,
         "email_delivery_configured": is_email_delivery_configured(),
         "smtp": get_safe_smtp_status(),
+        "cloudinary": get_safe_cloudinary_status(),
     }
 
 
@@ -766,6 +775,135 @@ def test_owner_smtp_settings():
                 "message": f"Test email sent successfully to {result['recipient_email']}.",
                 "result": result,
                 "smtp": get_safe_smtp_status(),
+            }
+        ),
+        200,
+    )
+
+
+@owner_settings_bp.route("/cloudinary", methods=["PUT"])
+@owner_required
+def update_owner_cloudinary_settings():
+    """Validate and save Owner Cloudinary config with Supabase Vault secret storage (Owner-only)."""
+    user = get_current_user()
+    limit_err = _enforce_owner_settings_request_limit(user.id)
+    if limit_err is not None:
+        return limit_err
+
+    payload, err = get_json_body()
+    if err is not None:
+        return err
+
+    tamper_err = _reject_privilege_tamper(payload)
+    if tamper_err is not None:
+        return tamper_err
+
+    requested_cloud = str(payload.get("cloud_name") or "").strip() or "custom"
+    try:
+        cloudinary_status = validate_and_save_cloudinary_settings(
+            payload,
+            actor_user_id=user.id,
+        )
+    except CloudinaryConfigurationValidationError as exc:
+        return json_error("validation_error", str(exc), 400)
+    except CloudinaryConnectionError as exc:
+        record_admin_audit(
+            actor_user_id=user.id,
+            action_type="cloudinary_settings_update_failed",
+            target_type="cloudinary_settings",
+            target_id="primary",
+            reason=str(exc),
+            summary=f"Cloudinary verification failed before activating cloud '{requested_cloud}'. Previous working configuration preserved.",
+        )
+        db.session.commit()
+        return json_error("cloudinary_connection_failed", str(exc), 502)
+    except CloudinaryVaultError as exc:
+        record_admin_audit(
+            actor_user_id=user.id,
+            action_type="cloudinary_settings_update_failed",
+            target_type="cloudinary_settings",
+            target_id="primary",
+            reason=str(exc),
+            summary="Failed storing Cloudinary API secret in Supabase Vault. Previous configuration preserved.",
+        )
+        db.session.commit()
+        return json_error("cloudinary_vault_unavailable", str(exc), 503)
+
+    record_admin_audit(
+        actor_user_id=user.id,
+        action_type="cloudinary_settings_updated",
+        target_type="cloudinary_settings",
+        target_id="primary",
+        summary=f"Verified and saved Cloudinary configuration for cloud '{cloudinary_status.get('cloud_name')}' in Supabase Vault.",
+    )
+    db.session.commit()
+
+    return (
+        jsonify(
+            {
+                "message": "Cloudinary configuration verified and saved securely in Supabase Vault.",
+                "cloudinary": cloudinary_status,
+                "settings": _serialize_owner_settings(user),
+            }
+        ),
+        200,
+    )
+
+
+@owner_settings_bp.route("/cloudinary/test", methods=["POST"])
+@owner_required
+def test_owner_cloudinary_settings():
+    """Verify draft or saved Cloudinary credentials live without modifying active credentials."""
+    user = get_current_user()
+    limit_err = _enforce_owner_settings_request_limit(user.id)
+    if limit_err is not None:
+        return limit_err
+
+    raw_payload = request.get_json(silent=True)
+    if raw_payload is None:
+        payload = {}
+    elif isinstance(raw_payload, dict):
+        payload = raw_payload
+    else:
+        return json_error("validation_error", "Request body must be a JSON object.", 400)
+
+    tamper_err = _reject_privilege_tamper(payload)
+    if tamper_err is not None:
+        return tamper_err
+
+    try:
+        result = test_cloudinary_settings(payload, actor_user_id=user.id)
+    except CloudinaryConfigurationValidationError as exc:
+        return json_error("validation_error", str(exc), 400)
+    except CloudinaryVaultError as exc:
+        return json_error("cloudinary_vault_unavailable", str(exc), 503)
+    except CloudinaryConnectionError as exc:
+        record_admin_audit(
+            actor_user_id=user.id,
+            action_type="cloudinary_test_failed",
+            target_type="cloudinary_settings",
+            target_id="primary",
+            reason=str(exc),
+            summary="Cloudinary connection test failed.",
+        )
+        db.session.commit()
+        return json_error("cloudinary_connection_failed", str(exc), 502)
+
+    record_admin_audit(
+        actor_user_id=user.id,
+        action_type="cloudinary_test_passed",
+        target_type="cloudinary_settings",
+        target_id="primary",
+        summary=f"Cloudinary connection verified for cloud '{result['cloud_name']}'.",
+    )
+    db.session.commit()
+
+    return (
+        jsonify(
+            {
+                "message": f"Cloudinary connection verified for cloud '{result['cloud_name']}'.",
+                "result": result,
+                "cloudinary": get_safe_cloudinary_status(),
             }
         ),
         200,

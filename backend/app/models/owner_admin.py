@@ -7,6 +7,7 @@ from app.models.base import TimestampMixin, utcnow
 OWNER_INVITATION_STATUSES = ("pending", "accepted", "revoked", "expired")
 SMTP_SECURITY_MODES = ("starttls", "ssl", "none")
 SMTP_TEST_STATUSES = ("untested", "verified", "failed")
+CLOUDINARY_TEST_STATUSES = ("untested", "verified", "failed")
 
 
 class OwnerInvitation(TimestampMixin, db.Model):
@@ -143,6 +144,56 @@ class SmtpSettingsRecord(TimestampMixin, db.Model):
     )
     username = db.Column(db.String(255), nullable=False, default="")
     encrypted_password = db.Column(db.Text, nullable=True)
+    last_tested_at = db.Column(db.DateTime(timezone=True), nullable=True)
+    last_test_status = db.Column(
+        db.String(20),
+        nullable=False,
+        default="untested",
+        server_default="untested",
+    )
+    last_test_error = db.Column(db.String(300), nullable=True)
+    updated_by_user_id = db.Column(
+        db.Integer,
+        db.ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+
+    updated_by_user = db.relationship("User", foreign_keys=[updated_by_user_id], lazy="select")
+
+
+class CloudinarySettingsRecord(TimestampMixin, db.Model):
+    """Persistent Owner-managed Cloudinary metadata referencing a Supabase Vault secret."""
+
+    __tablename__ = "cloudinary_settings"
+    __table_args__ = (
+        CheckConstraint(
+            "last_test_status IN ('untested', 'verified', 'failed')",
+            name="ck_cloudinary_settings_test_status_valid",
+        ),
+        CheckConstraint(
+            "TRIM(cloud_name) <> ''",
+            name="ck_cloudinary_settings_cloud_name_nonempty",
+        ),
+        CheckConstraint(
+            "TRIM(api_key) <> ''",
+            name="ck_cloudinary_settings_api_key_nonempty",
+        ),
+        CheckConstraint(
+            "TRIM(vault_secret_id) <> ''",
+            name="ck_cloudinary_settings_vault_secret_id_nonempty",
+        ),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    cloud_name = db.Column(db.String(120), nullable=False)
+    api_key = db.Column(db.String(120), nullable=False)
+    vault_secret_id = db.Column(db.String(36), nullable=False)
+    is_active = db.Column(
+        db.Boolean,
+        nullable=False,
+        default=True,
+        server_default=sa.true(),
+    )
     last_tested_at = db.Column(db.DateTime(timezone=True), nullable=True)
     last_test_status = db.Column(
         db.String(20),

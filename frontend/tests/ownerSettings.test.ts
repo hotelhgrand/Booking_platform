@@ -80,6 +80,10 @@ const {
   changeOwnerPassword,
   fetchOwnerSettings,
   requestOwnerEmailChange,
+  saveOwnerCloudinarySettings,
+  saveOwnerSmtpSettings,
+  sendOwnerSmtpTestEmail,
+  testOwnerCloudinaryConnection,
   updateOwnerProfile,
   verifyOwnerEmailChange,
 } = await import("../src/services/ownerSettingsApi.ts");
@@ -87,9 +91,12 @@ const { AuthContext } = await import("../src/context/AuthContext.tsx");
 const { ThemeProvider } = await import("../src/context/ThemeContext.tsx");
 const { ProtectedRoute } = await import("../src/components/auth/ProtectedRoute.tsx");
 const { Navbar, getNavItemsForRole } = await import("../src/components/layout/Navbar.tsx");
-const { OwnerSettingsView } = await import("../src/pages/OwnerSettingsPage.tsx");
+const { OwnerSettingsView, StaffSecuritySettingsView } = await import(
+  "../src/pages/OwnerSettingsPage.tsx"
+);
 const { isStaffRole, OWNER_ROLES } = await import("../src/utils/access.ts");
 const {
+  validateOwnerCloudinaryForm,
   validateOwnerEmailChangeForm,
   validateOwnerPasswordChangeForm,
   validateOwnerProfileForm,
@@ -429,6 +436,222 @@ test("ownerSettingsApi sends authorized requests and clears tokens on password c
       confirm_password: "NewPassword!123",
       refresh_token: "owner-refresh",
     });
+  } finally {
+    clearStoredTokens();
+    globalThis.fetch = originalFetch;
+    delete (globalThis as unknown as { window?: unknown }).window;
+  }
+});
+
+test("validateOwnerCloudinaryForm enforces valid cloud name, API key, and initial secret", () => {
+  const invalidInitial = validateOwnerCloudinaryForm({
+    cloudName: "bad cloud name",
+    apiKey: "12",
+    apiSecret: "",
+    hasExistingSecret: false,
+  });
+  assert.equal(invalidInitial.ok, false);
+  if (!invalidInitial.ok) {
+    assert.ok(invalidInitial.errors.cloudName);
+    assert.ok(invalidInitial.errors.apiKey);
+    assert.ok(invalidInitial.errors.apiSecret);
+  }
+
+  const validExistingSecret = validateOwnerCloudinaryForm({
+    cloudName: "dg6yfnano",
+    apiKey: "1234567890",
+    apiSecret: "",
+    hasExistingSecret: true,
+  });
+  assert.equal(validExistingSecret.ok, true);
+  if (validExistingSecret.ok) {
+    assert.deepEqual(validExistingSecret.payload, {
+      cloud_name: "dg6yfnano",
+      api_key: "1234567890",
+    });
+  }
+});
+
+test("OwnerSettingsView renders Cloudinary Vault section with masked secret and StaffSecuritySettingsView excludes it", () => {
+  const settingsWithCloudinary: OwnerSettingsData = {
+    user: {
+      id: 1,
+      full_name: "Srikanth",
+      email: "owner@hotelhgrand.in",
+      role: "owner",
+      branch_id: null,
+      branch: null,
+      is_active: true,
+    },
+    pending_email: null,
+    pending_email_expires_at: null,
+    email_delivery_configured: false,
+    cloudinary: {
+      configured: true,
+      partially_configured: false,
+      source: "supabase_vault",
+      cloud_name: "dg6yfnano",
+      api_key: "9988776655",
+      api_secret_configured: true,
+      vault_backed: true,
+      error: null,
+      last_tested_at: "2026-12-27T18:00:00+00:00",
+      last_test_status: "verified",
+      last_test_error: null,
+      updated_at: "2026-12-27T18:00:00+00:00",
+    },
+  };
+
+  const ownerHtml = renderToStaticMarkup(
+    React.createElement(OwnerSettingsView, {
+      user: settingsWithCloudinary.user,
+      settings: settingsWithCloudinary,
+      loading: false,
+      error: null,
+      fullNameInput: "Srikanth",
+      profileErrors: {},
+      profileFeedback: null,
+      savingProfile: false,
+      newEmailInput: "",
+      emailCurrentPasswordInput: "",
+      showEmailPassword: false,
+      emailErrors: {},
+      emailFeedback: null,
+      submittingEmail: false,
+      verificationTokenInput: "",
+      verifyingEmail: false,
+      currentPasswordInput: "",
+      newPasswordInput: "",
+      confirmPasswordInput: "",
+      showCurrentPassword: false,
+      showNewPassword: false,
+      showConfirmPassword: false,
+      passwordErrors: {},
+      passwordFeedback: null,
+      submittingPassword: false,
+      passwordConfirmModalOpen: false,
+      cloudinaryCloudName: "dg6yfnano",
+      cloudinaryApiKey: "9988776655",
+      cloudinaryApiSecret: "",
+      onRetry: () => {},
+      onFullNameChange: () => {},
+      onSubmitProfile: () => {},
+      onNewEmailChange: () => {},
+      onEmailCurrentPasswordChange: () => {},
+      onToggleEmailPassword: () => {},
+      onSubmitEmailChange: () => {},
+      onVerificationTokenChange: () => {},
+      onSubmitVerifyEmail: () => {},
+      onCancelPendingEmail: () => {},
+      onCurrentPasswordChange: () => {},
+      onNewPasswordChange: () => {},
+      onConfirmPasswordChange: () => {},
+      onToggleCurrentPassword: () => {},
+      onToggleNewPassword: () => {},
+      onToggleConfirmPassword: () => {},
+      onSubmitPasswordRequest: () => {},
+      onConfirmPasswordChangeSubmit: () => {},
+      onCancelPasswordConfirm: () => {},
+    })
+  );
+
+  assert.match(ownerHtml, /Cloudinary Configuration \(Supabase Vault\)/);
+  assert.match(ownerHtml, /Supabase Vault/);
+  assert.match(ownerHtml, /Cloudinary Active/);
+  assert.match(ownerHtml, /Verified/);
+  assert.match(ownerHtml, /Test Connection/);
+  assert.match(ownerHtml, /Save Cloudinary Settings/);
+  assert.match(ownerHtml, /dg6yfnano/);
+  assert.match(ownerHtml, /type="password"/);
+
+  const managerHtml = renderToStaticMarkup(
+    React.createElement(StaffSecuritySettingsView, {
+      user: {
+        id: 2,
+        full_name: "Manager User",
+        email: "mgr@hotelhgrand.in",
+        role: "branch_manager",
+        branch_id: 1,
+        branch: { id: 1, name: "Hastinapuram", code: "HGR-HYD-01", city: "Hyderabad" },
+        is_active: true,
+      },
+      currentPasswordInput: "",
+      newPasswordInput: "",
+      confirmPasswordInput: "",
+      showCurrentPassword: false,
+      showNewPassword: false,
+      showConfirmPassword: false,
+      passwordErrors: {},
+      passwordFeedback: null,
+      submittingPassword: false,
+      onCurrentPasswordChange: () => {},
+      onNewPasswordChange: () => {},
+      onConfirmPasswordChange: () => {},
+      onToggleCurrentPassword: () => {},
+      onToggleNewPassword: () => {},
+      onToggleConfirmPassword: () => {},
+      onSubmitPassword: () => {},
+    })
+  );
+  assert.doesNotMatch(managerHtml, /Cloudinary Configuration/);
+});
+
+test("ownerSettingsApi saves and tests Cloudinary settings with Owner JWT and surfaces errors", async () => {
+  installMockStorage();
+  setStoredTokens({ access_token: "owner-jwt", refresh_token: "owner-refresh" });
+  const originalFetch = globalThis.fetch;
+  const calls: Array<{ url: string; method: string; auth: string | null; body?: unknown }> = [];
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input.toString();
+    const headers = new Headers(init?.headers);
+    calls.push({
+      url,
+      method: init?.method ?? "GET",
+      auth: headers.get("Authorization"),
+      body: init?.body ? JSON.parse(String(init.body)) : undefined,
+    });
+    if (url.endsWith("/auth/owner/settings/cloudinary/test")) {
+      return jsonResponse({
+        message: "Verified",
+        result: { cloud_name: "dg6yfnano", status: "ok", source: "draft_input" },
+      });
+    }
+    if (url.endsWith("/auth/owner/settings/cloudinary")) {
+      return jsonResponse(
+        {
+          error: "cloudinary_connection_failed",
+          message: "Cloudinary rejected credentials.",
+        },
+        502
+      );
+    }
+    return jsonResponse({ error: "not_found", message: "Not found" }, 404);
+  }) as typeof fetch;
+
+  try {
+    const testRes = await testOwnerCloudinaryConnection({
+      cloud_name: "dg6yfnano",
+      api_key: "key_1234",
+      api_secret: "secret_1234",
+    });
+    assert.equal(testRes.result.status, "ok");
+
+    await assert.rejects(
+      () =>
+        saveOwnerCloudinarySettings({
+          cloud_name: "dg6yfnano",
+          api_key: "key_1234",
+          api_secret: "bad_secret",
+        }),
+      /Cloudinary rejected credentials/
+    );
+
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].method, "POST");
+    assert.equal(calls[1].method, "PUT");
+    assert.equal(calls[0].auth, "Bearer owner-jwt");
+    assert.equal(calls[1].auth, "Bearer owner-jwt");
   } finally {
     clearStoredTokens();
     globalThis.fetch = originalFetch;

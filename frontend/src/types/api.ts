@@ -1125,12 +1125,56 @@ export interface TestSmtpEmailResponse {
   smtp?: SmtpSettingsStatus;
 }
 
+export interface CloudinarySettingsStatus {
+  configured: boolean;
+  partially_configured: boolean;
+  source:
+    | "supabase_vault"
+    | "supabase_vault_error"
+    | "environment"
+    | "environment_partial"
+    | "unconfigured"
+    | string;
+  cloud_name: string;
+  api_key: string;
+  api_secret_configured: boolean;
+  vault_backed: boolean;
+  error?: string | null;
+  last_tested_at?: string | null;
+  last_test_status?: "untested" | "verified" | "failed" | string;
+  last_test_error?: string | null;
+  updated_at?: string | null;
+}
+
+export interface UpdateCloudinarySettingsPayload {
+  cloud_name: string;
+  api_key: string;
+  api_secret?: string;
+}
+
+export interface TestCloudinaryConnectionPayload {
+  cloud_name?: string;
+  api_key?: string;
+  api_secret?: string;
+}
+
+export interface TestCloudinaryConnectionResponse {
+  message: string;
+  result: {
+    cloud_name: string;
+    status: string;
+    source: string;
+  };
+  cloudinary?: CloudinarySettingsStatus;
+}
+
 export interface OwnerSettingsData {
   user: AuthUser;
   pending_email: string | null;
   pending_email_expires_at: string | null;
   email_delivery_configured: boolean;
   smtp?: SmtpSettingsStatus;
+  cloudinary?: CloudinarySettingsStatus;
 }
 
 export type HotelMediaSlotType =
@@ -1206,6 +1250,7 @@ export interface StaffMediaOverview {
 export interface OwnerSettingsResponse {
   settings: OwnerSettingsData;
   message?: string;
+  cloudinary?: CloudinarySettingsStatus;
   access_token?: string;
   refresh_token?: string;
   token_type?: "Bearer";

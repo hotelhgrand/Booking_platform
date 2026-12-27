@@ -17,6 +17,11 @@ from werkzeug.utils import secure_filename
 from app.extensions import db
 from app.models import Branch, HotelMediaAsset
 from app.models.base import format_utc_iso, utcnow
+from app.services.cloudinary_config_service import (
+    CloudinaryConfigurationError,
+    get_cloudinary_credentials,
+    resolve_cloudinary_runtime_config,
+)
 
 ALLOWED_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
 ALLOWED_IMAGE_MIMES = {"image/jpeg", "image/png", "image/webp"}
@@ -57,26 +62,21 @@ def _legacy_manifest_path() -> Path:
     return _upload_dir() / "media_manifest.json"
 
 
-def _cloudinary_credentials() -> dict[str, str]:
-    return {
-        "cloud_name": str(current_app.config.get("CLOUDINARY_CLOUD_NAME") or "").strip(),
-        "api_key": str(current_app.config.get("CLOUDINARY_API_KEY") or "").strip(),
-        "api_secret": str(current_app.config.get("CLOUDINARY_API_SECRET") or "").strip(),
-    }
+def _cloudinary_credentials(*, force_refresh: bool = False) -> dict[str, str]:
+    return get_cloudinary_credentials(force_refresh=force_refresh)
 
 
 def is_cloudinary_configured() -> bool:
-    creds = _cloudinary_credentials()
-    return all(creds.values())
+    return resolve_cloudinary_runtime_config().configured
 
 
 def _is_cloudinary_partially_configured() -> bool:
-    creds = _cloudinary_credentials()
-    return any(creds.values()) and not all(creds.values())
+    return resolve_cloudinary_runtime_config().partially_configured
 
 
 def _allow_local_fallback() -> bool:
-    if is_cloudinary_configured() or _is_cloudinary_partially_configured():
+    cfg = resolve_cloudinary_runtime_config()
+    if cfg.source == "supabase_vault_error" or cfg.configured or cfg.partially_configured:
         return False
     if current_app.config.get("CLOUDINARY_UPLOAD_HANDLER") is not None:
         return False
@@ -231,14 +231,26 @@ def _upload_bytes_to_cloudinary(
             current_app.logger.warning("Cloud media upload handler failed: %s", exc.__class__.__name__)
             return None, ("media_upload_failed", "Unable to upload image to cloud storage. Please try again.", 502)
 
-    if _is_cloudinary_partially_configured():
+    cfg = resolve_cloudinary_runtime_config()
+    if cfg.source == "supabase_vault_error":
+        return None, (
+            "media_storage_misconfigured",
+            cfg.error or "Saved Supabase Cloudinary configuration is invalid.",
+            503,
+        )
+
+    if cfg.partially_configured:
         return None, (
             "media_storage_misconfigured",
             "Cloudinary media storage credentials are incomplete on the server.",
             503,
         )
 
-    creds = _cloudinary_credentials()
+    try:
+        creds = _cloudinary_credentials()
+    except CloudinaryConfigurationError as exc:
+        return None, ("media_storage_misconfigured", str(exc), 503)
+
     if not all(creds.values()):
         return None, (
             "media_storage_unavailable",
@@ -249,11 +261,7 @@ def _upload_bytes_to_cloudinary(
     try:
         import cloudinary.uploader
 
-        upload_result = cloudinary.uploader.upload(
-            io.BytesIO(raw_bytes),
-            cloud_name=creds["cloud_name"],
-            api_key=creds["api_key"],
-            api_secret=creds["api_secret"],
+        upload_kwargs = dict(
             secure=True,
             resource_type="image",
             type="upload",
@@ -264,6 +272,31 @@ def _upload_bytes_to_cloudinary(
             use_filename=False,
             invalidate=True,
         )
+        try:
+            upload_result = cloudinary.uploader.upload(
+                io.BytesIO(raw_bytes),
+                cloud_name=creds["cloud_name"],
+                api_key=creds["api_key"],
+                api_secret=creds["api_secret"],
+                **upload_kwargs,
+            )
+        except Exception as exc:
+            if "401" in str(exc) or "unauthorized" in str(exc).lower() or "authorization" in exc.__class__.__name__.lower():
+                refreshed = _cloudinary_credentials(force_refresh=True)
+                if refreshed != creds and all(refreshed.values()):
+                    upload_result = cloudinary.uploader.upload(
+                        io.BytesIO(raw_bytes),
+                        cloud_name=refreshed["cloud_name"],
+                        api_key=refreshed["api_key"],
+                        api_secret=refreshed["api_secret"],
+                        **upload_kwargs,
+                    )
+                else:
+                    raise
+            else:
+                raise
+    except CloudinaryConfigurationError as exc:
+        return None, ("media_storage_misconfigured", str(exc), 503)
     except Exception as exc:
         current_app.logger.warning("Cloudinary upload failed: %s", exc.__class__.__name__)
         return None, (
@@ -316,7 +349,11 @@ def _destroy_cloudinary_public_id(public_id: str | None) -> bool:
             current_app.logger.warning("Custom Cloudinary destroy failed: %s", exc.__class__.__name__)
             return False
 
-    creds = _cloudinary_credentials()
+    try:
+        creds = _cloudinary_credentials()
+    except CloudinaryConfigurationError as exc:
+        current_app.logger.warning("Cloudinary configuration error during destroy: %s", exc.__class__.__name__)
+        return False
     if not all(creds.values()):
         return False
 

@@ -297,7 +297,7 @@ docker compose up --build
 
 ## Database Bootstrap & Migrations
 
-Current Alembic head revision: **`f7a2c8d14b90_add_promotional_offers_table.py`**
+Current Alembic head revision: **`c9e2f4a8b1d0_add_cloudinary_settings_table.py`**
 
 ```powershell
 cd backend
@@ -310,7 +310,7 @@ alembic -c migrations/alembic.ini heads
 
 To bootstrap a brand-new database in order:
 1. Configure `DATABASE_URL` (or `DB_*`) and `SECRET_KEY` in `backend/.env`.
-2. Run `flask --app run db upgrade` and confirm revision `f7a2c8d14b90`.
+2. Run `flask --app run db upgrade` and confirm revision `c9e2f4a8b1d0`.
 3. Create the four approved branches (`Hastinapuram`, `Panjagutta`, `Hayathnagar`, `LB Nagar`), their `Standard` (`max_occupancy = 4`) categories, and real room inventory. *(Never run `seed_branches.py` or `seed_dev_inventory.py` against production — `seed_branches.py` enforces safety blocks against non-local/production DBs.)*
 4. Seed approved production pricing rules (idempotent):
    ```powershell
@@ -343,7 +343,7 @@ Copy [backend/.env.example](backend/.env.example) → `backend/.env` and (for cr
 | **Core & Security** | `APP_ENV`, `SECRET_KEY`, `CORS_ALLOWED_ORIGINS`, `TRUSTED_PROXY_COUNT`, `AUTH_PUBLIC_REGISTRATION_ENABLED` | In `production`, `DEBUG` is forced off, weak/short `SECRET_KEY` values fail startup, and CORS rejects `*`. Set `AUTH_PUBLIC_REGISTRATION_ENABLED=false` for guest-only public sites. |
 | **Database** | `DATABASE_URL`, `DB_POOLER_MODE`, `DB_SSLMODE`, `DB_POOL_USE_NULLPOOL`, `DB_POOL_SIZE`, `DB_MAX_OVERFLOW` | Use Supabase Transaction Pooler (`:6543`) with `DB_POOL_USE_NULLPOOL=true` on serverless. MySQL 8 fallback uses `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`. |
 | **Payments** | `ONLINE_PAYMENTS_ENABLED`, `RAZORPAY_ENVIRONMENT`, `RAZORPAY_LIVE_MODE_APPROVED`, `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET` | Keep `ONLINE_PAYMENTS_ENABLED=false`, `RAZORPAY_ENVIRONMENT=test`, and `RAZORPAY_LIVE_MODE_APPROVED=false` until KYC & webhook checks pass. |
-| **Media & Receipts** | `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET`, `EXPENSE_RECEIPT_STORAGE` | Set `EXPENSE_RECEIPT_STORAGE=cloudinary` on stateless hosts (auto-enabled on Vercel when Cloudinary credentials are set). |
+| **Media & Receipts** | `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET`, `EXPENSE_RECEIPT_STORAGE` | Managed via Supabase Vault in Owner Settings (with `.env` fallback when unconfigured). Set `EXPENSE_RECEIPT_STORAGE=cloudinary` on stateless hosts (auto-enabled on Vercel). |
 | **SMTP Email** | `SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM_EMAIL`, `SMTP_FROM_NAME`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_USE_TLS`, `SMTP_USE_SSL` | Works with Brevo, Resend, Gmail (App Password), or Zoho. Can also be managed encrypted inside PostgreSQL via Owner Settings. |
 | **Serverless & Cron** | `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`, `CRON_SECRET` | Enables distributed Redis rate limiting across serverless instances and authenticates `/api/internal/cron/cancel-expired-unpaid`. |
 | **Observability** | `LOG_FORMAT`, `SENTRY_DSN`, `SENTRY_TRACES_SAMPLE_RATE` | `LOG_FORMAT=json` enables structured JSON logs with automatic secret redaction (default on `production` / Vercel). `SENTRY_DSN` is optional. |

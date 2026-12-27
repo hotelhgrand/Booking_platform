@@ -26,10 +26,12 @@ from app.models.branch_staff import (
     StaffSalaryPayment,
 )
 from app.models.owner_admin import (
+    CLOUDINARY_TEST_STATUSES,
     OWNER_INVITATION_STATUSES,
     SMTP_SECURITY_MODES,
     SMTP_TEST_STATUSES,
     AdminAuditLog,
+    CloudinarySettingsRecord,
     OwnerInvitation,
     SmtpSettingsRecord,
 )
@@ -111,6 +113,8 @@ __all__ = [
     "OwnerInvitation",
     "AdminAuditLog",
     "SALARY_ENTRY_STATUSES",
+    "CLOUDINARY_TEST_STATUSES",
+    "CloudinarySettingsRecord",
     "SMTP_SECURITY_MODES",
     "SMTP_TEST_STATUSES",
     "SmtpSettingsRecord",
