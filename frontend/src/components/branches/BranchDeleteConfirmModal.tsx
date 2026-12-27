@@ -49,7 +49,7 @@ export function BranchDeleteConfirmModal({
       <div className="modal-dialog modal-dialog-md">
         <div className="modal-header">
           <div>
-            <span className="eyebrow" style={{ color: "var(--color-danger, #b42318)" }}>
+            <span className="eyebrow" style={{ color: "var(--color-danger, #C0392B)" }}>
               Danger Zone · Permanent Deletion
             </span>
             <h2 id="branch-delete-modal-title">Delete {branch.name}?</h2>

@@ -187,7 +187,7 @@ export async function openRazorpayStandardCheckout({
       attempt_reference: descriptor.notes.attempt_reference,
     },
     theme: {
-      color: "#142D4E",
+      color: "#16284C",
     },
     modal: {
       escape: true,

@@ -70,16 +70,16 @@ export async function buildGuestConfirmationPngBlob(
   }
   ctx.scale(scale, scale);
 
-  // Palette matching HotelHGrand Classic Navy, Champagne Gold, Ivory
-  const navy = "#142D4E";
-  const gold = "#C5A46D";
-  const ivory = "#FAF8F4";
+  // Official HotelHGrand Palette: Deep Navy #16284C, Dark Navy #101D36, Luxury Cream #F2E8D5, Premium Amber #FFB547
+  const navy = "#16284C";
+  const gold = "#FFB547";
+  const ivory = "#FAF7F0";
   const surface = "#FFFFFF";
-  const border = "#E2DCCE";
-  const ink = "#111C2D";
-  const muted = "#516074";
+  const border = "#E3D9C8";
+  const ink = "#101D36";
+  const muted = "#5F6673";
   const successBg = "#EAF7EE";
-  const successInk = "#166534";
+  const successInk = "#16794B";
 
   ctx.fillStyle = ivory;
   ctx.fillRect(0, 0, width, height);
@@ -98,7 +98,7 @@ export async function buildGuestConfirmationPngBlob(
   ctx.font = "700 30px Georgia, serif";
   ctx.fillText("Reservation Confirmation & Receipt", 48, 86);
 
-  ctx.fillStyle = "#DCE5F0";
+  ctx.fillStyle = "#F2E8D5";
   ctx.font = "500 15px sans-serif";
   ctx.fillText(`Booking Reference: ${booking.booking_reference}`, 48, 120);
 
@@ -173,7 +173,7 @@ export async function buildGuestConfirmationPngBlob(
     ctx.fillText(truncated, 300, y);
 
     y += 18;
-    ctx.strokeStyle = "#EFEAE0";
+    ctx.strokeStyle = "#F2E8D5";
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(68, y);

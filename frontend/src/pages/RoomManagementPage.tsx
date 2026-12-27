@@ -1264,7 +1264,7 @@ export function RoomManagementPage() {
           <div className="modal-dialog modal-dialog-md">
             <div className="modal-header">
               <div>
-                <span className="eyebrow" style={{ color: "var(--color-danger, #b42318)" }}>
+                <span className="eyebrow" style={{ color: "var(--color-danger, #C0392B)" }}>
                   Danger Zone · Bulk Delete
                 </span>
                 <h2 id="bulk-room-delete-title">

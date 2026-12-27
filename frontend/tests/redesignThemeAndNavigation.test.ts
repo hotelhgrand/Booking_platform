@@ -80,32 +80,43 @@ const { HomePage } = await import("../src/pages/HomePage.tsx");
 const { HOTEL_BRAND_ASSETS, HOTEL_GALLERY_ITEMS, getBranchMedia, getCategoryRoomMedia } =
   await import("../src/utils/hotelMedia.ts");
 
-test("Classic Luxury Navy, Champagne Gold & Ivory palette tokens exist cleanly", () => {
+test("Official Navy, Luxury Cream & Premium Amber palette tokens exist cleanly", () => {
   const varsCss = fs.readFileSync(path.join(SRC_ROOT, "styles/variables.css"), "utf8").toLowerCase();
   const globalCss = fs.readFileSync(path.join(SRC_ROOT, "styles/global.css"), "utf8").toLowerCase();
   for (const expectedHex of [
+    "#16284c",
+    "#f2e8d5",
+    "#ffb547",
+    "#faf7f0",
+    "#ffffff",
+    "#101d36",
+    "#fff8eb",
+    "#5f6673",
+    "#6b7280",
+    "#e3d9c8",
+    "#e99d2e",
+    "#223a66",
+    "#16794b",
+    "#c0392b",
+    "#b7791f",
+    "#2563eb",
+  ]) {
+    assert.ok(varsCss.includes(expectedHex), `Expected Official Brand token ${expectedHex} in variables.css`);
+  }
+  for (const removedHex of [
     "#142d4e",
-    "#1d3c62",
     "#0b1628",
     "#c5a46d",
-    "#b39159",
-    "#f1e8d8",
     "#f6f4ef",
-    "#ffffff",
-    "#26384d",
-    "#292d32",
-    "#697586",
-    "#8993a1",
-    "#e3e6ea",
-    "#c8cfd8",
-    "#24734a",
-    "#a86d16",
-    "#b33b3b",
-    "#315e89",
+    "#080f2e",
+    "#14245a",
+    "#6848c7",
+    "#a993ff",
+    "#f2eaf2",
+    "#561c24",
+    "#4f46e5",
+    "#0033ff",
   ]) {
-    assert.ok(varsCss.includes(expectedHex), `Expected Classic Luxury token ${expectedHex} in variables.css`);
-  }
-  for (const removedHex of ["#080f2e", "#14245a", "#6848c7", "#a993ff", "#f2eaf2", "#561c24", "#4f46e5", "#0033ff"]) {
     assert.ok(!varsCss.includes(removedHex), `Old palette token ${removedHex} must not remain in variables.css`);
     assert.ok(!globalCss.includes(removedHex), `Old palette token ${removedHex} must not remain in global.css`);
   }

@@ -1800,7 +1800,7 @@ export function StaffBookingCreateModalView({
                             : ""}
                         </div>
                         {!hasConfiguredPrice ? (
-                          <div className="ops-cell-secondary" style={{ color: "var(--color-error, #b91c1c)" }}>
+                          <div className="ops-cell-secondary" style={{ color: "var(--color-danger, #C0392B)" }}>
                             {room.pricing_error || "Price not configured — booking disabled until rate is set"}
                           </div>
                         ) : summary ? (

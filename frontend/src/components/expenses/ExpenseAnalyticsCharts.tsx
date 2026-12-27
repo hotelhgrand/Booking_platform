@@ -61,7 +61,7 @@ const CHART_COLOR_TOKENS = [
   "var(--color-success)",
   "var(--color-warning)",
   "var(--color-secondary)",
-  "var(--palette-navy-deep, #0b1628)",
+  "var(--palette-midnight-navy, #101D36)",
   "var(--color-danger)",
 ] as const;
 
