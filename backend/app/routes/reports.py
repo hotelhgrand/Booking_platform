@@ -679,7 +679,6 @@ def _build_structured_expense_report() -> tuple[dict | None, tuple | None]:
         "date_from": start_date.isoformat() if start_date else None,
         "date_to": end_date.isoformat() if end_date else None,
         "currency": SUPPORTED_CURRENCY,
-        "is_demo": False,
         "summary": {
             "total_expenses": float(total_amount),
             "branch_expenses_total": float(branch_total),

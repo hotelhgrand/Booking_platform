@@ -6,7 +6,6 @@ import { EmptyState } from "../common/StateFeedback.tsx";
 
 export interface ExpenseAnalyticsChartsProps {
   summary: ExpenseSummaryResponse | null;
-  isDemoMode?: boolean;
 }
 
 function shortenCategoryLabel(category: string): string {
@@ -45,7 +44,7 @@ function formatCompactInr(amount: number): string {
 }
 
 function shortenMonthLabel(label: string): string {
-  const cleaned = label.replace(" (Demo)", "").trim();
+  const cleaned = label.trim();
   const parts = cleaned.split(/\s+/);
   if (parts.length >= 2) {
     return `${parts[0].slice(0, 3)} '${parts[1].slice(-2)}`;
@@ -61,7 +60,7 @@ const CHART_COLOR_TOKENS = [
   "var(--color-success)",
   "var(--color-warning)",
   "var(--color-secondary)",
-  "var(--palette-midnight-navy, #101D36)",
+  "var(--palette-midnight-navy, #01252F)",
   "var(--color-danger)",
 ] as const;
 
@@ -98,7 +97,6 @@ function buildDonutArcPath(
 
 export function ExpenseAnalyticsCharts({
   summary,
-  isDemoMode = false,
 }: ExpenseAnalyticsChartsProps) {
   const [hoveredCat, setHoveredCat] = useState<string | null>(null);
   const [hoveredBranch, setHoveredBranch] = useState<string | null>(null);
@@ -188,8 +186,8 @@ export function ExpenseAnalyticsCharts({
       <section className="ops-section-card" aria-label="Expense analytics empty state">
         <EmptyState
           icon={<BarChart3 size={24} />}
-          title="No expense analytics in current selection"
-          message="Adjust your scope/filters or record expenses to visualize category, branch, monthly trend, payment method, and allocation charts."
+          title="No expense records found for this period."
+          message="Adjust your scope or date filters, or record genuine expenses to visualize category, branch, monthly trend, payment method, and allocation charts."
         />
       </section>
     );
@@ -213,7 +211,6 @@ export function ExpenseAnalyticsCharts({
               </h2>
             </div>
             <div className="ops-inline-badges">
-              {isDemoMode ? <span className="badge badge-warning">DEMO</span> : null}
               <span className="badge badge-navy">{byCategory.length}</span>
             </div>
           </div>
@@ -292,7 +289,6 @@ export function ExpenseAnalyticsCharts({
               </h2>
             </div>
             <div className="ops-inline-badges">
-              {isDemoMode ? <span className="badge badge-warning">DEMO</span> : null}
               <span className="badge badge-gold">Branch spend</span>
             </div>
           </div>
@@ -384,7 +380,6 @@ export function ExpenseAnalyticsCharts({
               </h2>
             </div>
             <div className="ops-inline-badges">
-              {isDemoMode ? <span className="badge badge-warning">DEMO</span> : null}
               <TrendingUp size={17} aria-hidden="true" />
             </div>
           </div>
@@ -495,7 +490,6 @@ export function ExpenseAnalyticsCharts({
               </h2>
             </div>
             <div className="ops-inline-badges">
-              {isDemoMode ? <span className="badge badge-warning">DEMO</span> : null}
               <PieChart size={17} aria-hidden="true" />
             </div>
           </div>
@@ -575,7 +569,6 @@ export function ExpenseAnalyticsCharts({
                   </h2>
                 </div>
                 <div className="ops-inline-badges">
-                  {isDemoMode ? <span className="badge badge-warning">DEMO</span> : null}
                   <Wallet size={17} aria-hidden="true" />
                 </div>
               </div>
@@ -631,7 +624,6 @@ export function ExpenseAnalyticsCharts({
                   </h2>
                 </div>
                 <div className="ops-inline-badges">
-                  {isDemoMode ? <span className="badge badge-warning">DEMO</span> : null}
                   <Layers size={17} aria-hidden="true" />
                 </div>
               </div>

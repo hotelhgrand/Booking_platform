@@ -974,7 +974,6 @@ export interface ExpenseRecord {
   payment_method: string | null;
   receipt: ExpenseReceiptMetadata | null;
   notes: string | null;
-  is_demo?: boolean;
   created_by: number;
   creator: ExpenseCreatorSummary | null;
   created_at: string | null;
@@ -1486,7 +1485,6 @@ export interface StructuredExpenseReportResponse {
   date_from: string | null;
   date_to: string | null;
   currency: "INR";
-  is_demo: boolean;
   summary: {
     total_expenses: number;
     branch_expenses_total: number;

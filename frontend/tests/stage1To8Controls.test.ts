@@ -262,51 +262,44 @@ test("Stage 3 & 6: Customer Excel Download button appears for both Owner and ass
   assert.equal(SAMPLE_MANAGER.role, "branch_manager");
 });
 
-test("Stage 7: Reconciled ₹2,40,000 Demo expense dataset covers all 8 categories, 4 branches, 4 months, non-live IDs, and zero fabricated revenue", async () => {
-  const { buildSampleDemoExpenseOverview, DEMO_CATEGORIES } = await import("../src/utils/expenseDemoData.ts");
+test("Stage 7: Expenses page removes all demo data/toggles and renders clean empty state on zero live records", async () => {
+  assert.equal(fs.existsSync(path.resolve(SRC_ROOT, "utils/expenseDemoData.ts")), false);
   const { ExpenseManagementView } = await import("../src/pages/ExpenseManagementPage.tsx");
 
-  const demo = buildSampleDemoExpenseOverview();
-  assert.equal(demo.sampleCategoriesCovered.length, 8);
-  assert.equal(DEMO_CATEGORIES.length, 8);
-  for (const cat of [
-    "Salaries",
-    "Food & Kitchen",
-    "Utilities",
-    "Maintenance",
-    "Housekeeping",
-    "Marketing",
-    "Software & Administration",
-    "Miscellaneous",
-  ]) {
-    assert.ok(
-      demo.expenses.some((e) => e.category === cat),
-      `Missing demo category: ${cat}`
-    );
-  }
-  assert.ok(demo.expenses.every((e) => e.id < 0 && e.is_demo === true));
-  assert.equal(demo.summary.total_expenses, 240000);
-  assert.equal(demo.summary.branch_expenses_total, 180000);
-  assert.equal(demo.summary.company_wide_expenses_total, 60000);
-  assert.equal(demo.profitLoss.summary.has_reliable_revenue, false);
-  assert.equal(demo.profitLoss.summary.gross_revenue, 0);
-
-  const demoMarkup = renderToStaticMarkup(
+  const emptyMarkup = renderToStaticMarkup(
     React.createElement(
       MemoryRouter,
       null,
       React.createElement(ExpenseManagementView, {
         user: SAMPLE_OWNER,
-        expenses: demo.expenses,
+        expenses: [],
         pagination: {
           page: 1,
-          limit: 50,
-          total: demo.expenses.length,
+          limit: 20,
+          total: 0,
           total_pages: 1,
           has_next: false,
           has_prev: false,
         },
-        summary: demo.summary,
+        summary: {
+          total_expenses: 0,
+          branch_expenses_total: 0,
+          company_wide_expenses_total: 0,
+          record_count: 0,
+          branch_record_count: 0,
+          company_wide_record_count: 0,
+          type_comparison: {
+            branch_total: 0,
+            company_wide_total: 0,
+            branch_percentage: 0,
+            company_wide_percentage: 0,
+          },
+          by_category: [],
+          by_branch: [],
+          by_payment_method: [],
+          monthly_trend: [],
+          monthly_category_matrix: [],
+        },
         branches: SAMPLE_BRANCHES,
         loadingExpenses: false,
         loadingSummary: false,
@@ -345,17 +338,14 @@ test("Stage 7: Reconciled ₹2,40,000 Demo expense dataset covers all 8 categori
         onRequestDelete: () => undefined,
         onConfirmDelete: () => undefined,
         onCancelDelete: () => undefined,
-        demoMode: true,
-        onToggleDemoMode: () => undefined,
-        demoMonthlyTotals: demo.monthlyTotals,
-        demoSampleCategories: demo.sampleCategoriesCovered,
       })
     )
   );
 
-  assert.match(demoMarkup, /DEMO DATA/);
-  assert.match(demoMarkup, /Switch Back to Live Data/);
-  assert.match(demoMarkup, /Illustrative Monthly Expense/);
+  assert.match(emptyMarkup, /No expense records found for this period\./);
+  assert.doesNotMatch(emptyMarkup, /DEMO DATA/i);
+  assert.doesNotMatch(emptyMarkup, /Switch Back to Live Data/);
+  assert.doesNotMatch(emptyMarkup, /2,40,000/);
 });
 
 test("Stage 8: GuestPaymentPage clearly surfaces Test Mode environment indicator", async () => {

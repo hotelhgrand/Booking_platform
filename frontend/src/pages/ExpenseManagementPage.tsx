@@ -7,7 +7,6 @@ import {
   Plus,
   ReceiptText,
   RefreshCw,
-  Sparkles,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
@@ -50,37 +49,12 @@ import type {
   StructuredExpenseReportResponse,
 } from "../types/api";
 import {
-  computeExpenseSummaryFromRecords,
   EMPTY_EXPENSE_FILTERS,
   EXPENSE_CATEGORIES,
   EXPENSE_PAYMENT_METHODS,
   hasActiveExpenseFilters,
   type ExpenseFilterState,
 } from "../utils/expenses.ts";
-import {
-  buildDemoProfitLossReport,
-  buildDemoReportExportBlob,
-  buildDemoStructuredExpenseReport,
-  buildSampleDemoExpenseOverview,
-  DEMO_CATEGORIES,
-  DEMO_PUBLIC_BRANCHES,
-} from "../utils/expenseDemoData.ts";
-
-const DEMO_MODE_STORAGE_KEY = "hotelhgrand_owner_finance_demo_mode";
-
-function readInitialDemoMode(urlDemoParam: string | null): boolean {
-  if (urlDemoParam === "1" || urlDemoParam === "true") {
-    return true;
-  }
-  if (typeof window !== "undefined") {
-    try {
-      return window.sessionStorage.getItem(DEMO_MODE_STORAGE_KEY) === "1";
-    } catch {
-      return false;
-    }
-  }
-  return false;
-}
 
 export type FinanceSectionView =
   | "overview"
@@ -170,10 +144,6 @@ export interface ExpenseManagementViewProps {
   onPlResetFilters?: () => void;
   onPlRefresh?: () => void;
   onPlExportCsv?: () => void;
-  demoMode?: boolean;
-  onToggleDemoMode?: (enabled: boolean) => void;
-  demoMonthlyTotals?: ReadonlyArray<{ month: string; label: string; totalAmount: number; count: number }>;
-  demoSampleCategories?: readonly string[];
   branchViewExpenses?: readonly ExpenseRecord[];
   financeSection?: FinanceSectionView;
   onFinanceSectionChange?: (section: FinanceSectionView) => void;
@@ -250,9 +220,6 @@ export function ExpenseManagementView({
   onPlResetFilters,
   onPlRefresh,
   onPlExportCsv,
-  demoMode = false,
-  onToggleDemoMode,
-  demoMonthlyTotals = [],
   branchViewExpenses,
   financeSection,
   onFinanceSectionChange,
@@ -283,9 +250,7 @@ export function ExpenseManagementView({
   const filtersActive = hasActiveExpenseFilters(filters) || activeTab !== "all";
   const resolvedSection: FinanceSectionView =
     financeSection ?? (sectionView === "profit_loss" ? "reports" : "expenses");
-  const categoryOptions = demoMode
-    ? Array.from(new Set([...DEMO_CATEGORIES, ...EXPENSE_CATEGORIES]))
-    : EXPENSE_CATEGORIES;
+  const categoryOptions = EXPENSE_CATEGORIES;
   const financeTabs: Array<{ id: FinanceSectionView; label: string; icon: ReactNode }> = [
     { id: "overview", label: "Financial Overview", icon: <Layers size={15} aria-hidden="true" /> },
     { id: "expenses", label: "Expense Management", icon: <ReceiptText size={15} aria-hidden="true" /> },
@@ -301,8 +266,8 @@ export function ExpenseManagementView({
     }
     if (filters.date_from) return `From ${filters.date_from}`;
     if (filters.date_to) return `Up to ${filters.date_to}`;
-    return demoMode ? "Sep 2026 – Dec 2026 (Demo)" : "All recorded dates";
-  }, [filters.date_from, filters.date_to, demoMode]);
+    return "All recorded dates";
+  }, [filters.date_from, filters.date_to]);
 
   const scopeLabel = useMemo(() => {
     if (financeScope === "company_wide" || filters.expense_type === "company_wide") {
@@ -372,8 +337,7 @@ export function ExpenseManagementView({
 
   const livePlSummary = profitLossReport?.summary;
   const hasReliableRevenue = Boolean(
-    !demoMode &&
-      livePlSummary &&
+    livePlSummary &&
       (livePlSummary.has_reliable_revenue ??
         (livePlSummary.payment_count > 0 || livePlSummary.gross_revenue > 0))
   );
@@ -392,76 +356,28 @@ export function ExpenseManagementView({
           </div>
 
           <div className="inventory-header-actions">
-            {onToggleDemoMode ? (
-              <Button
-                variant={demoMode ? "gold" : "secondary"}
-                size="sm"
-                onClick={() => onToggleDemoMode(!demoMode)}
-                aria-pressed={demoMode}
-              >
-                <Sparkles size={15} aria-hidden="true" />
-                {demoMode ? "Switch Back to Live Data" : "Demo Data (₹2,40,000)"}
-              </Button>
-            ) : null}
             <Button
               variant="secondary"
               size="sm"
               onClick={onRefresh}
-              disabled={demoMode || loadingExpenses || loadingSummary}
+              disabled={loadingExpenses || loadingSummary}
             >
               <RefreshCw size={15} aria-hidden="true" />
               Refresh
             </Button>
-            <Button variant="primary" size="sm" onClick={onOpenCreate} disabled={demoMode}>
+            <Button variant="primary" size="sm" onClick={onOpenCreate}>
               <Plus size={15} aria-hidden="true" />
               Add Expense
             </Button>
           </div>
         </div>
 
-        {demoMode ? (
-          <div className="avail-banner avail-banner-warning" role="status" style={{ marginBottom: "var(--space-3)", padding: "8px 12px" }}>
-            <div className="override-card-top">
-              <span style={{ fontSize: "0.84rem" }}>
-                <strong>DEMO DATA ACTIVE (ILLUSTRATIVE ONLY):</strong> ₹2,40,000 sample expenses across 4 branches &amp; central overhead. Real P&amp;L is excluded.
-              </span>
-              {onToggleDemoMode ? (
-                <Button variant="secondary" size="sm" onClick={() => onToggleDemoMode(false)}>
-                  Live Data
-                </Button>
-              ) : null}
-            </div>
-          </div>
-        ) : !demoMode &&
-          onToggleDemoMode &&
-          !loadingSummary &&
-          !summaryError &&
-          (summary?.record_count ?? 0) === 0 ? (
+        {!loadingSummary && !summaryError && (summary?.record_count ?? 0) === 0 ? (
           <div className="avail-banner avail-banner-info" role="status" style={{ marginBottom: "var(--space-3)", padding: "8px 12px" }}>
             <div className="override-card-top">
               <span style={{ fontSize: "0.84rem" }}>
-                <strong>Live Finance Ledger:</strong> ₹0.00 recorded expenses in current scope. Enable Demo Mode to preview analytics, or click Add Expense.
+                No expense records found for this period. Click <strong>Add Expense</strong> to record a genuine branch or company-wide expense.
               </span>
-              <Button variant="gold" size="sm" onClick={() => onToggleDemoMode(true)}>
-                <Sparkles size={14} aria-hidden="true" />
-                Demo Data
-              </Button>
-            </div>
-          </div>
-        ) : null}
-
-        {demoMode &&
-        (summary?.record_count ?? 0) === 0 &&
-        (filtersActive || financeScope !== "overall" || selectedScopeBranchId !== null) ? (
-          <div className="avail-banner avail-banner-info" role="status" style={{ marginBottom: "var(--space-4)" }}>
-            <div className="override-card-top">
-              <span>
-                No demo entries match the active filter combination (Demo records span{" "}
-                <strong>Sep 2026 – Dec 2026</strong>). Reset filters to restore the full ₹2,40,000 dataset.
-              </span>
-              <Button variant="secondary" size="sm" onClick={onResetFilters}>
-                Reset filters
-              </Button>
             </div>
           </div>
         ) : null}
@@ -639,7 +555,6 @@ export function ExpenseManagementView({
                 loading={structuredReportLoading}
                 exportingFormat={reportExportingFormat}
                 error={structuredReportError}
-                isDemoMode={demoMode}
                 onReportTypeChange={onReportTypeChange ?? (() => undefined)}
                 onScopeChange={onFinanceScopeChange ?? (() => undefined)}
                 onBranchChange={onSelectedScopeBranchChange ?? (() => undefined)}
@@ -658,7 +573,6 @@ export function ExpenseManagementView({
             branches={branches}
             expenses={branchViewExpenses ?? expenses}
             selectedBranchId={selectedScopeBranchId}
-            isDemoMode={demoMode}
             loading={loadingExpenses}
             error={expensesError}
             onSelectBranch={onSelectedScopeBranchChange ?? (() => undefined)}
@@ -669,7 +583,6 @@ export function ExpenseManagementView({
         ) : resolvedSection === "company" ? (
           <CompanyExpensesSection
             expenses={expenses}
-            isDemoMode={demoMode}
             loading={loadingExpenses}
             error={expensesError}
             onViewDetails={onOpenDetail}
@@ -682,7 +595,6 @@ export function ExpenseManagementView({
               summary={summary}
               loading={loadingSummary}
               error={summaryError}
-              isDemoMode={demoMode}
               showCharts={true}
               totalRevenue={resolvedRevenue}
               hasReliableRevenue={hasReliableRevenue}
@@ -697,7 +609,6 @@ export function ExpenseManagementView({
               summary={summary}
               loading={loadingSummary}
               error={summaryError}
-              isDemoMode={demoMode}
               showCharts={true}
               showProfitOverview={Boolean(onFinanceSectionChange)}
               totalRevenue={resolvedRevenue}
@@ -727,7 +638,6 @@ export function ExpenseManagementView({
                     loading={structuredReportLoading}
                     exportingFormat={reportExportingFormat}
                     error={structuredReportError}
-                    isDemoMode={demoMode}
                     onReportTypeChange={onReportTypeChange ?? (() => undefined)}
                     onScopeChange={onFinanceScopeChange ?? (() => undefined)}
                     onBranchChange={onSelectedScopeBranchChange ?? (() => undefined)}
@@ -749,7 +659,6 @@ export function ExpenseManagementView({
             summary={summary}
             loading={loadingSummary}
             error={summaryError}
-            isDemoMode={demoMode}
             showCharts={!financeSection}
             totalRevenue={resolvedRevenue}
             hasReliableRevenue={hasReliableRevenue}
@@ -757,28 +666,6 @@ export function ExpenseManagementView({
             scopeLabel={scopeLabel}
             onRetry={onRefresh}
           />
-
-          {demoMode && demoMonthlyTotals.length > 0 ? (
-            <details className="exp-collapsible-panel">
-              <summary className="exp-collapsible-summary">
-                <span>Illustrative Monthly Expense &amp; Category Summary (Demo)</span>
-                <span className="badge badge-warning">DEMO</span>
-              </summary>
-              <div className="exp-collapsible-body">
-                <div className="ops-summary-grid">
-                  {demoMonthlyTotals.map((m) => (
-                    <div key={m.month} className="ops-summary-tile">
-                      <span className="ops-summary-tile-label">{m.label}</span>
-                      <strong>₹{m.totalAmount.toLocaleString("en-IN")}</strong>
-                      <span className="ops-cell-secondary">
-                        {m.count} demo entr{m.count === 1 ? "y" : "ies"}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </details>
-          ) : null}
 
           <div className="ops-filter-bar" role="search" aria-label="Filter expenses">
             <div className="field-group">
@@ -976,11 +863,10 @@ export function ExpenseManagementView({
             error={expensesError}
             hasActiveFilters={filtersActive}
             busyExpenseId={busyExpenseId}
-            readOnlyDemo={demoMode}
             onTabChange={onTabChange}
             onRetry={onRefresh}
             onClearFilters={onResetFilters}
-            onCreateClick={demoMode ? undefined : onOpenCreate}
+            onCreateClick={onOpenCreate}
             onPageChange={onPageChange}
             onViewDetails={onOpenDetail}
             onEdit={onOpenEdit}
@@ -1059,21 +945,6 @@ export function ExpenseManagementPage() {
   const [reportDateTo, setReportDateTo] = useState("");
   const [reportExportingFormat, setReportExportingFormat] = useState<"xlsx" | "pdf" | "csv" | null>(null);
 
-  const [demoMode, setDemoMode] = useState<boolean>(() =>
-    readInitialDemoMode(searchParams.get("demo"))
-  );
-
-  useEffect(() => {
-    const param = searchParams.get("demo");
-    if (param === "1" || param === "true") {
-      setDemoMode(true);
-    } else if (param === "0" || param === "false") {
-      setDemoMode(false);
-    }
-  }, [searchParams]);
-
-  const demoOverview = useMemo(() => buildSampleDemoExpenseOverview(), []);
-
   useEffect(() => {
     const timer = window.setTimeout(() => {
       setDebouncedQ(filters.q.trim());
@@ -1105,26 +976,23 @@ export function ExpenseManagementPage() {
   const branchesState = useAsyncData((signal) => fetchPublicBranches(signal), []);
   const expensesState = useAsyncData(
     (signal) =>
-      demoMode
-        ? Promise.resolve(null)
-        : fetchExpenses(
-            {
-              q: debouncedQ,
-              category: filters.category,
-              expense_type: effectiveType,
-              branch_id: parsedBranchId,
-              payment_method: filters.payment_method,
-              date_from: filters.date_from,
-              date_to: filters.date_to,
-              sort_by: filters.sort_by,
-              sort_dir: filters.sort_dir,
-              page,
-              limit: financeSection === "branches" || financeSection === "company" ? 50 : DEFAULT_EXPENSES_PAGE_SIZE,
-            },
-            signal
-          ),
+      fetchExpenses(
+        {
+          q: debouncedQ,
+          category: filters.category,
+          expense_type: effectiveType,
+          branch_id: parsedBranchId,
+          payment_method: filters.payment_method,
+          date_from: filters.date_from,
+          date_to: filters.date_to,
+          sort_by: filters.sort_by,
+          sort_dir: filters.sort_dir,
+          page,
+          limit: financeSection === "branches" || financeSection === "company" ? 50 : DEFAULT_EXPENSES_PAGE_SIZE,
+        },
+        signal
+      ),
     [
-      demoMode,
       financeSection,
       debouncedQ,
       filters.category,
@@ -1141,22 +1009,19 @@ export function ExpenseManagementPage() {
 
   const summaryState = useAsyncData(
     (signal) =>
-      demoMode
-        ? Promise.resolve(null)
-        : fetchExpenseSummary(
-            {
-              q: debouncedQ,
-              category: filters.category,
-              expense_type: effectiveType,
-              branch_id: parsedBranchId,
-              payment_method: filters.payment_method,
-              date_from: filters.date_from,
-              date_to: filters.date_to,
-            },
-            signal
-          ),
+      fetchExpenseSummary(
+        {
+          q: debouncedQ,
+          category: filters.category,
+          expense_type: effectiveType,
+          branch_id: parsedBranchId,
+          payment_method: filters.payment_method,
+          date_from: filters.date_from,
+          date_to: filters.date_to,
+        },
+        signal
+      ),
     [
-      demoMode,
       debouncedQ,
       filters.category,
       filters.payment_method,
@@ -1169,10 +1034,9 @@ export function ExpenseManagementPage() {
 
   const plState = useAsyncData(
     (signal) =>
-      !demoMode &&
-      (financeSection === "overview" ||
-        financeSection === "expenses" ||
-        (financeSection === "reports" && reportsSubView === "profit_loss"))
+      financeSection === "overview" ||
+      financeSection === "expenses" ||
+      (financeSection === "reports" && reportsSubView === "profit_loss")
         ? fetchProfitLossReport(
             {
               branch_id: financeSection === "reports" ? plBranchId : parsedBranchId,
@@ -1183,7 +1047,6 @@ export function ExpenseManagementPage() {
           )
         : Promise.resolve(null),
     [
-      demoMode,
       financeSection,
       reportsSubView,
       plBranchId,
@@ -1197,9 +1060,8 @@ export function ExpenseManagementPage() {
 
   const structuredReportState = useAsyncData(
     (signal) =>
-      !demoMode &&
-      ((financeSection === "reports" && reportsSubView === "expense_reports") ||
-        financeSection === "overview")
+      (financeSection === "reports" && reportsSubView === "expense_reports") ||
+      financeSection === "overview"
         ? fetchStructuredExpenseReport(
             {
               report_type: reportType,
@@ -1214,7 +1076,6 @@ export function ExpenseManagementPage() {
           )
         : Promise.resolve(null),
     [
-      demoMode,
       financeSection,
       reportsSubView,
       reportType,
@@ -1263,104 +1124,20 @@ export function ExpenseManagementPage() {
     }
   }, [plBranchId, plDateFrom, plDateTo]);
 
-  const demoScopedData = useMemo(() => {
-    const qLower = debouncedQ.toLowerCase();
-    const filtered = demoOverview.expenses.filter((exp) => {
-      if (effectiveType && exp.expense_type !== effectiveType) return false;
-      if (parsedBranchId && exp.branch_id !== parsedBranchId) return false;
-      if (filters.category && exp.category !== filters.category) return false;
-      if (filters.payment_method && (exp.payment_method ?? "") !== filters.payment_method) {
-        return false;
-      }
-      if (filters.date_from && exp.expense_date < filters.date_from) return false;
-      if (filters.date_to && exp.expense_date > filters.date_to) return false;
-      if (
-        qLower &&
-        !exp.expense_name.toLowerCase().includes(qLower) &&
-        !(exp.vendor_name ?? "").toLowerCase().includes(qLower)
-      ) {
-        return false;
-      }
-      return true;
-    });
-
-    const sorted = [...filtered].sort((a, b) => {
-      const dir = filters.sort_dir === "asc" ? 1 : -1;
-      if (filters.sort_by === "amount") {
-        return (a.amount - b.amount) * dir;
-      }
-      return a.expense_date.localeCompare(b.expense_date) * dir;
-    });
-
-    return {
-      expenses: sorted,
-      summary: {
-        ...computeExpenseSummaryFromRecords(sorted),
-        filters: {
-          q: debouncedQ || null,
-          category: filters.category || null,
-          expense_type: effectiveType || null,
-          branch_id: parsedBranchId,
-          date_from: filters.date_from || null,
-          date_to: filters.date_to || null,
-        },
-      },
-    };
-  }, [
-    demoOverview.expenses,
-    effectiveType,
-    parsedBranchId,
-    filters.category,
-    filters.payment_method,
-    filters.date_from,
-    filters.date_to,
-    filters.sort_by,
-    filters.sort_dir,
-    debouncedQ,
-  ]);
-
-  const demoStructuredReport = useMemo(
-    () =>
-      buildDemoStructuredExpenseReport(demoOverview.expenses, {
-        report_type: reportType,
-        scope: financeScope,
-        branch_id: selectedScopeBranchId,
-        category: reportCategory,
-        payment_method: reportPaymentMethod,
-        date_from: reportDateFrom,
-        date_to: reportDateTo,
-      }),
-    [
-      demoOverview.expenses,
-      reportType,
-      financeScope,
-      selectedScopeBranchId,
-      reportCategory,
-      reportPaymentMethod,
-      reportDateFrom,
-      reportDateTo,
-    ]
-  );
-
   const handleReportExport = useCallback(
     async (format: "xlsx" | "pdf" | "csv") => {
       setReportExportingFormat(format);
       try {
-        if (demoMode) {
-          const { blob, filename } = buildDemoReportExportBlob(demoStructuredReport, format);
-          triggerBlobDownload(blob, filename);
-        } else {
-          const blob = await exportStructuredExpenseReport(format, {
-            report_type: reportType,
-            scope: financeScope,
-            branch_id: selectedScopeBranchId,
-            category: reportCategory || undefined,
-            payment_method: reportPaymentMethod || undefined,
-            date_from: reportDateFrom || undefined,
-            date_to: reportDateTo || undefined,
-          });
-          triggerBlobDownload(blob, `hotelhgrand-report-${reportType}-${financeScope}.${format}`);
-        }
+        const blob = await exportStructuredExpenseReport(format, {
+          report_type: reportType,
+          scope: financeScope,
+          branch_id: selectedScopeBranchId,
+          category: reportCategory || undefined,
+          payment_method: reportPaymentMethod || undefined,
+          date_from: reportDateFrom || undefined,
+          date_to: reportDateTo || undefined,
+        });
+        triggerBlobDownload(blob, `hotelhgrand-report-${reportType}-${financeScope}.${format}`);
       } catch (err) {
         setFeedbackBanner({
           type: "error",
@@ -1371,8 +1148,6 @@ export function ExpenseManagementPage() {
       }
     },
     [
-      demoMode,
-      demoStructuredReport,
       reportType,
       financeScope,
       selectedScopeBranchId,
@@ -1385,20 +1160,17 @@ export function ExpenseManagementPage() {
 
   const handleRefresh = useCallback(() => {
     branchesState.reload();
-    if (!demoMode) {
-      expensesState.reload();
-      summaryState.reload();
-      if (financeSection === "reports") {
-        if (reportsSubView === "profit_loss") {
-          plState.reload();
-        } else {
-          structuredReportState.reload();
-        }
+    expensesState.reload();
+    summaryState.reload();
+    if (financeSection === "reports") {
+      if (reportsSubView === "profit_loss") {
+        plState.reload();
+      } else {
+        structuredReportState.reload();
       }
     }
   }, [
     branchesState,
-    demoMode,
     expensesState,
     summaryState,
     financeSection,
@@ -1465,64 +1237,23 @@ export function ExpenseManagementPage() {
     }
   }, [deleteConfirmExpense, expensesState, summaryState]);
 
-  const demoProfitLossReport = useMemo(
-    () =>
-      buildDemoProfitLossReport(demoOverview.expenses, {
-        branch_id: plBranchId,
-        date_from: plDateFrom,
-        date_to: plDateTo,
-      }),
-    [demoOverview.expenses, plBranchId, plDateFrom, plDateTo]
-  );
-
-  const handleToggleDemoMode = useCallback((enabled: boolean) => {
-    setDemoMode(enabled);
-    if (typeof window !== "undefined") {
-      try {
-        if (enabled) {
-          window.sessionStorage.setItem(DEMO_MODE_STORAGE_KEY, "1");
-        } else {
-          window.sessionStorage.removeItem(DEMO_MODE_STORAGE_KEY);
-        }
-      } catch {
-        // ignore storage errors
-      }
-    }
-    setDetailExpense(null);
-    setEditingExpense(null);
-    setDeleteConfirmExpense(null);
-    setFormModalOpen(false);
-    setPage(1);
-  }, []);
-
   const resolvedBranches = useMemo(
-    () => (branchesState.data && branchesState.data.length > 0 ? branchesState.data : DEMO_PUBLIC_BRANCHES),
+    () => branchesState.data ?? [],
     [branchesState.data]
   );
 
   return (
     <ExpenseManagementView
       user={user}
-      expenses={demoMode ? demoScopedData.expenses : expensesState.data?.expenses ?? []}
-      branchViewExpenses={demoMode ? demoOverview.expenses : expensesState.data?.expenses ?? []}
-      pagination={
-        demoMode
-          ? {
-              page: 1,
-              limit: 50,
-              total: demoScopedData.expenses.length,
-              total_pages: 1,
-              has_next: false,
-              has_prev: false,
-            }
-          : expensesState.data?.pagination ?? null
-      }
-      summary={demoMode ? demoScopedData.summary : summaryState.data}
-      branches={demoMode ? [...DEMO_PUBLIC_BRANCHES] : resolvedBranches}
-      loadingExpenses={demoMode ? false : expensesState.loading}
-      loadingSummary={demoMode ? false : summaryState.loading}
-      expensesError={demoMode ? null : expensesState.error}
-      summaryError={demoMode ? null : summaryState.error}
+      expenses={expensesState.data?.expenses ?? []}
+      branchViewExpenses={expensesState.data?.expenses ?? []}
+      pagination={expensesState.data?.pagination ?? null}
+      summary={summaryState.data}
+      branches={resolvedBranches}
+      loadingExpenses={expensesState.loading}
+      loadingSummary={summaryState.loading}
+      expensesError={expensesState.error}
+      summaryError={summaryState.error}
       filters={filters}
       activeTab={activeTab}
       feedbackBanner={feedbackBanner}
@@ -1580,9 +1311,9 @@ export function ExpenseManagementPage() {
       }}
       reportsSubView={reportsSubView}
       onReportsSubViewChange={setReportsSubView}
-      structuredReport={demoMode ? demoStructuredReport : structuredReportState.data}
-      structuredReportLoading={demoMode ? false : structuredReportState.loading}
-      structuredReportError={demoMode ? null : structuredReportState.error}
+      structuredReport={structuredReportState.data}
+      structuredReportLoading={structuredReportState.loading}
+      structuredReportError={structuredReportState.error}
       reportType={reportType}
       reportExportingFormat={reportExportingFormat}
       reportCategory={reportCategory}
@@ -1603,16 +1334,16 @@ export function ExpenseManagementPage() {
         setSelectedScopeBranchId(null);
       }}
       onReportRefresh={() => {
-        if (!demoMode) structuredReportState.reload();
+        structuredReportState.reload();
       }}
       onReportExport={(fmt) => {
         void handleReportExport(fmt);
       }}
       sectionView={reportsSubView === "profit_loss" && financeSection === "reports" ? "profit_loss" : "expenses"}
-      profitLossReport={demoMode ? demoProfitLossReport : plState.data}
-      profitLossLoading={demoMode ? false : plState.loading}
+      profitLossReport={plState.data}
+      profitLossLoading={plState.loading}
       profitLossExporting={plExporting}
-      profitLossError={demoMode ? null : plState.error}
+      profitLossError={plState.error}
       plBranchId={plBranchId}
       plDateFrom={plDateFrom}
       plDateTo={plDateTo}
@@ -1625,17 +1356,11 @@ export function ExpenseManagementPage() {
         setPlDateTo("");
       }}
       onPlRefresh={() => {
-        if (!demoMode) plState.reload();
+        plState.reload();
       }}
       onPlExportCsv={() => {
-        if (!demoMode) {
-          void handlePlExportCsv();
-        }
+        void handlePlExportCsv();
       }}
-      demoMode={demoMode}
-      onToggleDemoMode={handleToggleDemoMode}
-      demoMonthlyTotals={demoOverview.monthlyTotals}
-      demoSampleCategories={demoOverview.sampleCategoriesCovered}
     />
   );
 }

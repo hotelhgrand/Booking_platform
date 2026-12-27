@@ -235,7 +235,7 @@ export function ProfitLossSection({
               <div>
                 <strong>Reliable collected revenue data is required for Profit &amp; Loss calculation.</strong>{" "}
                 {summary.revenue_status_note ||
-                  "No verified collected payment revenue exists for the selected scope and dates. Revenue and net profit/loss are never fabricated from demo or estimated figures."}
+                  "No verified collected payment revenue exists for the selected scope and dates. Revenue and net profit/loss are calculated strictly from verified collected payment records."}
               </div>
             </div>
           ) : null}

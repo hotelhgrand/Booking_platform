@@ -10,7 +10,6 @@ export interface ExpenseSummarySectionProps {
   loading?: boolean;
   error?: string | null;
   onRetry?: () => void;
-  isDemoMode?: boolean;
   showCharts?: boolean;
   showProfitOverview?: boolean;
   totalRevenue?: number | null;
@@ -25,7 +24,6 @@ export function ExpenseSummarySection({
   loading = false,
   error = null,
   onRetry,
-  isDemoMode = false,
   showCharts = true,
   showProfitOverview = false,
   totalRevenue = null,
@@ -67,17 +65,17 @@ export function ExpenseSummarySection({
     ? [
         {
           id: "total-expenses",
-          label: isDemoMode ? "Total Expenses (Demo)" : "Total Expenses",
+          label: "Total Expenses",
           value: formatInr(totalExpenses),
           description: `Branch ${formatInr(branchTotal)} · Central ${formatInr(companyTotal)}`,
           accent: "navy",
-          badgeLabel: isDemoMode ? "DEMO" : `${recordCount} Expense Transactions`,
-          badgeTone: isDemoMode ? "warning" : "neutral",
+          badgeLabel: `${recordCount} Expense Transactions`,
+          badgeTone: "neutral",
           icon: <Receipt size={17} aria-hidden="true" />,
         },
         {
           id: "total-salaries",
-          label: isDemoMode ? "Total Salaries (Demo)" : "Total Salaries",
+          label: "Total Salaries",
           value: formatInr(derivedSalaries),
           description:
             totalExpenses > 0
@@ -93,9 +91,7 @@ export function ExpenseSummarySection({
           description:
             hasReliableRevenue && totalRevenue !== null
               ? "Collected net booking revenue"
-              : isDemoMode
-                ? "Demo excludes fabricated revenue"
-                : "No collected payment revenue in period",
+              : "No collected payment revenue in period",
           accent: "navy",
           icon: <IndianRupee size={17} aria-hidden="true" />,
         },
@@ -118,17 +114,15 @@ export function ExpenseSummarySection({
     : [
         {
           id: "total-expenses",
-          label: isDemoMode ? "Total Expenses (Demo)" : "Total Expenses",
+          label: "Total Expenses",
           value: formatInr(totalExpenses),
           description: `${recordCount} Expense Transactions`,
           accent: "navy",
-          badgeLabel: isDemoMode ? "DEMO" : undefined,
-          badgeTone: isDemoMode ? "warning" : undefined,
           icon: <IndianRupee size={17} aria-hidden="true" />,
         },
         {
           id: "total-salaries",
-          label: isDemoMode ? "Total Salaries (Demo)" : "Total Salaries",
+          label: "Total Salaries",
           value: formatInr(derivedSalaries),
           description:
             totalExpenses > 0
@@ -139,7 +133,7 @@ export function ExpenseSummarySection({
         },
         {
           id: "branch-expenses",
-          label: isDemoMode ? "Branch Expenses (Demo)" : "Branch Expenses",
+          label: "Branch Expenses",
           value: formatInr(branchTotal),
           description: `${summary?.branch_record_count ?? 0} branch entries`,
           accent: "navy",
@@ -149,7 +143,7 @@ export function ExpenseSummarySection({
         },
         {
           id: "company-expenses",
-          label: isDemoMode ? "Company-Wide Expenses (Demo)" : "Company-Wide Expenses",
+          label: "Company-Wide Expenses",
           value: formatInr(companyTotal),
           description: `${summary?.company_wide_record_count ?? 0} central entries`,
           accent: "gold",
@@ -179,7 +173,7 @@ export function ExpenseSummarySection({
 
       <OperationsKpiGrid columns={4} items={kpiItems} ariaLabel="Financial overview summary" />
 
-      {showCharts ? <ExpenseAnalyticsCharts summary={summary} isDemoMode={isDemoMode} /> : null}
+      {showCharts ? <ExpenseAnalyticsCharts summary={summary} /> : null}
     </div>
   );
 }

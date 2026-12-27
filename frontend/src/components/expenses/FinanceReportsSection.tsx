@@ -23,7 +23,6 @@ export interface FinanceReportsSectionProps {
   loading?: boolean;
   exportingFormat?: "xlsx" | "pdf" | "csv" | null;
   error?: string | null;
-  isDemoMode?: boolean;
   onReportTypeChange: (val: ExpenseReportType) => void;
   onScopeChange: (val: ExpenseReportScope) => void;
   onBranchChange: (val: number | null) => void;
@@ -60,7 +59,6 @@ export function FinanceReportsSection({
   loading = false,
   exportingFormat = null,
   error = null,
-  isDemoMode = false,
   onReportTypeChange,
   onScopeChange,
   onBranchChange,
@@ -77,9 +75,7 @@ export function FinanceReportsSection({
       <section className="ops-section-card" aria-labelledby="finance-reports-heading">
         <div className="ops-section-header">
           <div className="ops-section-title-group">
-            <span className="eyebrow">
-              Owner Financial Reporting {isDemoMode ? "· DEMO DATA" : ""}
-            </span>
+            <span className="eyebrow">Owner Financial Reporting</span>
             <h2 id="finance-reports-heading" style={{ fontSize: "1.25rem" }}>
               Financial &amp; Expense Reports
             </h2>
@@ -183,22 +179,7 @@ export function FinanceReportsSection({
               onChange={(e) => onCategoryChange(e.target.value)}
             >
               <option value="">All Categories</option>
-              {(isDemoMode
-                ? Array.from(
-                    new Set([
-                      "Salaries",
-                      "Food & Kitchen",
-                      "Utilities",
-                      "Maintenance",
-                      "Housekeeping",
-                      "Marketing",
-                      "Software & Administration",
-                      "Miscellaneous",
-                      ...EXPENSE_CATEGORIES,
-                    ])
-                  )
-                : EXPENSE_CATEGORIES
-              ).map((cat) => (
+              {EXPENSE_CATEGORIES.map((cat) => (
                 <option key={cat} value={cat}>
                   {cat}
                 </option>
@@ -267,9 +248,6 @@ export function FinanceReportsSection({
             <div>
               <div className="ops-inline-badges">
                 <h3 style={{ margin: 0, fontSize: "1.125rem" }}>{report.title}</h3>
-                {report.is_demo || isDemoMode ? (
-                  <span className="badge badge-warning">DEMO DATA</span>
-                ) : null}
               </div>
               <p className="ops-status-note" style={{ marginTop: "4px" }}>
                 <strong>Scope:</strong> {report.scope_label} · <strong>Period:</strong>{" "}

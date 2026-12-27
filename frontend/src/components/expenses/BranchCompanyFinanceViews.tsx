@@ -11,7 +11,6 @@ export interface BranchExpensesSectionProps {
   branches: readonly PublicBranch[];
   expenses: readonly ExpenseRecord[];
   selectedBranchId: number | null;
-  isDemoMode?: boolean;
   loading?: boolean;
   error?: string | null;
   onSelectBranch: (branchId: number | null) => void;
@@ -24,7 +23,6 @@ export function BranchExpensesSection({
   branches,
   expenses,
   selectedBranchId,
-  isDemoMode = false,
   loading = false,
   error = null,
   onSelectBranch,
@@ -49,11 +47,9 @@ export function BranchExpensesSection({
       <section className="ops-section-card" aria-labelledby="branch-finance-heading">
         <div className="ops-section-header">
           <div className="ops-section-title-group">
-            <span className="eyebrow">
-              Branch-Wise Finance {isDemoMode ? "· DEMO DATA" : ""}
-            </span>
+            <span className="eyebrow">Branch-Wise Finance</span>
             <h2 id="branch-finance-heading" style={{ fontSize: "1.25rem" }}>
-              Property Expense Performance (4 Branches)
+              Property Expense Performance
             </h2>
             <p className="ops-status-note">
               Independent branch expense tracking across Hastinapuram, Panjagutta, Hayathnagar,
@@ -91,7 +87,6 @@ export function BranchExpensesSection({
                     </div>
                     <div className="ops-cell-secondary">{branch.code}</div>
                   </div>
-                  {isDemoMode ? <span className="badge badge-warning">DEMO</span> : null}
                 </div>
 
                 <div className="ops-cell-primary" style={{ fontSize: "1.35rem", margin: "4px 0" }}>
@@ -167,7 +162,6 @@ export function BranchExpensesSection({
         activeTab="branch"
         loading={loading}
         error={error}
-        readOnlyDemo={isDemoMode}
         onTabChange={() => undefined}
         onViewDetails={onViewDetails}
         onEdit={onEdit}
@@ -179,7 +173,6 @@ export function BranchExpensesSection({
 
 export interface CompanyExpensesSectionProps {
   expenses: readonly ExpenseRecord[];
-  isDemoMode?: boolean;
   loading?: boolean;
   error?: string | null;
   onViewDetails: (expense: ExpenseRecord) => void;
@@ -189,7 +182,6 @@ export interface CompanyExpensesSectionProps {
 
 export function CompanyExpensesSection({
   expenses,
-  isDemoMode = false,
   loading = false,
   error = null,
   onViewDetails,
@@ -204,9 +196,7 @@ export function CompanyExpensesSection({
       <section className="ops-section-card" aria-labelledby="company-finance-heading">
         <div className="ops-section-header">
           <div className="ops-section-title-group">
-            <span className="eyebrow">
-              Company-Wide Finance {isDemoMode ? "· DEMO DATA" : ""}
-            </span>
+            <span className="eyebrow">Company-Wide Finance</span>
             <h2 id="company-finance-heading" style={{ fontSize: "1.25rem" }}>
               Central Corporate &amp; Head-Office Expenses
             </h2>
@@ -287,7 +277,6 @@ export function CompanyExpensesSection({
           activeTab="company_wide"
           loading={loading}
           error={error}
-          readOnlyDemo={isDemoMode}
           onTabChange={() => undefined}
           onViewDetails={onViewDetails}
           onEdit={onEdit}

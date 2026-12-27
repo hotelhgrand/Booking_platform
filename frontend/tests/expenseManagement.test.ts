@@ -107,9 +107,6 @@ const { FinanceReportsSection } = await import(
   "../src/components/expenses/FinanceReportsSection.tsx"
 );
 const { ProfitLossSection } = await import("../src/components/expenses/ProfitLossSection.tsx");
-const { buildDemoStructuredExpenseReport, buildSampleDemoExpenseOverview } = await import(
-  "../src/utils/expenseDemoData.ts"
-);
 const { ExpenseFormModalView } = await import(
   "../src/components/expenses/ExpenseFormModal.tsx"
 );
@@ -599,7 +596,7 @@ test("ExpenseTable, ExpenseSummarySection, and ExpenseManagementView render list
       },
     })
   );
-  assert.match(emptySummaryHtml, /No expense analytics in current selection/);
+  assert.match(emptySummaryHtml, /No expense records found for this period\./);
 
   // Detail & Delete Confirmation Modals
   const detailHtml = renderToStaticMarkup(
@@ -724,41 +721,62 @@ test("computeExpenseSummaryFromRecords and expensesApi handle CRUD, FormData rec
   }
 });
 
-test("Reconciled demo dataset, all 6 interactive charts, branch/company views, structured reports, and P&L revenue safeguard", () => {
-  const demo = buildSampleDemoExpenseOverview();
+test("Genuine expense calculations, charts, empty state, branch/company isolation, and P&L safeguard work without demo data", () => {
+  assert.equal(fs.existsSync(path.resolve(SRC_ROOT, "utils/expenseDemoData.ts")), false);
 
-  // Exact reconciled figures
-  assert.equal(demo.summary.total_expenses, 240000);
-  assert.equal(demo.summary.branch_expenses_total, 180000);
-  assert.equal(demo.summary.company_wide_expenses_total, 60000);
+  const genuineExpenses = [
+    {
+      id: 101,
+      expense_name: "Front Desk Supplies",
+      category: "Housekeeping",
+      expense_type: "branch" as const,
+      branch_id: 1,
+      branch: { id: 1, name: "Hastinapuram", code: "HGR-HST-01", city: "Hyderabad" },
+      amount: 12000,
+      currency: "INR",
+      expense_date: "2026-11-10",
+      description: null,
+      vendor_name: "Metro Clean",
+      payment_method: "UPI",
+      receipt: null,
+      notes: null,
+      created_by: 1,
+      creator: null,
+      created_at: null,
+      updated_at: null,
+    },
+    {
+      id: 102,
+      expense_name: "PMS Hosting",
+      category: "Other",
+      expense_type: "company_wide" as const,
+      branch_id: null,
+      branch: null,
+      amount: 8000,
+      currency: "INR",
+      expense_date: "2026-12-05",
+      description: null,
+      vendor_name: "Cloud Host",
+      payment_method: "Bank Transfer",
+      receipt: null,
+      notes: null,
+      created_by: 1,
+      creator: null,
+      created_at: null,
+      updated_at: null,
+    },
+  ];
 
-  const branchTotals = new Map(demo.summary.by_branch.map((b) => [b.branch_name, b.total_amount]));
-  assert.equal(branchTotals.get("Hastinapuram"), 52000);
-  assert.equal(branchTotals.get("Panjagutta"), 48000);
-  assert.equal(branchTotals.get("Hayathnagar"), 42000);
-  assert.equal(branchTotals.get("LB Nagar"), 38000);
+  const summary = computeExpenseSummaryFromRecords(genuineExpenses);
+  assert.equal(summary.total_expenses, 20000);
+  assert.equal(summary.branch_expenses_total, 12000);
+  assert.equal(summary.company_wide_expenses_total, 8000);
+  assert.equal(summary.record_count, 2);
 
-  const categoryTotals = new Map(demo.summary.by_category.map((c) => [c.category, c.total_amount]));
-  assert.equal(categoryTotals.get("Salaries"), 70000);
-  assert.equal(categoryTotals.get("Food & Kitchen"), 45000);
-  assert.equal(categoryTotals.get("Utilities"), 32000);
-  assert.equal(categoryTotals.get("Maintenance"), 28000);
-  assert.equal(categoryTotals.get("Housekeeping"), 20000);
-  assert.equal(categoryTotals.get("Marketing"), 18000);
-  assert.equal(categoryTotals.get("Software & Administration"), 15000);
-  assert.equal(categoryTotals.get("Miscellaneous"), 12000);
-
-  const monthlyTotals = new Map(demo.summary.monthly_trend.map((m) => [m.month, m.total_amount]));
-  assert.equal(monthlyTotals.get("2026-09"), 48000);
-  assert.equal(monthlyTotals.get("2026-10"), 55000);
-  assert.equal(monthlyTotals.get("2026-11"), 62000);
-  assert.equal(monthlyTotals.get("2026-12"), 75000);
-
-  // All 6 charts render with SVG elements + demo marker
+  // Charts render cleanly for genuine records
   const chartsHtml = renderToStaticMarkup(
     React.createElement(ExpenseAnalyticsCharts, {
-      summary: demo.summary,
-      isDemoMode: true,
+      summary,
     })
   );
   assert.match(chartsHtml, /Category-Wise Expenses/);
@@ -768,61 +786,91 @@ test("Reconciled demo dataset, all 6 interactive charts, branch/company views, s
   assert.match(chartsHtml, /Payment-Method Distribution/);
   assert.match(chartsHtml, /Monthly Category Comparison/);
   assert.match(chartsHtml, /<svg/);
+  assert.doesNotMatch(chartsHtml, /DEMO/);
 
-  // Branch & Company views remain isolated
+  // Clean empty state when genuine data is unavailable
+  const emptySummary = computeExpenseSummaryFromRecords([]);
+  const emptyChartsHtml = renderToStaticMarkup(
+    React.createElement(ExpenseAnalyticsCharts, {
+      summary: emptySummary,
+    })
+  );
+  assert.match(emptyChartsHtml, /No expense records found for this period\./);
+  assert.doesNotMatch(emptyChartsHtml, /exp-charts-grid/);
+  assert.doesNotMatch(emptyChartsHtml, /Category-Wise Expenses/);
+
+  // Branch & Company views remain strictly separated without demo labels
   const branchHtml = renderToStaticMarkup(
     React.createElement(BranchExpensesSection, {
       branches: BRANCHES,
-      expenses: demo.expenses,
+      expenses: genuineExpenses,
       selectedBranchId: null,
-      isDemoMode: true,
       onSelectBranch: () => undefined,
       onViewDetails: () => undefined,
       onEdit: () => undefined,
       onRequestDelete: () => undefined,
     })
   );
-  assert.match(branchHtml, /Property Expense Performance \(4 Branches\)/);
-  assert.match(branchHtml, /Branch-Wise Finance/);
-  assert.match(branchHtml, /DEMO DATA/);
+  assert.match(branchHtml, /Property Expense Performance/);
+  assert.match(branchHtml, /Front Desk Supplies/);
+  assert.doesNotMatch(branchHtml, /DEMO/i);
+  assert.doesNotMatch(branchHtml, /PMS Hosting/);
 
   const companyHtml = renderToStaticMarkup(
     React.createElement(CompanyExpensesSection, {
-      expenses: demo.expenses,
-      isDemoMode: true,
+      expenses: genuineExpenses,
       onViewDetails: () => undefined,
       onEdit: () => undefined,
       onRequestDelete: () => undefined,
     })
   );
   assert.match(companyHtml, /Central Corporate &amp; Head-Office Expenses/);
-  assert.doesNotMatch(companyHtml, /\[DEMO\] Hastinapuram/);
-
-  // Structured reports support scopes & Excel/PDF/CSV exports
-  const companyReport = buildDemoStructuredExpenseReport(demo.expenses, {
-    report_type: "company_wide",
-    scope: "company_wide",
-    branch_id: null,
-    category: "",
-    payment_method: "",
-    date_from: "",
-    date_to: "",
-  });
-  assert.equal(companyReport.summary.total_expenses, 60000);
-  assert.equal(companyReport.summary.branch_expenses_total, 0);
+  assert.match(companyHtml, /PMS Hosting/);
+  assert.doesNotMatch(companyHtml, /Front Desk Supplies/);
 
   const reportsHtml = renderToStaticMarkup(
     React.createElement(FinanceReportsSection, {
-      report: companyReport,
+      report: {
+        title: "HotelHGrand Monthly Expense Report",
+        report_type: "monthly",
+        scope: "overall",
+        scope_label: "Consolidated Overall (All Branches + Company-Wide)",
+        period_label: "2026-12",
+        date_from: null,
+        date_to: null,
+        currency: "INR",
+        summary: {
+          total_expenses: 20000,
+          branch_expenses_total: 12000,
+          company_wide_expenses_total: 8000,
+          record_count: 2,
+        },
+        by_category: summary.by_category,
+        by_branch: summary.by_branch,
+        by_payment_method: summary.by_payment_method ?? [],
+        monthly_trend: summary.monthly_trend,
+        transactions: [
+          {
+            id: 101,
+            expense_name: "Front Desk Supplies",
+            category: "Housekeeping",
+            expense_type: "branch",
+            branch_name: "Hastinapuram",
+            amount: 12000,
+            expense_date: "2026-11-10",
+            payment_method: "UPI",
+            vendor_name: "Metro Clean",
+          },
+        ],
+      },
       branches: BRANCHES,
-      reportType: "company_wide",
-      scope: "company_wide",
+      reportType: "monthly",
+      scope: "overall",
       branchId: null,
       category: "",
       paymentMethod: "",
       dateFrom: "",
       dateTo: "",
-      isDemoMode: true,
       onReportTypeChange: () => undefined,
       onScopeChange: () => undefined,
       onBranchChange: () => undefined,
@@ -838,12 +886,32 @@ test("Reconciled demo dataset, all 6 interactive charts, branch/company views, s
   assert.match(reportsHtml, /Export Excel/);
   assert.match(reportsHtml, /Export PDF/);
   assert.match(reportsHtml, /Export CSV/);
-  assert.match(reportsHtml, /DEMO DATA/);
+  assert.doesNotMatch(reportsHtml, /DEMO/i);
 
-  // Profit & Loss strictly refuses fabricated revenue/profit when none collected
+  // Profit & Loss strictly requires genuine collected revenue
   const plHtml = renderToStaticMarkup(
     React.createElement(ProfitLossSection, {
-      report: demo.profitLoss,
+      report: {
+        summary: {
+          gross_revenue: 0,
+          total_refunded: 0,
+          net_revenue: 0,
+          has_reliable_revenue: false,
+          revenue_status_note: "No collected payment revenue found for this period.",
+          total_expenses: 20000,
+          branch_expenses_total: 12000,
+          company_wide_expenses_total: 8000,
+          net_profit_loss: 0,
+          is_profitable: false,
+          profit_margin_percent: null,
+          payment_count: 0,
+          expense_count: 2,
+        },
+        by_branch: [],
+        expense_by_category: [],
+        monthly_trend: [],
+        filters: { branch_id: null, date_from: null, date_to: null },
+      },
       branches: BRANCHES,
       branchId: null,
       dateFrom: "",
