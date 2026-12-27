@@ -115,6 +115,27 @@ export async function deleteStaffRoom(roomId: number): Promise<void> {
   await apiDelete<{ message: string }>(`/rooms/${roomId}`, { auth: true });
 }
 
+export interface BulkDeleteRoomsResponse {
+  message: string;
+  deleted_ids: number[];
+  deleted_count: number;
+  skipped_rooms: Array<{
+    id: number;
+    room_number: string;
+    branch_id: number;
+    reason: string;
+  }>;
+  not_found_ids: number[];
+}
+
+export async function bulkDeleteStaffRooms(roomIds: number[]): Promise<BulkDeleteRoomsResponse> {
+  return apiPost<BulkDeleteRoomsResponse>(
+    "/rooms/bulk-delete",
+    { room_ids: roomIds },
+    { auth: true }
+  );
+}
+
 export async function fetchStaffAvailability(
   params: StaffAvailabilityParams,
   signal?: AbortSignal

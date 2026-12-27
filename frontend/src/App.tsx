@@ -41,6 +41,9 @@ const ManagerLoginPage = lazy(() =>
 const AcceptOwnerInvitePage = lazy(() =>
   import("./pages/AcceptOwnerInvitePage").then((m) => ({ default: m.AcceptOwnerInvitePage }))
 );
+const ResetPasswordPage = lazy(() =>
+  import("./pages/ResetPasswordPage").then((m) => ({ default: m.ResetPasswordPage }))
+);
 const OperationsPage = lazy(() =>
   import("./pages/OperationsPage").then((m) => ({ default: m.OperationsPage }))
 );
@@ -127,6 +130,7 @@ export function App() {
               />
               <Route path="/owner/login" element={<OwnerLoginPage />} />
               <Route path="/accept-owner-invite" element={<AcceptOwnerInvitePage />} />
+              <Route path="/reset-password" element={<ResetPasswordPage />} />
               <Route path="/manager/login" element={<ManagerLoginPage />} />
               <Route path="/receptionist/login" element={<ManagerLoginPage />} />
               <Route

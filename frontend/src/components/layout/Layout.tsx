@@ -67,6 +67,12 @@ export function getSidebarGroupsForRole(isOwner: boolean): SidebarNavGroup[] {
       items: [
         { to: "/manage/operations", label: "Dashboard", end: true },
         { to: "/manage/operations?section=bookings", label: "Bookings" },
+        { to: "/manage/operations?section=new-booking", label: "New Booking" },
+        { to: "/manage/operations?section=walk-in", label: "Walk-in Bookings" },
+        { to: "/manage/operations?section=offline", label: "Offline Bookings" },
+        { to: "/manage/operations?section=checkin-checkout", label: "Check-in / Check-out" },
+        { to: "/manage/operations?section=payments", label: "Payments" },
+        { to: "/manage/operations?section=customers", label: "Customer Search" },
         { to: "/manage/operations?section=queues", label: "Queues & Walk-ins" },
         { to: "/manage/rooms", label: "Rooms" },
       ],

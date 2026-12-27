@@ -1,4 +1,5 @@
 import {
+  AlertTriangle,
   BedDouble,
   Building2,
   Clock,
@@ -15,6 +16,7 @@ import {
   Trash2,
   Users,
   Wind,
+  X,
 } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 import { Button } from "../components/common/Button";
@@ -27,6 +29,7 @@ import { RoomFormModal } from "../components/inventory/RoomFormModal";
 import { useAuth } from "../context/AuthContext";
 import { useAsyncData } from "../hooks/useAsyncData";
 import {
+  bulkDeleteStaffRooms,
   deleteStaffRoom,
   fetchRoomInventorySummary,
   fetchStaffCategories,
@@ -96,6 +99,11 @@ export function RoomManagementPage() {
     message: string;
   } | null>(null);
   const [busyRoomId, setBusyRoomId] = useState<number | null>(null);
+  const [selectedRoomIds, setSelectedRoomIds] = useState<Set<number>>(() => new Set());
+  const [bulkDeleteModalOpen, setBulkDeleteModalOpen] = useState(false);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [bulkDeleteError, setBulkDeleteError] = useState<string | null>(null);
+  const [showInactiveBranchRooms, setShowInactiveBranchRooms] = useState(false);
 
   const [roomModalOpen, setRoomModalOpen] = useState(false);
   const [editingRoom, setEditingRoom] = useState<StaffRoom | null>(null);
@@ -249,6 +257,35 @@ export function RoomManagementPage() {
     }
   };
 
+  const handleConfirmBulkDelete = async () => {
+    const ids = Array.from(selectedRoomIds);
+    if (ids.length === 0) {
+      return;
+    }
+    setBulkDeleting(true);
+    setBulkDeleteError(null);
+    setFeedbackBanner(null);
+    try {
+      const res = await bulkDeleteStaffRooms(ids);
+      setBulkDeleteModalOpen(false);
+      setSelectedRoomIds(new Set());
+      const skippedSummary =
+        res.skipped_rooms.length > 0
+          ? ` Skipped: ${res.skipped_rooms.map((r) => `Room ${r.room_number}`).join(", ")}.`
+          : "";
+      setFeedbackBanner({
+        type: "success",
+        message: `${res.message}${skippedSummary}`,
+      });
+      roomsState.reload();
+      inventorySummaryState.reload();
+    } catch (err) {
+      setBulkDeleteError(err instanceof Error ? err.message : "Could not delete selected rooms.");
+    } finally {
+      setBulkDeleting(false);
+    }
+  };
+
   const handleQuickRoomStatus = async (
     room: StaffRoom,
     targetStatus: "available" | "cleaning" | "maintenance"
@@ -303,7 +340,23 @@ export function RoomManagementPage() {
     }
   };
 
-  const rooms = roomsState.data ?? [];
+  const activeBranchIds = useMemo(
+    () => new Set((branchesState.data ?? []).map((b) => b.id)),
+    [branchesState.data]
+  );
+  const allRooms = roomsState.data ?? [];
+  const hiddenInactiveBranchRoomsCount = useMemo(() => {
+    if (!isOwner || selectedBranchId !== null || activeBranchIds.size === 0) {
+      return 0;
+    }
+    return allRooms.filter((r) => !activeBranchIds.has(r.branch_id)).length;
+  }, [isOwner, selectedBranchId, activeBranchIds, allRooms]);
+  const rooms = useMemo(() => {
+    if (!isOwner || selectedBranchId !== null || showInactiveBranchRooms || activeBranchIds.size === 0) {
+      return allRooms;
+    }
+    return allRooms.filter((r) => activeBranchIds.has(r.branch_id));
+  }, [isOwner, selectedBranchId, showInactiveBranchRooms, activeBranchIds, allRooms]);
   const categories = categoriesState.data ?? [];
 
   const summary = useMemo(() => {
@@ -653,6 +706,29 @@ export function RoomManagementPage() {
                 <RotateCcw size={16} aria-hidden="true" />
                 Reset
               </Button>
+              {isOwner && selectedBranchId === null && hiddenInactiveBranchRoomsCount > 0 ? (
+                <label
+                  className="field-hint"
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "6px",
+                    cursor: "pointer",
+                    margin: 0,
+                    alignSelf: "center",
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={showInactiveBranchRooms}
+                    onChange={(e) => {
+                      setShowInactiveBranchRooms(e.target.checked);
+                      setSelectedRoomIds(new Set());
+                    }}
+                  />
+                  Show deactivated branch rooms ({hiddenInactiveBranchRoomsCount})
+                </label>
+              ) : null}
             </div>
 
             {roomsState.loading ? <LoadingState label="Loading room inventory..." /> : null}
@@ -709,7 +785,66 @@ export function RoomManagementPage() {
             ) : null}
 
             {!roomsState.loading && !roomsState.error && rooms.length > 0 ? (
-              <div className="grid grid-3">
+              <>
+                {isOwner ? (
+                <div
+                  className="branch-context-banner"
+                  role="region"
+                  aria-label="Bulk room selection actions"
+                  style={{ marginBottom: "var(--space-3)" }}
+                >
+                  <label
+                    className="branch-context-meta"
+                    style={{ cursor: "pointer", userSelect: "none" }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={rooms.length > 0 && rooms.every((r) => selectedRoomIds.has(r.id))}
+                      onChange={(e) => {
+                        if (e.target.checked) {
+                          setSelectedRoomIds(new Set(rooms.map((r) => r.id)));
+                        } else {
+                          setSelectedRoomIds(new Set());
+                        }
+                      }}
+                    />
+                    <span>
+                      Select All ({rooms.length})
+                      {selectedRoomIds.size > 0 ? (
+                        <>
+                          {" · "}
+                          <strong>{selectedRoomIds.size} selected</strong>
+                        </>
+                      ) : null}
+                    </span>
+                  </label>
+                  {selectedRoomIds.size > 0 ? (
+                    <div className="ops-inline-badges">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setSelectedRoomIds(new Set())}
+                      >
+                        Clear
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        className="ops-btn-danger"
+                        onClick={() => {
+                          setBulkDeleteError(null);
+                          setBulkDeleteModalOpen(true);
+                        }}
+                      >
+                        <Trash2 size={14} aria-hidden="true" />
+                        Delete Selected ({selectedRoomIds.size})
+                      </Button>
+                    </div>
+                  ) : null}
+                </div>
+                ) : null}
+
+                <div className="grid grid-3">
                 {rooms.map((room) => {
                   const hourly =
                     room.effective_hourly_rate ?? room.category?.base_hourly_rate ?? null;
@@ -730,6 +865,25 @@ export function RoomManagementPage() {
                         <div className="room-card-header">
                           <div className="room-card-top">
                             <div className="detail-badges-row">
+                              {isOwner ? (
+                              <input
+                                type="checkbox"
+                                checked={selectedRoomIds.has(room.id)}
+                                onChange={(e) => {
+                                  setSelectedRoomIds((prev) => {
+                                    const next = new Set(prev);
+                                    if (e.target.checked) {
+                                      next.add(room.id);
+                                    } else {
+                                      next.delete(room.id);
+                                    }
+                                    return next;
+                                  });
+                                }}
+                                aria-label={`Select Room ${room.room_number}`}
+                                style={{ width: "16px", height: "16px", cursor: "pointer" }}
+                              />
+                              ) : null}
                               {room.category ? (
                                 <span className="badge badge-gold">{room.category.name}</span>
                               ) : null}
@@ -751,6 +905,9 @@ export function RoomManagementPage() {
                             </div>
 
                             <div className="ops-inline-badges">
+                              {isOwner && activeBranchIds.size > 0 && !activeBranchIds.has(room.branch_id) ? (
+                                <span className="badge badge-danger">Branch Inactive</span>
+                              ) : null}
                               <span className={`badge ${statusBadgeClass(room.status)}`}>
                                 {statusLabel(room.status)}
                               </span>
@@ -932,6 +1089,7 @@ export function RoomManagementPage() {
                   );
                 })}
               </div>
+              </>
             ) : null}
           </>
         ) : activeTab === "pricing" ? (
@@ -1095,6 +1253,96 @@ export function RoomManagementPage() {
           reloadAll();
         }}
       />
+
+      {bulkDeleteModalOpen ? (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="bulk-room-delete-title"
+        >
+          <div className="modal-dialog modal-dialog-md">
+            <div className="modal-header">
+              <div>
+                <span className="eyebrow" style={{ color: "var(--color-danger, #b42318)" }}>
+                  Danger Zone · Bulk Delete
+                </span>
+                <h2 id="bulk-room-delete-title">
+                  Delete {selectedRoomIds.size} selected room(s)?
+                </h2>
+              </div>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => {
+                  if (!bulkDeleting) {
+                    setBulkDeleteModalOpen(false);
+                    setBulkDeleteError(null);
+                  }
+                }}
+                disabled={bulkDeleting}
+                aria-label="Close modal"
+              >
+                <X size={18} aria-hidden="true" />
+              </button>
+            </div>
+            <div className="modal-body">
+              {bulkDeleteError ? (
+                <div className="avail-banner avail-banner-error" role="alert">
+                  <span>{bulkDeleteError}</span>
+                </div>
+              ) : null}
+              <div className="avail-banner avail-banner-error" role="alert">
+                <div className="avail-banner-title">
+                  <AlertTriangle size={16} aria-hidden="true" />
+                  <span>Warning: Permanent action</span>
+                </div>
+                <span>
+                  Selected rooms with <strong>no linked bookings</strong> will be permanently
+                  deleted. Any room referenced by existing bookings will be automatically skipped to
+                  preserve booking history.
+                </span>
+              </div>
+              <p className="ops-cell-secondary" style={{ margin: 0 }}>
+                Selected:{" "}
+                <strong>
+                  {rooms
+                    .filter((r) => selectedRoomIds.has(r.id))
+                    .slice(0, 15)
+                    .map((r) => `Room ${r.room_number}`)
+                    .join(", ")}
+                  {selectedRoomIds.size > 15 ? ` + ${selectedRoomIds.size - 15} more` : ""}
+                </strong>
+              </p>
+              <div className="modal-footer">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={bulkDeleting}
+                  onClick={() => {
+                    setBulkDeleteModalOpen(false);
+                    setBulkDeleteError(null);
+                  }}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  className="ops-btn-danger"
+                  disabled={bulkDeleting}
+                  onClick={() => {
+                    void handleConfirmBulkDelete();
+                  }}
+                >
+                  <Trash2 size={14} aria-hidden="true" />
+                  {bulkDeleting ? "Deleting..." : `Delete ${selectedRoomIds.size} Room(s)`}
+                </Button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </section>
   );
 }

@@ -97,7 +97,7 @@ export function BranchFormModal({ isOpen, branch, onClose, onSaved }: BranchForm
 
   return (
     <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="branch-modal-title">
-      <div className="modal-card modal-card-lg">
+      <div className="modal-dialog modal-dialog-lg">
         <div className="modal-header">
           <div>
             <span className="eyebrow">{isEditing ? `Branch #${branch.id}` : "Expansion Property"}</span>

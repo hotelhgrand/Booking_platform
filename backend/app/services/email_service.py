@@ -4,6 +4,7 @@ from email.message import EmailMessage
 from email.utils import formataddr
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -29,6 +30,11 @@ _SAFE_HOSTNAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.\-]{0,253}[A-Za-z0-9]?$"
 DEFAULT_FROM_NAME = "HotelHGrand"
 DEFAULT_SUGGESTED_FROM_EMAIL = "contact@hotelhgrand.in"
 _ENC_PREFIX = "v1$"
+_ENC_V2_PREFIX = "v2$"
+_PBKDF2_ITERATIONS_V1 = 1000
+_PBKDF2_ITERATIONS_V2 = 600_000
+_ALLOWED_PROD_SMTP_PORTS = frozenset({25, 465, 587, 2525})
+_BLOCKED_SMTP_HOSTNAMES = frozenset({"localhost", "localhost.localdomain", "metadata.google.internal"})
 
 
 class EmailDeliveryNotConfiguredError(RuntimeError):
@@ -43,22 +49,26 @@ class SmtpConfigurationValidationError(ValueError):
     """Raised when supplied SMTP configuration settings are invalid."""
 
 
-def _derive_smtp_keys(purpose_salt: bytes) -> tuple[bytes, bytes]:
-    secret = str(
+def _derive_smtp_keys(purpose_salt: bytes, *, iterations: int = _PBKDF2_ITERATIONS_V2) -> tuple[bytes, bytes]:
+    raw_secret = (
         current_app.config.get("SMTP_ENCRYPTION_KEY")
         or current_app.config.get("SECRET_KEY")
-        or "hotelhgrand-fallback-dev-smtp-secret-key"
     )
-    master = hashlib.pbkdf2_hmac("sha256", secret.encode("utf-8"), purpose_salt, 1000, dklen=64)
+    if not raw_secret or not str(raw_secret).strip():
+        raise RuntimeError(
+            "SMTP_ENCRYPTION_KEY or SECRET_KEY must be configured to encrypt or decrypt SMTP credentials."
+        )
+    secret = str(raw_secret)
+    master = hashlib.pbkdf2_hmac("sha256", secret.encode("utf-8"), purpose_salt, iterations, dklen=64)
     return master[:32], master[32:]
 
 
 def encrypt_smtp_secret(plaintext: str) -> str | None:
-    """Encrypt an SMTP credential using pure-stdlib SHA-256 stream cipher + HMAC authentication."""
+    """Encrypt an SMTP credential using PBKDF2-SHA256 (600k iterations) stream cipher + HMAC (v2$)."""
     if not plaintext:
         return None
     nonce = secrets.token_bytes(16)
-    enc_key, mac_key = _derive_smtp_keys(b"hotelhgrand-smtp-enc-v1")
+    enc_key, mac_key = _derive_smtp_keys(b"hotelhgrand-smtp-enc-v2", iterations=_PBKDF2_ITERATIONS_V2)
     raw = plaintext.encode("utf-8")
     keystream = bytearray()
     counter = 0
@@ -73,23 +83,31 @@ def encrypt_smtp_secret(plaintext: str) -> str | None:
     cipher = bytes(a ^ b for a, b in zip(raw, keystream[: len(raw)]))
     tag = hmac.new(mac_key, nonce + cipher, hashlib.sha256).digest()
     token = base64.urlsafe_b64encode(nonce + tag + cipher).decode("ascii")
-    return f"{_ENC_PREFIX}{token}"
+    return f"{_ENC_V2_PREFIX}{token}"
 
 
 def decrypt_smtp_secret(stored_value: str | None) -> str:
-    """Decrypt a stored SMTP password encrypted with encrypt_smtp_secret."""
+    """Decrypt a stored SMTP password (supports v2$ 600k-iter and legacy v1$ 1k-iter formats)."""
     if not stored_value:
         return ""
-    if not stored_value.startswith(_ENC_PREFIX):
+    if stored_value.startswith(_ENC_V2_PREFIX):
+        prefix = _ENC_V2_PREFIX
+        salt = b"hotelhgrand-smtp-enc-v2"
+        iterations = _PBKDF2_ITERATIONS_V2
+    elif stored_value.startswith(_ENC_PREFIX):
+        prefix = _ENC_PREFIX
+        salt = b"hotelhgrand-smtp-enc-v1"
+        iterations = _PBKDF2_ITERATIONS_V1
+    else:
         return ""
     try:
-        raw = base64.urlsafe_b64decode(stored_value[len(_ENC_PREFIX) :].encode("ascii"))
+        raw = base64.urlsafe_b64decode(stored_value[len(prefix) :].encode("ascii"))
     except Exception:
         return ""
     if len(raw) < 48:
         return ""
     nonce, tag, cipher = raw[:16], raw[16:48], raw[48:]
-    enc_key, mac_key = _derive_smtp_keys(b"hotelhgrand-smtp-enc-v1")
+    enc_key, mac_key = _derive_smtp_keys(salt, iterations=iterations)
     expected_tag = hmac.new(mac_key, nonce + cipher, hashlib.sha256).digest()
     if not hmac.compare_digest(tag, expected_tag):
         return ""
@@ -282,6 +300,48 @@ def validate_and_save_smtp_settings(payload: dict, *, actor_user_id: int | None 
     if any(ch in host for ch in ("\r", "\n", "\x00")) or not _SAFE_HOSTNAME_RE.fullmatch(host):
         raise SmtpConfigurationValidationError("SMTP host must be a valid hostname or IP address.")
 
+    # SSRF defense: block loopback, link-local, metadata, and private IPs for owner-supplied SMTP hosts.
+    lowered_host = host.lower().rstrip(".")
+    if lowered_host in _BLOCKED_SMTP_HOSTNAMES or lowered_host.endswith(".internal") or lowered_host.endswith(".local"):
+        raise SmtpConfigurationValidationError("SMTP host cannot target loopback or internal hostnames.")
+    try:
+        parsed_ip = ipaddress.ip_address(lowered_host)
+    except ValueError:
+        parsed_ip = None
+    if parsed_ip is not None and (
+        parsed_ip.is_private
+        or parsed_ip.is_loopback
+        or parsed_ip.is_link_local
+        or parsed_ip.is_multicast
+        or parsed_ip.is_reserved
+        or parsed_ip.is_unspecified
+    ):
+        raise SmtpConfigurationValidationError("SMTP host cannot target private, loopback, or reserved IP addresses.")
+
+    is_production = str(current_app.config.get("APP_ENV", "")).strip().lower() == "production"
+    if parsed_ip is None and not current_app.config.get("TESTING") and is_production:
+        try:
+            addr_infos = socket.getaddrinfo(lowered_host, None, proto=socket.IPPROTO_TCP)
+        except OSError:
+            addr_infos = []
+        for info in addr_infos:
+            resolved_str = info[4][0]
+            try:
+                resolved_ip = ipaddress.ip_address(resolved_str)
+            except ValueError:
+                continue
+            if (
+                resolved_ip.is_private
+                or resolved_ip.is_loopback
+                or resolved_ip.is_link_local
+                or resolved_ip.is_multicast
+                or resolved_ip.is_reserved
+                or resolved_ip.is_unspecified
+            ):
+                raise SmtpConfigurationValidationError(
+                    "SMTP host resolves to a restricted private or internal IP address."
+                )
+
     raw_port = payload.get("port", 587)
     if isinstance(raw_port, bool):
         raise SmtpConfigurationValidationError("SMTP port must be an integer between 1 and 65535.")
@@ -293,6 +353,10 @@ def validate_and_save_smtp_settings(payload: dict, *, actor_user_id: int | None 
         ) from exc
     if port < 1 or port > 65535:
         raise SmtpConfigurationValidationError("SMTP port must be between 1 and 65535.")
+    if is_production and port not in _ALLOWED_PROD_SMTP_PORTS:
+        raise SmtpConfigurationValidationError(
+            "In production, SMTP port must be one of: 25, 465, 587, 2525."
+        )
 
     raw_mode = payload.get("security_mode")
     if raw_mode is not None:
@@ -311,6 +375,10 @@ def validate_and_save_smtp_settings(payload: dict, *, actor_user_id: int | None 
                 "SMTP SSL and STARTTLS cannot both be enabled simultaneously."
             )
         security_mode = _resolve_security_mode(use_ssl, use_tls)
+    if is_production and security_mode == "none":
+        raise SmtpConfigurationValidationError(
+            "Unencrypted SMTP (security_mode='none') is disabled in production. Use 'starttls' or 'ssl'."
+        )
 
     raw_from_name = payload.get("from_name", DEFAULT_FROM_NAME)
     if raw_from_name is None:

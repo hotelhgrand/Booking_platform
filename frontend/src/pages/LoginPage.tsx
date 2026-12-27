@@ -4,6 +4,7 @@ import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import { Button, ButtonLink } from "../components/common/Button";
 import { Card, CardBody } from "../components/common/Card";
 import { useAuth } from "../context/AuthContext";
+import { requestPasswordReset } from "../services/authApi";
 import type { AuthUser, StaffPortalRole } from "../types/api";
 import { validateStaffLoginForm, type StaffLoginFieldErrors } from "../utils/authValidation";
 
@@ -68,6 +69,11 @@ export function LoginPage({ portalRole }: { portalRole: StaffPortalRole }) {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<StaffLoginFieldErrors>({});
+  const [forgotMode, setForgotMode] = useState(false);
+  const [forgotEmail, setForgotEmail] = useState("");
+  const [forgotSubmitting, setForgotSubmitting] = useState(false);
+  const [forgotMessage, setForgotMessage] = useState<string | null>(null);
+  const [forgotError, setForgotError] = useState<string | null>(null);
 
   if (user) {
     const redirectTarget = resolvePortalPostLoginPath(user, portalRole, routeState?.from);
@@ -269,7 +275,91 @@ export function LoginPage({ portalRole }: { portalRole: StaffPortalRole }) {
                   <LogIn size={16} aria-hidden="true" />
                   {submitting ? "Signing in..." : meta.submitLabel}
                 </Button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setForgotMode((prev) => !prev);
+                    setForgotEmail(email);
+                    setForgotMessage(null);
+                    setForgotError(null);
+                  }}
+                  style={{
+                    background: "none",
+                    border: "none",
+                    padding: "4px 0",
+                    color: "var(--color-primary, #142d4e)",
+                    textDecoration: "underline",
+                    cursor: "pointer",
+                    fontSize: "0.9rem",
+                    alignSelf: "flex-start",
+                  }}
+                >
+                  {forgotMode ? "Hide password recovery" : "Forgot password?"}
+                </button>
               </form>
+
+              {forgotMode ? (
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    setForgotSubmitting(true);
+                    setForgotError(null);
+                    setForgotMessage(null);
+                    try {
+                      const res = await requestPasswordReset(forgotEmail.trim());
+                      setForgotMessage(res.message);
+                    } catch (err) {
+                      setForgotError(
+                        err instanceof Error
+                          ? err.message
+                          : "Unable to send password reset email right now."
+                      );
+                    } finally {
+                      setForgotSubmitting(false);
+                    }
+                  }}
+                  className="ops-dashboard-stack"
+                  style={{
+                    marginTop: "var(--space-4)",
+                    paddingTop: "var(--space-3)",
+                    borderTop: "1px solid var(--color-border)",
+                  }}
+                >
+                  <p className="field-hint" style={{ margin: 0 }}>
+                    Enter your authorized staff email to receive a password recovery link via
+                    Supabase Auth.
+                  </p>
+                  {forgotMessage ? (
+                    <div className="avail-banner avail-banner-success" role="status">
+                      <span>{forgotMessage}</span>
+                    </div>
+                  ) : null}
+                  {forgotError ? (
+                    <div className="avail-banner avail-banner-error" role="alert">
+                      <span>{forgotError}</span>
+                    </div>
+                  ) : null}
+                  <div className="field-group">
+                    <label htmlFor="forgot-password-email" className="field-label">
+                      Staff Email
+                    </label>
+                    <input
+                      id="forgot-password-email"
+                      type="email"
+                      className="input"
+                      value={forgotEmail}
+                      onChange={(e) => setForgotEmail(e.target.value)}
+                      placeholder={meta.emailPlaceholder}
+                      required
+                    />
+                  </div>
+                  <Button type="submit" variant="secondary" disabled={forgotSubmitting}>
+                    <KeyRound size={15} aria-hidden="true" />
+                    {forgotSubmitting ? "Sending Reset Link..." : "Send Password Reset Link"}
+                  </Button>
+                </form>
+              ) : null}
             </CardBody>
           </Card>
         </div>

@@ -1641,6 +1641,10 @@ def get_public_guest_payment_status(booking_reference: str):
     if err is not None:
         return err
 
+    limit_err = _enforce_public_payment_rate_limit(booking_reference=claims["booking_reference"])
+    if limit_err is not None:
+        return limit_err
+
     reconcile_flag, rec_err = parse_optional_bool_query(
         request.args.get("reconcile"),
         "reconcile",
@@ -1664,6 +1668,12 @@ def download_public_guest_document_pdf(booking_reference: str):
     booking, claims, err = _load_authorized_guest_booking(booking_reference)
     if err is not None:
         return err
+
+    limit_err = _enforce_public_guest_read_rate_limit(
+        booking_reference=claims["booking_reference"]
+    )
+    if limit_err is not None:
+        return limit_err
 
     doc_type = (request.args.get("doc") or "combined").strip().lower()
     if doc_type not in ("confirmation", "receipt", "combined"):

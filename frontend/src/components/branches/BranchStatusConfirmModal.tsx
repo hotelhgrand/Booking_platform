@@ -32,7 +32,7 @@ export function BranchStatusConfirmModal({
       aria-modal="true"
       aria-labelledby="branch-status-modal-title"
     >
-      <div className="modal-card">
+      <div className="modal-dialog modal-dialog-md">
         <div className="modal-header">
           <div>
             <span className="eyebrow">Branch Lifecycle</span>

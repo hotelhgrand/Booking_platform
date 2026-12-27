@@ -74,3 +74,19 @@ export async function changeOwnPassword(
   });
   return data;
 }
+
+export async function requestPasswordReset(email: string): Promise<{ message: string }> {
+  return apiPost<{ message: string }>("/auth/forgot-password", { email });
+}
+
+export async function completePasswordReset(
+  accessToken: string,
+  newPassword: string,
+  confirmPassword: string
+): Promise<{ message: string }> {
+  return apiPost<{ message: string }>("/auth/reset-password", {
+    access_token: accessToken,
+    new_password: newPassword,
+    confirm_password: confirmPassword,
+  });
+}

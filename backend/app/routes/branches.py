@@ -5,10 +5,26 @@ from flask import Blueprint, current_app, jsonify, request
 from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
-from app.auth.decorators import owner_required
+from app.auth.decorators import get_current_user, owner_required
 from app.auth.validators import validate_email
 from app.extensions import db
-from app.models import Booking, Branch, Room, User
+from app.models import (
+    Booking,
+    Branch,
+    BranchPricingRule,
+    BranchStaff,
+    CustomerFeedback,
+    DashboardNotification,
+    Expense,
+    Payment,
+    PricingAuditLog,
+    Room,
+    RoomCategory,
+    StaffAttendance,
+    StaffSalaryPayment,
+    User,
+)
+from app.services.audit_service import record_admin_audit
 from app.routes.helpers import (
     escape_like_pattern,
     get_json_body,
@@ -19,7 +35,7 @@ from app.routes.helpers import (
 
 branches_bp = Blueprint("branches", __name__, url_prefix="/api/branches")
 
-PROTECTED_CORE_BRANCH_IDS = frozenset({1, 2, 3, 4})
+PROTECTED_CORE_BRANCH_IDS = frozenset({3, 4})  # Hayathnagar (3), LB Nagar (4)
 ACTIVE_BLOCKING_BOOKING_STATUSES = ("pending", "confirmed", "checked_in")
 _PHONE_ALLOWED_CHARS = set("0123456789+-() ")
 
@@ -685,6 +701,123 @@ def update_admin_branch_status(branch_id: int):
             {
                 "message": f"Branch {status_label} successfully.",
                 "branch": _serialize_branch_admin(branch),
+            }
+        ),
+        200,
+    )
+
+
+def _branch_deletion_blockers(branch_id: int) -> dict[str, int]:
+    """Count all RESTRICT foreign-key child records referencing branch_id."""
+    checks = (
+        ("rooms", Room),
+        ("room_categories", RoomCategory),
+        ("bookings", Booking),
+        ("payments", Payment),
+        ("users", User),
+        ("branch_staff", BranchStaff),
+        ("staff_attendance", StaffAttendance),
+        ("staff_salary_payments", StaffSalaryPayment),
+        ("expenses", Expense),
+        ("pricing_rules", BranchPricingRule),
+        ("pricing_audit_logs", PricingAuditLog),
+        ("customer_feedbacks", CustomerFeedback),
+        ("dashboard_notifications", DashboardNotification),
+    )
+    blockers: dict[str, int] = {}
+    for label, model in checks:
+        count = int(
+            db.session.execute(
+                db.select(func.count()).select_from(model).where(model.branch_id == branch_id)
+            ).scalar_one()
+            or 0
+        )
+        if count > 0:
+            blockers[label] = count
+    return blockers
+
+
+@branches_bp.route("/<int:branch_id>", methods=["DELETE"])
+@owner_required
+def delete_admin_branch(branch_id: int):
+    """Owner-only permanent deletion of an empty non-core expansion branch."""
+    branch = db.session.execute(
+        db.select(Branch).where(Branch.id == branch_id).with_for_update()
+    ).scalar_one_or_none()
+    if branch is None:
+        return json_error("not_found", "Branch was not found.", 404)
+
+    if branch.id in PROTECTED_CORE_BRANCH_IDS:
+        return (
+            jsonify(
+                {
+                    "error": "core_branch_protected",
+                    "message": (
+                        f"{branch.name} is a protected core HotelHGrand branch and cannot be "
+                        "permanently deleted. Deactivate it instead to preserve historical records."
+                    ),
+                }
+            ),
+            409,
+        )
+
+    blockers = _branch_deletion_blockers(branch.id)
+    if blockers:
+        summary_parts = [f"{count} {label.replace('_', ' ')}" for label, count in blockers.items()]
+        return (
+            jsonify(
+                {
+                    "error": "branch_deletion_blocked",
+                    "message": (
+                        f"Cannot permanently delete {branch.name} because it still has linked records: "
+                        + ", ".join(summary_parts)
+                        + ". Remove those records first or deactivate the branch instead."
+                    ),
+                    "blockers": blockers,
+                }
+            ),
+            409,
+        )
+
+    deleted_id = branch.id
+    deleted_name = branch.name
+    deleted_code = branch.code
+    deleted_city = branch.city
+    actor = get_current_user()
+
+    try:
+        db.session.delete(branch)
+        record_admin_audit(
+            actor_user_id=actor.id if actor else None,
+            action_type="branch_deleted",
+            target_type="branch",
+            target_id=deleted_id,
+            summary=f"Permanently deleted branch {deleted_name} ({deleted_code})",
+            details={
+                "branch_id": deleted_id,
+                "name": deleted_name,
+                "code": deleted_code,
+                "city": deleted_city,
+            },
+        )
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        return json_error(
+            "branch_deletion_blocked",
+            f"Cannot permanently delete {deleted_name} because linked database records still exist.",
+            409,
+        )
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.exception("Database error deleting branch id=%s", deleted_id)
+        return json_error("database_error", "Unable to delete branch.", 503)
+
+    return (
+        jsonify(
+            {
+                "message": f"Branch '{deleted_name}' deleted permanently.",
+                "deleted_branch_id": deleted_id,
             }
         ),
         200,

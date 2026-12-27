@@ -2111,6 +2111,20 @@ export function OperationsDashboardView({
     : `Receptionist${user?.branch ? ` · ${user.branch.name}` : ""}`;
 
   const receptionistSection = !scope.isOwner ? activeSection || "dashboard" : null;
+  const ownerFocusedSection =
+    scope.isOwner &&
+    activeSection &&
+    [
+      "new-booking",
+      "customers",
+      "bookings",
+      "walk-in",
+      "offline",
+      "checkin-checkout",
+      "payments",
+    ].includes(activeSection)
+      ? activeSection
+      : null;
   const receptionistMetrics = useMemo(
     () =>
       !scope.isOwner
@@ -2373,6 +2387,140 @@ export function OperationsDashboardView({
 
             {scope.isOwner ? (
               <>
+                {/* Owner Full Booking Command Bar */}
+                {!scope.missingAssignedBranch ? (
+                  <div
+                    className="branch-context-banner"
+                    role="region"
+                    aria-label="Owner booking management actions"
+                  >
+                    <div className="branch-context-meta">
+                      <CalendarPlus size={18} aria-hidden="true" />
+                      <span>
+                        <strong>Complete Booking Management</strong> — Add walk-in or offline
+                        bookings, edit, confirm, check in/out, cancel with reason, mark no-show, or
+                        manage payments &amp; refunds across{" "}
+                        <strong>{selectedBranch ? selectedBranch.name : "all branches"}</strong>.
+                      </span>
+                    </div>
+                    <div className="ops-inline-badges" style={{ flexWrap: "wrap" }}>
+                      {onOpenCreateBooking ? (
+                        <>
+                          <Button
+                            variant="gold"
+                            size="sm"
+                            onClick={() => onOpenCreateBooking("walk_in")}
+                            disabled={creatingBooking}
+                          >
+                            <Footprints size={14} aria-hidden="true" />
+                            New Walk-in
+                          </Button>
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            onClick={() => onOpenCreateBooking("offline")}
+                            disabled={creatingBooking}
+                          >
+                            <Phone size={14} aria-hidden="true" />
+                            Offline Booking
+                          </Button>
+                        </>
+                      ) : null}
+                      {onNavigateSection ? (
+                        <>
+                          <Button
+                            variant={ownerFocusedSection === "checkin-checkout" ? "secondary" : "ghost"}
+                            size="sm"
+                            onClick={() => onNavigateSection("checkin-checkout")}
+                          >
+                            Check-in / Out
+                          </Button>
+                          <Button
+                            variant={ownerFocusedSection === "payments" ? "secondary" : "ghost"}
+                            size="sm"
+                            onClick={() => onNavigateSection("payments")}
+                          >
+                            Payments
+                          </Button>
+                          <Button
+                            variant={ownerFocusedSection === "customers" ? "secondary" : "ghost"}
+                            size="sm"
+                            onClick={() => onNavigateSection("customers")}
+                          >
+                            Customers
+                          </Button>
+                          {ownerFocusedSection ? (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => onNavigateSection("dashboard")}
+                            >
+                              Back to Overview
+                            </Button>
+                          ) : null}
+                        </>
+                      ) : null}
+                    </div>
+                  </div>
+                ) : null}
+
+                {ownerFocusedSection === "new-booking" ? (
+                  <ReceptionistNewBookingPanel
+                    onSelectWalkIn={() => onOpenCreateBooking?.("walk_in")}
+                    onSelectOffline={() => onOpenCreateBooking?.("offline")}
+                  />
+                ) : null}
+
+                {ownerFocusedSection === "customers" ? (
+                  <ReceptionistCustomerSearchPanel
+                    onStartBookingForMode={(mode, customer) =>
+                      onOpenCreateBooking?.(mode, customer ?? null)
+                    }
+                  />
+                ) : null}
+
+                {ownerFocusedSection === "walk-in" ? (
+                  <div className="branch-context-banner" role="region" aria-label="Walk-in bookings">
+                    <div className="branch-context-meta">
+                      <Footprints size={18} aria-hidden="true" />
+                      <span>
+                        <strong>Walk-In Bookings</strong> — Showing walk-in reservations across{" "}
+                        {selectedBranch ? selectedBranch.name : "all branches"}.
+                      </span>
+                    </div>
+                    <Button
+                      variant="gold"
+                      size="sm"
+                      onClick={() => onOpenCreateBooking?.("walk_in")}
+                      disabled={creatingBooking}
+                    >
+                      <Footprints size={14} aria-hidden="true" />
+                      New Walk-In Booking
+                    </Button>
+                  </div>
+                ) : ownerFocusedSection === "offline" ? (
+                  <div className="branch-context-banner" role="region" aria-label="Offline bookings">
+                    <div className="branch-context-meta">
+                      <Phone size={18} aria-hidden="true" />
+                      <span>
+                        <strong>Offline Bookings</strong> — Phone, WhatsApp, and direct front-desk
+                        reservations across {selectedBranch ? selectedBranch.name : "all branches"}.
+                      </span>
+                    </div>
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={() => onOpenCreateBooking?.("offline")}
+                      disabled={creatingBooking}
+                    >
+                      <Phone size={14} aria-hidden="true" />
+                      New Offline Booking
+                    </Button>
+                  </div>
+                ) : null}
+
+                {!ownerFocusedSection ? (
+                  <>
                 <section aria-label="Operational KPIs">
                   {kpiWarning ? (
                     <div
@@ -2478,9 +2626,19 @@ export function OperationsDashboardView({
                   onDismissSuccess={onDismissRoomStatusSuccess}
                   onDismissError={onDismissRoomStatusError}
                 />
+                  </>
+                ) : null}
 
                 {/* Operational Queues (Arrivals, Departures, Pending, No-Show) */}
-                {onQueueTabChange && onRetryQueue && onSelectBooking ? (
+                {ownerFocusedSection !== "new-booking" &&
+                ownerFocusedSection !== "customers" &&
+                ownerFocusedSection !== "bookings" &&
+                ownerFocusedSection !== "walk-in" &&
+                ownerFocusedSection !== "offline" &&
+                ownerFocusedSection !== "payments" &&
+                onQueueTabChange &&
+                onRetryQueue &&
+                onSelectBooking ? (
                   <OperationalQueuesSection
                     bookings={queueBookings}
                     activeTab={queueTab}
@@ -2509,6 +2667,8 @@ export function OperationsDashboardView({
                 ) : null}
 
                 {/* Bookings Filters + Table */}
+                {ownerFocusedSection !== "new-booking" && ownerFocusedSection !== "customers" ? (
+                  <>
                 <BookingOverviewFilters
                   value={filters}
                   onChange={onFiltersChange}
@@ -2572,6 +2732,8 @@ export function OperationsDashboardView({
                   onDismissSuccess={onDismissPaymentSuccess}
                   onDismissError={onDismissPaymentError}
                 />
+                  </>
+                ) : null}
               </>
             ) : (
               /* Receptionist Portal Focused Views */
@@ -3216,16 +3378,14 @@ export function OperationsPage() {
   );
 
   const effectiveFilters = useMemo<BookingFilterState>(() => {
-    if (!scope.isOwner) {
-      if (rawSection === "walk-in") {
-        return { ...filters, booking_source: "walk_in" };
-      }
-      if (rawSection === "offline") {
-        return { ...filters, booking_source: "offline" };
-      }
+    if (rawSection === "walk-in") {
+      return { ...filters, booking_source: "walk_in" };
+    }
+    if (rawSection === "offline") {
+      return { ...filters, booking_source: "offline" };
     }
     return filters;
-  }, [scope.isOwner, rawSection, filters]);
+  }, [rawSection, filters]);
 
   const bookingsQueryFilters = useMemo(
     () =>

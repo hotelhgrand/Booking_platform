@@ -1,5 +1,6 @@
-import { Building2, CheckCircle2, ExternalLink, MapPin, Phone, Plus, Power, RefreshCw, ShieldCheck, X } from "lucide-react";
+import { Building2, CheckCircle2, ExternalLink, MapPin, Phone, Plus, Power, RefreshCw, ShieldCheck, Trash2, X } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
+import { BranchDeleteConfirmModal } from "../components/branches/BranchDeleteConfirmModal.tsx";
 import { BranchFormModal } from "../components/branches/BranchFormModal.tsx";
 import { BranchStatusConfirmModal } from "../components/branches/BranchStatusConfirmModal.tsx";
 import { Button } from "../components/common/Button.tsx";
@@ -7,7 +8,11 @@ import { EmptyState, ErrorState, LoadingState } from "../components/common/State
 import { OperationsKpiGrid, type OperationsKpiItem } from "../components/operations/OperationsKpiGrid.tsx";
 import { useAuth } from "../context/AuthContext.tsx";
 import { useAsyncData } from "../hooks/useAsyncData.ts";
-import { fetchAdminBranches, updateAdminBranchStatus } from "../services/branchesApi.ts";
+import {
+  deleteAdminBranch,
+  fetchAdminBranches,
+  updateAdminBranchStatus,
+} from "../services/branchesApi.ts";
 import type { AdminBranchRecord, AuthUser } from "../types/api";
 import { filterAdminBranches, summarizeAdminBranches } from "../utils/branches.ts";
 
@@ -24,6 +29,9 @@ export interface BranchManagementViewProps {
   statusConfirmBranch: AdminBranchRecord | null;
   statusSubmitting: boolean;
   statusError: string | null;
+  deleteConfirmBranch?: AdminBranchRecord | null;
+  deleteSubmitting?: boolean;
+  deleteError?: string | null;
   onSearchQueryChange: (value: string) => void;
   onStatusFilterChange: (value: "" | "active" | "inactive") => void;
   onResetFilters: () => void;
@@ -36,6 +44,9 @@ export interface BranchManagementViewProps {
   onRequestStatusToggle: (branch: AdminBranchRecord) => void;
   onConfirmStatusToggle: () => void;
   onCancelStatusToggle: () => void;
+  onRequestDelete?: (branch: AdminBranchRecord) => void;
+  onConfirmDelete?: () => void;
+  onCancelDelete?: () => void;
 }
 
 export function BranchManagementView({
@@ -51,6 +62,9 @@ export function BranchManagementView({
   statusConfirmBranch,
   statusSubmitting,
   statusError,
+  deleteConfirmBranch = null,
+  deleteSubmitting = false,
+  deleteError = null,
   onSearchQueryChange,
   onStatusFilterChange,
   onResetFilters,
@@ -63,6 +77,9 @@ export function BranchManagementView({
   onRequestStatusToggle,
   onConfirmStatusToggle,
   onCancelStatusToggle,
+  onRequestDelete,
+  onConfirmDelete,
+  onCancelDelete,
 }: BranchManagementViewProps) {
   const filteredBranches = useMemo(
     () => filterAdminBranches(branches, { q: searchQuery, status: statusFilter }),
@@ -297,6 +314,18 @@ export function BranchManagementView({
                               >
                                 {branch.is_active ? "Deactivate" : "Activate"}
                               </Button>
+                              {onRequestDelete ? (
+                                <Button
+                                  variant="secondary"
+                                  size="sm"
+                                  className="ops-btn-danger"
+                                  onClick={() => onRequestDelete(branch)}
+                                  aria-label={`Delete branch ${branch.name}`}
+                                >
+                                  <Trash2 size={14} aria-hidden="true" />
+                                  Delete
+                                </Button>
+                              ) : null}
                             </div>
                           </td>
                         </tr>
@@ -324,6 +353,14 @@ export function BranchManagementView({
         onConfirm={onConfirmStatusToggle}
         onCancel={onCancelStatusToggle}
       />
+
+      <BranchDeleteConfirmModal
+        branch={deleteConfirmBranch}
+        submitting={deleteSubmitting}
+        error={deleteError}
+        onConfirm={onConfirmDelete ?? (() => undefined)}
+        onCancel={onCancelDelete ?? (() => undefined)}
+      />
     </section>
   );
 }
@@ -341,6 +378,9 @@ export function BranchManagementPage() {
   const [statusConfirmBranch, setStatusConfirmBranch] = useState<AdminBranchRecord | null>(null);
   const [statusSubmitting, setStatusSubmitting] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
+  const [deleteConfirmBranch, setDeleteConfirmBranch] = useState<AdminBranchRecord | null>(null);
+  const [deleteSubmitting, setDeleteSubmitting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const branchesState = useAsyncData((signal) => fetchAdminBranches(undefined, signal), []);
 
@@ -374,6 +414,24 @@ export function BranchManagementPage() {
     }
   }, [statusConfirmBranch, branchesState]);
 
+  const handleConfirmDelete = useCallback(async () => {
+    if (!deleteConfirmBranch) {
+      return;
+    }
+    setDeleteSubmitting(true);
+    setDeleteError(null);
+    try {
+      const res = await deleteAdminBranch(deleteConfirmBranch.id);
+      setDeleteConfirmBranch(null);
+      setFeedbackBanner({ type: "success", message: res.message });
+      branchesState.reload();
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : "Unable to delete branch.");
+    } finally {
+      setDeleteSubmitting(false);
+    }
+  }, [deleteConfirmBranch, branchesState]);
+
   return (
     <BranchManagementView
       user={user}
@@ -388,6 +446,9 @@ export function BranchManagementPage() {
       statusConfirmBranch={statusConfirmBranch}
       statusSubmitting={statusSubmitting}
       statusError={statusError}
+      deleteConfirmBranch={deleteConfirmBranch}
+      deleteSubmitting={deleteSubmitting}
+      deleteError={deleteError}
       onSearchQueryChange={setSearchQuery}
       onStatusFilterChange={setStatusFilter}
       onResetFilters={() => {
@@ -419,6 +480,19 @@ export function BranchManagementPage() {
       onCancelStatusToggle={() => {
         setStatusConfirmBranch(null);
         setStatusError(null);
+      }}
+      onRequestDelete={(branch) => {
+        setDeleteError(null);
+        setDeleteConfirmBranch(branch);
+      }}
+      onConfirmDelete={() => {
+        void handleConfirmDelete();
+      }}
+      onCancelDelete={() => {
+        if (!deleteSubmitting) {
+          setDeleteConfirmBranch(null);
+          setDeleteError(null);
+        }
       }}
     />
   );

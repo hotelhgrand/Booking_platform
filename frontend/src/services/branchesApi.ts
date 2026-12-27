@@ -1,4 +1,4 @@
-import { apiGet, apiPatch, apiPost } from "./api.ts";
+import { apiDelete, apiGet, apiPatch, apiPost } from "./api.ts";
 import type {
   AdminBranchesListResponse,
   AdminBranchRecord,
@@ -52,6 +52,15 @@ export async function updateAdminBranchStatus(
   payload: UpdateBranchStatusPayload
 ): Promise<BranchMutationResponse> {
   return apiPatch<BranchMutationResponse>(`/branches/${branchId}/status`, payload, {
+    auth: true,
+  });
+}
+
+/** Permanently delete an empty non-core expansion branch with strict server-side safety guards (Owner-only). */
+export async function deleteAdminBranch(
+  branchId: number
+): Promise<{ message: string; deleted_branch_id: number }> {
+  return apiDelete<{ message: string; deleted_branch_id: number }>(`/branches/${branchId}`, {
     auth: true,
   });
 }

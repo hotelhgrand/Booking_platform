@@ -1,9 +1,17 @@
-from flask import Blueprint, jsonify, request, send_file
+from flask import Blueprint, current_app, jsonify, request, send_file
 
 from app.auth.decorators import get_current_user, roles_required
 from app.extensions import db
 from app.models import Branch
-from app.routes.helpers import get_json_body, json_error, parse_bool, parse_int
+from app.routes.helpers import (
+    enforce_rate_limit_buckets,
+    get_client_ip,
+    get_json_body,
+    json_error,
+    parse_bool,
+    parse_int,
+    parse_rate_limit_int,
+)
 from app.services.audit_service import record_admin_audit
 from app.services.hotel_media_service import (
     BRANCH_SINGLE_SLOTS,
@@ -23,15 +31,33 @@ from app.services.hotel_media_service import (
 media_bp = Blueprint("media", __name__, url_prefix="/api")
 
 
+def _enforce_public_media_rate_limit():
+    if not current_app.config.get("PUBLIC_DISCOVERY_RATE_LIMIT_ENABLED", True):
+        return None
+    window_seconds = parse_rate_limit_int("PUBLIC_DISCOVERY_RATE_LIMIT_WINDOW_SECONDS", 60)
+    ip_limit = parse_rate_limit_int("PUBLIC_DISCOVERY_RATE_LIMIT_IP_MAX_REQUESTS", 120)
+    return enforce_rate_limit_buckets(
+        "public_media_rate_limiter",
+        [(f"public_media:ip:{get_client_ip()}", ip_limit, window_seconds)],
+        message="Too many media requests. Please wait a moment and try again.",
+    )
+
+
 @media_bp.route("/public/media", methods=["GET"])
 def public_media_manifest():
     """Return active public branding, branch room photos, and gallery images."""
+    limit_err = _enforce_public_media_rate_limit()
+    if limit_err is not None:
+        return limit_err
     return jsonify({"media": get_public_media_manifest()}), 200
 
 
 @media_bp.route("/public/media/files/<string:storage_key>", methods=["GET"])
 def serve_public_media_file(storage_key: str):
     """Serve a validated uploaded hotel image safely without directory traversal."""
+    limit_err = _enforce_public_media_rate_limit()
+    if limit_err is not None:
+        return limit_err
     path = resolve_media_file_path(storage_key)
     if path is None:
         return json_error("not_found", "Media file was not found.", 404)

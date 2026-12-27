@@ -1238,3 +1238,158 @@ def delete_room(room_id: int):
         return _database_error_response("delete_room")
 
     return jsonify({"message": "Room deleted successfully."}), 200
+
+
+@rooms_bp.route("/bulk-delete", methods=["POST"])
+@roles_required("owner", "branch_manager")
+def bulk_delete_rooms():
+    """Bulk-delete selected rooms safely, skipping any rooms referenced by bookings."""
+    user = get_current_user()
+    payload, err = get_json_body()
+    if err is not None:
+        return err
+
+    raw_ids = payload.get("room_ids")
+    if not isinstance(raw_ids, list) or not raw_ids:
+        return json_error("validation_error", "room_ids must be a non-empty list of integers.", 400)
+    if len(raw_ids) > 200:
+        return json_error("validation_error", "Cannot delete more than 200 rooms at once.", 400)
+
+    room_ids: list[int] = []
+    seen: set[int] = set()
+    for raw_id in raw_ids:
+        if isinstance(raw_id, bool) or not isinstance(raw_id, int) or raw_id < 1:
+            return json_error("validation_error", "Every room_id must be a positive integer.", 400)
+        if raw_id not in seen:
+            seen.add(raw_id)
+            room_ids.append(raw_id)
+
+    sorted_ids = sorted(room_ids)
+
+    try:
+        db.session.rollback()
+        locked_rooms = (
+            db.session.execute(
+                db.select(Room)
+                .where(Room.id.in_(sorted_ids))
+                .order_by(Room.id.asc())
+                .with_for_update()
+            )
+            .scalars()
+            .all()
+        )
+        rooms_by_id = {room.id: room for room in locked_rooms}
+
+        # Enforce strict branch authorization across all requested existing rooms before deleting any.
+        for room in locked_rooms:
+            if not authorize_branch_access(room.branch_id, user):
+                db.session.rollback()
+                return json_error(
+                    "forbidden",
+                    "You do not have access to delete one or more selected rooms.",
+                    403,
+                )
+
+        existing_ids = list(rooms_by_id.keys())
+        blocked_room_ids: set[int] = set()
+        if existing_ids:
+            blocked_rows = (
+                db.session.execute(
+                    db.select(Booking.room_id)
+                    .where(Booking.room_id.in_(existing_ids))
+                    .distinct()
+                )
+                .scalars()
+                .all()
+            )
+            blocked_room_ids = set(blocked_rows)
+
+        deleted_ids: list[int] = []
+        deleted_labels: list[str] = []
+        skipped_rooms: list[dict] = []
+        not_found_ids: list[int] = []
+
+        for rid in sorted_ids:
+            room = rooms_by_id.get(rid)
+            if room is None:
+                not_found_ids.append(rid)
+                continue
+            if rid in blocked_room_ids:
+                skipped_rooms.append(
+                    {
+                        "id": room.id,
+                        "room_number": room.room_number,
+                        "branch_id": room.branch_id,
+                        "reason": "Referenced by existing booking(s).",
+                    }
+                )
+                continue
+            deleted_ids.append(room.id)
+            deleted_labels.append(str(room.room_number))
+            db.session.delete(room)
+
+        if not deleted_ids:
+            db.session.rollback()
+            if skipped_rooms:
+                return (
+                    jsonify(
+                        {
+                            "error": "rooms_in_use",
+                            "message": (
+                                f"None of the {len(skipped_rooms)} selected room(s) could be deleted "
+                                "because existing bookings reference them."
+                            ),
+                            "deleted_ids": [],
+                            "deleted_count": 0,
+                            "skipped_rooms": skipped_rooms,
+                            "not_found_ids": not_found_ids,
+                        }
+                    ),
+                    409,
+                )
+            return json_error("not_found", "None of the selected rooms were found.", 404)
+
+        from app.services.audit_service import record_admin_audit
+
+        record_admin_audit(
+            actor_user_id=user.id if user else None,
+            action_type="rooms_bulk_deleted",
+            target_type="room",
+            target_id=",".join(str(i) for i in deleted_ids[:10]),
+            summary=f"Bulk deleted {len(deleted_ids)} room(s): {', '.join(deleted_labels[:12])}",
+            details={
+                "deleted_ids": deleted_ids,
+                "deleted_count": len(deleted_ids),
+                "skipped_count": len(skipped_rooms),
+                "not_found_count": len(not_found_ids),
+            },
+        )
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        return json_error(
+            "rooms_in_use",
+            "Bulk deletion failed because one or more selected rooms are referenced by existing records.",
+            409,
+        )
+    except SQLAlchemyError:
+        return _database_error_response("bulk_delete_rooms")
+
+    msg = f"Deleted {len(deleted_ids)} room(s)."
+    if skipped_rooms:
+        msg += f" Skipped {len(skipped_rooms)} room(s) referenced by existing bookings."
+    if not_found_ids:
+        msg += f" {len(not_found_ids)} room(s) were not found."
+
+    return (
+        jsonify(
+            {
+                "message": msg,
+                "deleted_ids": deleted_ids,
+                "deleted_count": len(deleted_ids),
+                "skipped_rooms": skipped_rooms,
+                "not_found_ids": not_found_ids,
+            }
+        ),
+        200,
+    )

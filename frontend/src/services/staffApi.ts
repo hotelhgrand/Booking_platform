@@ -171,7 +171,7 @@ export async function validateOwnerInvitationToken(token: string): Promise<{
     expires_at: string | null;
   };
 }> {
-  return apiGet("/auth/owner-invitations/validate", { params: { token } });
+  return apiPost("/auth/owner-invitations/validate", { token });
 }
 
 export async function acceptOwnerInvitation(payload: {

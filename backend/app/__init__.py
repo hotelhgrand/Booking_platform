@@ -640,6 +640,13 @@ def create_app(test_config: dict | None = None):
     app.config["CRON_SECRET"] = os.getenv("CRON_SECRET", "").strip()
     app.config["UPSTASH_REDIS_REST_URL"] = os.getenv("UPSTASH_REDIS_REST_URL", "").strip()
     app.config["UPSTASH_REDIS_REST_TOKEN"] = os.getenv("UPSTASH_REDIS_REST_TOKEN", "").strip()
+    app.config["SUPABASE_AUTH_ENABLED"] = _parse_bool_env(
+        os.getenv("SUPABASE_AUTH_ENABLED"), default=False
+    )
+    app.config["SUPABASE_URL"] = os.getenv("SUPABASE_URL", "").strip()
+    app.config["SUPABASE_ANON_KEY"] = os.getenv("SUPABASE_ANON_KEY", "").strip()
+    app.config["SUPABASE_SERVICE_ROLE_KEY"] = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+    app.config["FRONTEND_URL"] = os.getenv("FRONTEND_URL", "").strip()
     app.config["SMTP_HOST"] = os.getenv("SMTP_HOST", "")
     app.config["SMTP_PORT"] = int(os.getenv("SMTP_PORT", "587"))
     app.config["SMTP_FROM_EMAIL"] = os.getenv("SMTP_FROM_EMAIL", "")
@@ -664,7 +671,8 @@ def create_app(test_config: dict | None = None):
     app.config["DEBUG"] = False if is_production else explicit_debug
 
     app.config["AUTH_PUBLIC_REGISTRATION_ENABLED"] = _parse_bool_env(
-        os.getenv("AUTH_PUBLIC_REGISTRATION_ENABLED"), default=True
+        os.getenv("AUTH_PUBLIC_REGISTRATION_ENABLED"),
+        default=not is_production,
     )
     app.config["AUTH_RATE_LIMIT_ENABLED"] = _parse_bool_env(
         os.getenv("AUTH_RATE_LIMIT_ENABLED"), default=True
@@ -806,6 +814,8 @@ def create_app(test_config: dict | None = None):
     )
 
     if test_config:
+        if test_config.get("TESTING") and "SUPABASE_AUTH_ENABLED" not in test_config:
+            app.config["SUPABASE_AUTH_ENABLED"] = False
         app.config.update(test_config)
         app.config["SQLALCHEMY_DATABASE_URI"] = database_url
         app.config["SQLALCHEMY_ENGINE_OPTIONS"] = database_engine_options

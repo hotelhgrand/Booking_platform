@@ -50,6 +50,15 @@ from app.services.email_service import (
     is_email_delivery_configured,
     send_owner_invitation_email,
 )
+from app.services.supabase_auth_service import (
+    SupabaseAuthInvalidCredentialsError,
+    SupabaseAuthUnavailableError,
+    is_supabase_auth_enabled,
+    supabase_password_sign_in,
+    supabase_send_password_recovery,
+    supabase_update_user_password,
+    supabase_verify_access_token,
+)
 
 auth_bp = Blueprint("auth", __name__, url_prefix="/api/auth")
 STAFF_PORTAL_ROLES = ("owner", "branch_manager")
@@ -291,14 +300,41 @@ def login():
         db.select(User).where(User.email == email)
     ).scalar_one_or_none()
 
-    if user is None or not user.password_hash or not user.check_password(password):
-        if rate_limits_enabled:
-            record_rate_limit_buckets(_AUTH_RATE_LIMIT_EXTENSION, acct_buckets)
-        return _json_error(
-            "invalid_credentials",
-            "Invalid email or password.",
-            401,
-        )
+    if is_supabase_auth_enabled():
+        try:
+            supabase_user = supabase_password_sign_in(email, password)
+        except SupabaseAuthInvalidCredentialsError:
+            if rate_limits_enabled:
+                record_rate_limit_buckets(_AUTH_RATE_LIMIT_EXTENSION, acct_buckets)
+            return _json_error(
+                "invalid_credentials",
+                "Invalid email or password.",
+                401,
+            )
+        except SupabaseAuthUnavailableError:
+            return _json_error(
+                "auth_provider_unavailable",
+                "Authentication service is temporarily unavailable. Please try again shortly.",
+                503,
+            )
+        verified_email = str(supabase_user.get("email") or "").strip().lower()
+        if user is None or (verified_email and verified_email != email.lower()):
+            if rate_limits_enabled:
+                record_rate_limit_buckets(_AUTH_RATE_LIMIT_EXTENSION, acct_buckets)
+            return _json_error(
+                "invalid_credentials",
+                "Invalid email or password.",
+                401,
+            )
+    else:
+        if user is None or not user.password_hash or not user.check_password(password):
+            if rate_limits_enabled:
+                record_rate_limit_buckets(_AUTH_RATE_LIMIT_EXTENSION, acct_buckets)
+            return _json_error(
+                "invalid_credentials",
+                "Invalid email or password.",
+                401,
+            )
 
     if not user.is_active:
         if rate_limits_enabled:
@@ -345,6 +381,180 @@ def login():
                 "refresh_token": refresh_token,
                 "token_type": "Bearer",
                 "user": user.to_dict(),
+            }
+        ),
+        200,
+    )
+
+
+@auth_bp.route("/config", methods=["GET"])
+def get_auth_config():
+    """Return safe public auth configuration flags for the staff login UI."""
+    return jsonify({"supabase_auth_enabled": is_supabase_auth_enabled()}), 200
+
+
+@auth_bp.route("/forgot-password", methods=["POST"])
+def forgot_password():
+    """Trigger Supabase Auth password recovery email without enumerating accounts."""
+    if _auth_rate_limits_enabled():
+        ip_err = enforce_rate_limit_buckets(
+            _AUTH_RATE_LIMIT_EXTENSION,
+            [(f"auth:forgot_pw:ip:{get_client_ip()}", 10, 300)],
+            message=_AUTH_RATE_LIMIT_MESSAGE,
+        )
+        if ip_err is not None:
+            return ip_err
+
+    payload, err = _get_json_body()
+    if err is not None:
+        return err
+
+    email, email_err = validate_email(payload.get("email"))
+    if email_err:
+        return _json_error("validation_error", email_err, 400)
+
+    if _auth_rate_limits_enabled():
+        acct_err = enforce_rate_limit_buckets(
+            _AUTH_RATE_LIMIT_EXTENSION,
+            [(f"auth:forgot_pw:acct:{email}", 3, 300)],
+            message=_AUTH_RATE_LIMIT_MESSAGE,
+        )
+        if acct_err is not None:
+            return acct_err
+
+    if not is_supabase_auth_enabled():
+        return _json_error(
+            "password_recovery_unavailable",
+            "Password recovery via Supabase Auth is not enabled on this server. Contact the Owner or run the CLI recovery command.",
+            503,
+        )
+
+    frontend_base = str(current_app.config.get("FRONTEND_URL") or "").strip().rstrip("/")
+    if not frontend_base:
+        cors_origins = current_app.config.get("CORS_ALLOWED_ORIGINS") or []
+        if isinstance(cors_origins, list) and cors_origins:
+            frontend_base = str(cors_origins[0]).rstrip("/")
+    redirect_to = f"{frontend_base}/reset-password" if frontend_base else None
+
+    staff_user = db.session.execute(
+        db.select(User).where(
+            User.email == email,
+            User.is_active.is_(True),
+            User.role.in_(("owner", "branch_manager")),
+        )
+    ).scalar_one_or_none()
+
+    if staff_user is not None:
+        try:
+            supabase_send_password_recovery(email, redirect_to=redirect_to)
+        except SupabaseAuthUnavailableError:
+            return _json_error(
+                "auth_provider_unavailable",
+                "Unable to send password recovery email right now. Please try again shortly.",
+                503,
+            )
+
+    return (
+        jsonify(
+            {
+                "message": "If an authorized staff account matches that email, a password reset link has been sent."
+            }
+        ),
+        200,
+    )
+
+
+@auth_bp.route("/reset-password", methods=["POST"])
+def reset_password_with_supabase():
+    """Complete a Supabase Auth password recovery flow and revoke existing local sessions."""
+    if _auth_rate_limits_enabled():
+        ip_err = enforce_rate_limit_buckets(
+            _AUTH_RATE_LIMIT_EXTENSION,
+            [(f"auth:reset_pw:ip:{get_client_ip()}", 10, 300)],
+            message=_AUTH_RATE_LIMIT_MESSAGE,
+        )
+        if ip_err is not None:
+            return ip_err
+
+    if not is_supabase_auth_enabled():
+        return _json_error(
+            "password_recovery_unavailable",
+            "Password recovery via Supabase Auth is not enabled on this server.",
+            503,
+        )
+
+    payload, err = _get_json_body()
+    if err is not None:
+        return err
+
+    access_token = str(payload.get("access_token") or "").strip()
+    new_password = payload.get("new_password")
+    confirm_password = payload.get("confirm_password")
+    if not access_token:
+        return _json_error("validation_error", "Recovery access token is required.", 400)
+
+    pw_err = validate_password(new_password)
+    if pw_err:
+        return _json_error("validation_error", pw_err, 400)
+    if not isinstance(confirm_password, str) or confirm_password != new_password:
+        return _json_error("validation_error", "Password and confirmation do not match.", 400)
+
+    try:
+        verified_user = supabase_verify_access_token(access_token)
+    except SupabaseAuthInvalidCredentialsError as exc:
+        return _json_error("invalid_recovery_token", str(exc), 401)
+    except SupabaseAuthUnavailableError:
+        return _json_error(
+            "auth_provider_unavailable",
+            "Authentication service is temporarily unavailable. Please try again shortly.",
+            503,
+        )
+
+    verified_email = str(verified_user.get("email") or "").strip().lower()
+    user = db.session.execute(
+        db.select(User)
+        .where(
+            User.email == verified_email,
+            User.is_active.is_(True),
+            User.role.in_(("owner", "branch_manager")),
+        )
+        .with_for_update()
+    ).scalar_one_or_none()
+    if user is None:
+        return _json_error(
+            "invalid_recovery_token",
+            "Recovery link is invalid or has expired. Please request a new reset email.",
+            401,
+        )
+
+    try:
+        supabase_update_user_password(access_token, new_password)
+    except SupabaseAuthInvalidCredentialsError as exc:
+        return _json_error("invalid_recovery_token", str(exc), 401)
+    except SupabaseAuthUnavailableError:
+        return _json_error(
+            "auth_provider_unavailable",
+            "Authentication service is temporarily unavailable. Please try again shortly.",
+            503,
+        )
+
+    user.token_version = (user.token_version or 1) + 1
+    user.password_changed_at = utcnow()
+    user.must_change_password = False
+    record_admin_audit(
+        actor_user_id=user.id,
+        action_type="staff_password_reset_supabase",
+        target_type="user",
+        target_id=user.id,
+        branch_id=user.branch_id,
+        summary=f"Staff password reset completed via Supabase Auth for {user.email}",
+    )
+    db.session.commit()
+
+    return (
+        jsonify(
+            {
+                "message": "Your password has been updated. Please sign in with your new password."
             }
         ),
         200,
@@ -1360,10 +1570,29 @@ def revoke_owner_invitation(invitation_id: int):
     )
 
 
-@auth_bp.route("/owner-invitations/validate", methods=["GET"])
+@auth_bp.route("/owner-invitations/validate", methods=["GET", "POST"])
 def validate_owner_invitation_token():
-    """Public token-gated verification endpoint used by the Owner invitation acceptance page."""
-    raw_token = (request.args.get("token") or "").strip()
+    """Public token-gated verification endpoint used by the Owner invitation acceptance page.
+
+    Prefer POST with JSON body ``{"token": "..."}`` so single-use tokens stay out of URL logs.
+    GET query param remains supported only for backward compatibility.
+    """
+    if _auth_rate_limits_enabled():
+        limit_err = enforce_rate_limit_buckets(
+            _AUTH_RATE_LIMIT_EXTENSION,
+            [(f"auth:owner_invite_validate:ip:{get_client_ip()}", 20, 300)],
+            message=_AUTH_RATE_LIMIT_MESSAGE,
+        )
+        if limit_err is not None:
+            return limit_err
+
+    if request.method == "POST":
+        payload, err = _get_json_body()
+        if err is not None:
+            return err
+        raw_token = str(payload.get("token") or "").strip()
+    else:
+        raw_token = (request.args.get("token") or "").strip()
     if not raw_token:
         return _json_error("validation_error", "Invitation token is required.", 400)
 
@@ -1400,6 +1629,15 @@ def validate_owner_invitation_token():
 @auth_bp.route("/owner-invitations/accept", methods=["POST"])
 def accept_owner_invitation():
     """Complete a pending Owner invitation by validating its token and setting an initial password."""
+    if _auth_rate_limits_enabled():
+        limit_err = enforce_rate_limit_buckets(
+            _AUTH_RATE_LIMIT_EXTENSION,
+            [(f"auth:owner_invite_accept:ip:{get_client_ip()}", 10, 300)],
+            message=_AUTH_RATE_LIMIT_MESSAGE,
+        )
+        if limit_err is not None:
+            return limit_err
+
     payload, err = _get_json_body()
     if err is not None:
         return err
@@ -1410,7 +1648,9 @@ def accept_owner_invitation():
 
     token_hash = _hash_invitation_token(raw_token)
     invitation = db.session.execute(
-        db.select(OwnerInvitation).where(OwnerInvitation.token_hash == token_hash)
+        db.select(OwnerInvitation)
+        .where(OwnerInvitation.token_hash == token_hash)
+        .with_for_update()
     ).scalar_one_or_none()
     if invitation is None:
         return _json_error("invalid_invitation_token", "Owner invitation link is invalid.", 404)
