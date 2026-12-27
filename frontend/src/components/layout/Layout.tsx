@@ -59,6 +59,10 @@ export function getSidebarGroupsForRole(isOwner: boolean): SidebarNavGroup[] {
           { to: "/manage/operations?section=customers", label: "Customer Search" },
         ],
       },
+      {
+        label: "Account",
+        items: [{ to: "/manage/security", label: "Settings & Security" }],
+      },
     ];
   }
   return [
@@ -151,6 +155,7 @@ function SidebarIcon({ path }: { path: string }) {
     case "/manage/expenses":
       return <ReceiptIndianRupee size={17} aria-hidden="true" />;
     case "/manage/settings":
+    case "/manage/security":
       return <Settings size={17} aria-hidden="true" />;
     default:
       return <ClipboardList size={17} aria-hidden="true" />;

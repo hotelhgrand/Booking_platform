@@ -26,6 +26,7 @@ export const PUBLIC_HEADER_NAV_ITEMS = [
 export const RECEPTIONIST_NAV_ITEMS = [
   { to: "/manage/operations", label: "Receptionist Dashboard", end: false },
   { to: "/manage/rooms", label: "Room Status", end: false },
+  { to: "/manage/security", label: "Settings & Security", end: false },
 ];
 
 export const STAFF_NAV_ITEMS = [

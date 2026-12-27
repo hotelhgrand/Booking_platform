@@ -94,9 +94,10 @@ const { RoomStatusActionsPanel } = await import(
 const { countReservedAvailableRooms, summarizeRoomOperationalStatuses } = await import(
   "../src/utils/operations.ts"
 );
+const { StaffSecuritySettingsView } = await import("../src/pages/OwnerSettingsPage.tsx");
 const { STAFF_ROLES } = await import("../src/utils/access.ts");
 
-test("ProtectedRoute forces password change panel when must_change_password is true", () => {
+test("ProtectedRoute allows direct dashboard access without forcing first-login password change", () => {
   const tempManager: AuthUser = {
     id: 10,
     full_name: "Temp Manager",
@@ -134,8 +135,49 @@ test("ProtectedRoute forces password change panel when must_change_password is t
     )
   );
 
-  assert.match(html, /Set Your New Account Password/);
-  assert.doesNotMatch(html, /Secret Operations Content/);
+  assert.doesNotMatch(html, /Set Your New Account Password/);
+  assert.match(html, /Secret Operations Content/);
+});
+
+test("StaffSecuritySettingsView renders optional Settings -> Security password change form for Branch Manager", () => {
+  const managerUser: AuthUser = {
+    id: 12,
+    full_name: "Hayathnagar Manager",
+    email: "manager.hayathnagar@hotelhgrand.in",
+    phone: null,
+    role: "branch_manager",
+    branch_id: 3,
+    is_active: true,
+    created_at: null,
+    branch: { id: 3, code: "HGR-HYD-03", name: "Hayathnagar", city: "Hyderabad" },
+  };
+
+  const html = renderToStaticMarkup(
+    React.createElement(StaffSecuritySettingsView, {
+      user: managerUser,
+      currentPasswordInput: "",
+      newPasswordInput: "",
+      confirmPasswordInput: "",
+      showCurrentPassword: false,
+      showNewPassword: false,
+      showConfirmPassword: false,
+      passwordErrors: {},
+      passwordFeedback: null,
+      submittingPassword: false,
+      onCurrentPasswordChange: () => undefined,
+      onNewPasswordChange: () => undefined,
+      onConfirmPasswordChange: () => undefined,
+      onToggleCurrentPassword: () => undefined,
+      onToggleNewPassword: () => undefined,
+      onToggleConfirmPassword: () => undefined,
+      onSubmitPassword: () => undefined,
+    })
+  );
+
+  assert.match(html, /Account &amp; Security Settings/);
+  assert.match(html, /Change Password/);
+  assert.match(html, /Hayathnagar/);
+  assert.doesNotMatch(html, /SMTP Server/);
 });
 
 test("StaffManagerDetailModalView displays activity status and Owner password reset control", () => {
@@ -164,8 +206,9 @@ test("StaffManagerDetailModalView displays activity status and Owner password re
     })
   );
 
-  assert.match(html, /Password Reset Required/);
-  assert.match(html, /Owner Password Reset/);
+  assert.doesNotMatch(html, /Password Reset Required/);
+  assert.match(html, /Change \/ Reset Password/);
+  assert.match(html, /Confirm new password/);
   assert.match(html, /Last login:/);
 });
 

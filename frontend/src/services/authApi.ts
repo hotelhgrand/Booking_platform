@@ -61,13 +61,23 @@ export async function logoutSession(): Promise<void> {
 
 export async function changeOwnPassword(
   currentPassword: string,
-  newPassword: string
+  newPassword: string,
+  confirmPassword?: string
 ): Promise<LoginResponse> {
-  const data = await apiPost<LoginResponse>(
-    "/auth/change-password",
-    { current_password: currentPassword, new_password: newPassword },
-    { auth: true }
-  );
+  const payload: {
+    current_password: string;
+    new_password: string;
+    confirm_password?: string;
+  } = {
+    current_password: currentPassword,
+    new_password: newPassword,
+  };
+  if (confirmPassword !== undefined) {
+    payload.confirm_password = confirmPassword;
+  }
+  const data = await apiPost<LoginResponse>("/auth/change-password", payload, {
+    auth: true,
+  });
   setStoredTokens({
     access_token: data.access_token,
     refresh_token: data.refresh_token,

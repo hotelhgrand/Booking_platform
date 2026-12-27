@@ -5,7 +5,6 @@ import type { UserRole } from "../../types/api";
 import { evaluateRouteAccess } from "../../utils/access";
 import { ButtonLink } from "../common/Button";
 import { LoadingState } from "../common/StateFeedback";
-import { ForcePasswordChangePanel } from "./ForcePasswordChangePanel";
 
 export function ProtectedRoute({
   allowedRoles,
@@ -59,10 +58,6 @@ export function ProtectedRoute({
         </div>
       </section>
     );
-  }
-
-  if (user?.must_change_password) {
-    return <ForcePasswordChangePanel user={user} />;
   }
 
   return <>{children}</>;

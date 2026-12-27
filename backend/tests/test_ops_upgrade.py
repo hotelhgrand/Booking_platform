@@ -208,7 +208,7 @@ class TestBranchOperationsUpgrade(unittest.TestCase):
             )
             self.assertEqual(denied.status_code, 403)
 
-        # Owner resets mgr1 password -> bumps token_version, sets must_change_password=True, returns temp password
+        # Owner resets mgr1 password -> bumps token_version, keeps must_change_password=False (no forced login change), logs audit
         old_tok = self.mgr1_tok
         reset_res = self.client.post(
             f"/api/auth/branch-managers/{self.mgr1.id}/reset-password",
@@ -219,30 +219,31 @@ class TestBranchOperationsUpgrade(unittest.TestCase):
         reset_body = reset_res.get_json()
         temp_pw = reset_body["temporary_password"]
         self.assertTrue(len(temp_pw) >= 12)
-        self.assertTrue(reset_body["branch_manager"]["must_change_password"])
+        self.assertFalse(reset_body["branch_manager"]["must_change_password"])
 
         # Prior active JWT session is immediately invalidated
         revoked_check = self.client.get("/api/rooms", headers=self._auth(old_tok))
         self.assertEqual(revoked_check.status_code, 401)
 
-        # Login with temporary password shows must_change_password=True and updates last_login_at
+        # Login with new password goes directly to dashboard (must_change_password=False) and updates last_login_at
         login_tmp = self.client.post(
             "/api/auth/login",
             json={"email": "mgr1@hotelhgrand.in", "password": temp_pw},
         )
         self.assertEqual(login_tmp.status_code, 200)
         login_json = login_tmp.get_json()
-        self.assertTrue(login_json["user"]["must_change_password"])
+        self.assertFalse(login_json["user"]["must_change_password"])
         self.assertIsNotNone(login_json["user"]["last_login_at"])
         tmp_tok = login_json["access_token"]
 
-        # Change password clears flag and returns fresh working tokens
+        # Optional self-service password change in Settings -> Security returns fresh working tokens
         chg = self.client.post(
             "/api/auth/change-password",
             headers=self._auth(tmp_tok),
             json={
                 "current_password": temp_pw,
                 "new_password": "NewSecureMgr!456",
+                "confirm_password": "NewSecureMgr!456",
             },
         )
         self.assertEqual(chg.status_code, 200, chg.get_json())
@@ -269,7 +270,7 @@ class TestBranchOperationsUpgrade(unittest.TestCase):
             mgr_user = db.session.execute(db.select(User).where(User.email == email)).scalar_one()
             self.assertEqual(mgr_user.branch_id, branch.id)
             self.assertEqual(mgr_user.role, "branch_manager")
-            self.assertTrue(mgr_user.must_change_password)
+            self.assertFalse(mgr_user.must_change_password)
 
         # Re-running is idempotent
         cli_again = runner.invoke(args=["provision-demo-managers"])

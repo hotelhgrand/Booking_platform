@@ -289,7 +289,7 @@ test("Owner-only navigation and /manage/staff route protection enforce role boun
   );
   assert.deepEqual(
     getNavItemsForRole(true, false).map((item) => item.to),
-    ["/", "/branches", "/categories", "/manage/operations", "/manage/rooms"]
+    ["/", "/branches", "/categories", "/manage/operations", "/manage/rooms", "/manage/security"]
   );
   assert.deepEqual(
     getNavItemsForRole(true, true).map((item) => item.to),
@@ -798,6 +798,6 @@ test("StaffManagerTable and StaffManagerDetailModalView expose Reset Password ac
       onRequestStatusToggle: () => undefined,
     })
   );
-  assert.match(detailHtml, /Owner Password Reset/);
-  assert.match(detailHtml, /Reset Password/);
+  assert.match(detailHtml, /Change \/ Reset Password/);
+  assert.match(detailHtml, /Confirm new manager password/);
 });

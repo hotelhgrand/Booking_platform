@@ -50,6 +50,7 @@ class User(TimestampMixin, db.Model):
     must_change_password = db.Column(
         db.Boolean, nullable=False, default=False, server_default=sa.false()
     )
+    supabase_user_id = db.Column(db.String(36), unique=True, nullable=True, index=True)
     last_login_at = db.Column(db.DateTime(timezone=True), nullable=True)
     password_changed_at = db.Column(db.DateTime(timezone=True), nullable=True)
     token_version = db.Column(db.Integer, nullable=False, default=1, server_default=text("1"))
@@ -144,6 +145,7 @@ class User(TimestampMixin, db.Model):
             "role": self.role,
             "branch_id": self.branch_id,
             "is_active": self.is_active,
+            "supabase_user_id": self.supabase_user_id,
             "must_change_password": bool(self.must_change_password),
             "last_login_at": format_utc_iso(self.last_login_at),
             "password_changed_at": format_utc_iso(self.password_changed_at),

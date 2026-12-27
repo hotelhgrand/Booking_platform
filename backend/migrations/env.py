@@ -1,9 +1,16 @@
 import logging
 from logging.config import fileConfig
 
-from flask import current_app
+from flask import current_app, has_app_context
 
 from alembic import context
+
+_standalone_app_ctx = None
+if not has_app_context():
+    from app import create_app as _create_app
+
+    _standalone_app_ctx = _create_app().app_context()
+    _standalone_app_ctx.push()
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.
@@ -109,7 +116,11 @@ def run_migrations_online():
             context.run_migrations()
 
 
-if context.is_offline_mode():
-    run_migrations_offline()
-else:
-    run_migrations_online()
+try:
+    if context.is_offline_mode():
+        run_migrations_offline()
+    else:
+        run_migrations_online()
+finally:
+    if _standalone_app_ctx is not None:
+        _standalone_app_ctx.pop()

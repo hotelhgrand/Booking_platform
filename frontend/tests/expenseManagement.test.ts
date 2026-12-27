@@ -344,7 +344,7 @@ test("Owner navigation visibility and /manage/expenses route protection enforce 
   );
   assert.deepEqual(
     getNavItemsForRole(true, false).map((item) => item.to),
-    ["/", "/branches", "/categories", "/manage/operations", "/manage/rooms"]
+    ["/", "/branches", "/categories", "/manage/operations", "/manage/rooms", "/manage/security"]
   );
   assert.ok(
     getNavItemsForRole(true, true).some(

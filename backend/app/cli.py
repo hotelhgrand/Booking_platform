@@ -423,10 +423,10 @@ def register_cli_commands(app) -> None:
                     existing.role = "branch_manager"
                     existing.is_active = True
                     existing.set_password(raw_pw)
-                    existing.must_change_password = True
+                    existing.must_change_password = False
                     existing.token_version = (existing.token_version or 1) + 1
                     updated += 1
-                    msg = f"RESET {email} (branch={code}, source={pw_source}, must_change_password=True)"
+                    msg = f"RESET {email} (branch={code}, source={pw_source}, must_change_password=False)"
                     click.echo(msg)
                 else:
                     skipped += 1
@@ -439,12 +439,12 @@ def register_cli_commands(app) -> None:
                 role="branch_manager",
                 branch_id=branch.id,
                 is_active=True,
-                must_change_password=True,
+                must_change_password=False,
             )
             manager.set_password(raw_pw)
             db.session.add(manager)
             created += 1
-            msg = f"CREATED {email} (branch={code}, source={pw_source}, must_change_password=True)"
+            msg = f"CREATED {email} (branch={code}, source={pw_source}, must_change_password=False)"
             click.echo(msg)
 
         db.session.commit()

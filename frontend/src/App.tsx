@@ -71,6 +71,9 @@ const BranchManagementPage = lazy(() =>
 const OwnerSettingsPage = lazy(() =>
   import("./pages/OwnerSettingsPage").then((m) => ({ default: m.OwnerSettingsPage }))
 );
+const StaffSecuritySettingsPage = lazy(() =>
+  import("./pages/OwnerSettingsPage").then((m) => ({ default: m.StaffSecuritySettingsPage }))
+);
 const NotFoundPage = lazy(() =>
   import("./pages/NotFoundPage").then((m) => ({ default: m.NotFoundPage }))
 );
@@ -202,6 +205,14 @@ export function App() {
                 element={
                   <ProtectedRoute allowedRoles={OWNER_ROLES}>
                     <OwnerSettingsPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/manage/security"
+                element={
+                  <ProtectedRoute allowedRoles={STAFF_ROLES}>
+                    <StaffSecuritySettingsPage />
                   </ProtectedRoute>
                 }
               />

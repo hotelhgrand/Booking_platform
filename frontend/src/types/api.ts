@@ -68,6 +68,7 @@ export interface AuthUser {
   role: UserRole;
   branch_id: number | null;
   is_active: boolean;
+  supabase_user_id?: string | null;
   must_change_password?: boolean;
   last_login_at?: string | null;
   password_changed_at?: string | null;
@@ -131,6 +132,7 @@ export type StaffPortalRole = "owner" | "branch_manager";
 export interface LoginResponse extends AuthTokens {
   token_type: string;
   user: AuthUser;
+  message?: string;
 }
 
 export interface PublicBranch {

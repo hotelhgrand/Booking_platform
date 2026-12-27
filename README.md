@@ -297,18 +297,20 @@ docker compose up --build
 
 ## Database Bootstrap & Migrations
 
-Current Alembic head revision: **`e6f4a9c21b08_add_ops_payroll_media_and_multi_owner_audit.py`**
+Current Alembic head revision: **`f7a2c8d14b90_add_promotional_offers_table.py`**
 
 ```powershell
 cd backend
 flask --app run db heads
 flask --app run db current
 flask --app run db upgrade
+# Or standalone Alembic:
+alembic -c migrations/alembic.ini heads
 ```
 
 To bootstrap a brand-new database in order:
 1. Configure `DATABASE_URL` (or `DB_*`) and `SECRET_KEY` in `backend/.env`.
-2. Run `flask --app run db upgrade` and confirm revision `e6f4a9c21b08`.
+2. Run `flask --app run db upgrade` and confirm revision `f7a2c8d14b90`.
 3. Create the four approved branches (`Hastinapuram`, `Panjagutta`, `Hayathnagar`, `LB Nagar`), their `Standard` (`max_occupancy = 4`) categories, and real room inventory. *(Never run `seed_branches.py` or `seed_dev_inventory.py` against production — `seed_branches.py` enforces safety blocks against non-local/production DBs.)*
 4. Seed approved production pricing rules (idempotent):
    ```powershell

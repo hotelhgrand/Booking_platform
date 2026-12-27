@@ -226,7 +226,11 @@ export function LoginPage({ portalRole }: { portalRole: StaffPortalRole }) {
                     <span id="login-email-error" className="field-error" role="alert">
                       {fieldErrors.email}
                     </span>
-                  ) : null}
+                  ) : (
+                    <span className="field-hint">
+                      Use your assigned staff email address (e.g., branch@hotelhgrand.in).
+                    </span>
+                  )}
                 </div>
 
                 <div className="field-group">

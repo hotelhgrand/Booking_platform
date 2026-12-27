@@ -160,6 +160,7 @@ class PostgreSQLIntegrationTestCase(unittest.TestCase):
     def tearDown(self):
         with self.app.app_context():
             db.session.remove()
+            db.engine.dispose()
 
     def _login(self, client, email: str, password: str, expected_role: str | None = None) -> str:
         payload = {"email": email, "password": password}
@@ -242,7 +243,7 @@ class PostgreSQLIntegrationTestCase(unittest.TestCase):
             self._reset_schema_and_replay_migrations()
 
             rev = db.session.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-            self.assertEqual(rev, "e6f4a9c21b08")
+            self.assertEqual(rev, "a8c4e9b21d30")
 
             insp = sa_inspect(db.engine)
             self.assertEqual(insp.dialect.name, "postgresql")
@@ -264,6 +265,7 @@ class PostgreSQLIntegrationTestCase(unittest.TestCase):
                 "payment_webhook_events",
                 "payments",
                 "pricing_audit_logs",
+                "promotional_offers",
                 "room_categories",
                 "rooms",
                 "smtp_settings",
@@ -305,7 +307,7 @@ class PostgreSQLIntegrationTestCase(unittest.TestCase):
             upgrade(directory=_MIGRATIONS_DIR, revision="head")
             self.assertEqual(
                 db.session.execute(text("SELECT version_num FROM alembic_version")).scalar_one(),
-                "e6f4a9c21b08",
+                "a8c4e9b21d30",
             )
 
     def test_02_case_insensitive_functional_unique_indexes_reject_variants(self):
@@ -863,6 +865,140 @@ class PostgreSQLIntegrationTestCase(unittest.TestCase):
             db.session.add(next_room)
             db.session.commit()
             self.assertEqual(next_room.id, 321)
+
+    def test_08_rls_policies_enforce_anon_manager_and_owner_isolation(self):
+        with self.app.app_context():
+            data = self._seed_standard_setup()
+            owner = data["owner"]
+            mgr1 = data["mgr1"]
+            b1 = data["b1"]
+            b2 = data["b2"]
+
+            owner_sub = str(uuid.uuid4())
+            mgr1_sub = str(uuid.uuid4())
+            cust_sub = str(uuid.uuid4())
+            owner.supabase_user_id = owner_sub
+            mgr1.supabase_user_id = mgr1_sub
+
+            cust = User(
+                full_name="RLS Customer",
+                email="rlscust@example.com",
+                phone="+919800000101",
+                phone_e164="+919800000101",
+                role="customer",
+                supabase_user_id=cust_sub,
+                is_active=True,
+            )
+            db.session.add(cust)
+            db.session.flush()
+
+            b1_booking = Booking(
+                booking_reference="HGR-RLS-01",
+                branch_id=b1.id,
+                room_id=data["r1_non_ac"].id,
+                user_id=cust.id,
+                booking_type="hourly",
+                booking_source="walk_in",
+                status="confirmed",
+                check_in_at=datetime.now(timezone.utc) + timedelta(hours=2),
+                check_out_at=datetime.now(timezone.utc) + timedelta(hours=5),
+                duration_units=3,
+                guest_count=2,
+                guest_name="RLS Guest One",
+                guest_email="rls1@example.com",
+                guest_phone="+919800000101",
+                unit_rate=Decimal("233.00"),
+                total_amount=Decimal("699.00"),
+            )
+            b2_booking = Booking(
+                booking_reference="HGR-RLS-02",
+                branch_id=b2.id,
+                room_id=data["r2_non_ac"].id,
+                user_id=owner.id,
+                booking_type="hourly",
+                booking_source="walk_in",
+                status="confirmed",
+                check_in_at=datetime.now(timezone.utc) + timedelta(hours=2),
+                check_out_at=datetime.now(timezone.utc) + timedelta(hours=5),
+                duration_units=3,
+                guest_count=2,
+                guest_name="RLS Guest Two",
+                guest_email="rls2@example.com",
+                guest_phone="+919800000102",
+                unit_rate=Decimal("233.00"),
+                total_amount=Decimal("699.00"),
+            )
+            exp = Expense(
+                expense_name="RLS Expense",
+                category="Electricity & Utilities",
+                expense_type="branch",
+                branch_id=b1.id,
+                amount=Decimal("500.00"),
+                expense_date=datetime.now(PROPERTY_TIMEZONE).date(),
+                created_by=owner.id,
+            )
+            db.session.add_all([b1_booking, b2_booking, exp])
+            db.session.commit()
+
+            # Create a non-superuser role to exercise actual PostgreSQL RLS policies
+            db.session.execute(
+                text(
+                    "DO $$ BEGIN "
+                    "IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'hhg_rls_tester') THEN "
+                    "CREATE ROLE hhg_rls_tester NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE; "
+                    "END IF; END $$;"
+                )
+            )
+            db.session.execute(text("GRANT USAGE ON SCHEMA public TO hhg_rls_tester"))
+            db.session.execute(
+                text("GRANT SELECT ON public.branches, public.users, public.rooms, public.bookings, public.expenses TO hhg_rls_tester")
+            )
+            db.session.commit()
+
+            try:
+                # 1. Anonymous caller (no JWT sub): sees active catalog branches only, ZERO sensitive rows
+                db.session.execute(text("SET LOCAL ROLE hhg_rls_tester"))
+                db.session.execute(text("SELECT set_config('request.jwt.claim.sub', '', true)"))
+                self.assertEqual(db.session.execute(text("SELECT COUNT(*) FROM public.branches")).scalar_one(), 2)
+                self.assertEqual(db.session.execute(text("SELECT COUNT(*) FROM public.users")).scalar_one(), 0)
+                self.assertEqual(db.session.execute(text("SELECT COUNT(*) FROM public.bookings")).scalar_one(), 0)
+                self.assertEqual(db.session.execute(text("SELECT COUNT(*) FROM public.expenses")).scalar_one(), 0)
+                db.session.rollback()
+
+                # 2. Branch 1 Manager: sees own user row + Branch 1 booking/room only, ZERO Branch 2 or expenses
+                db.session.execute(text("SET LOCAL ROLE hhg_rls_tester"))
+                db.session.execute(text("SELECT set_config('request.jwt.claim.sub', :sub, true)"), {"sub": mgr1_sub})
+                self.assertEqual(db.session.execute(text("SELECT COUNT(*) FROM public.users")).scalar_one(), 1)
+                self.assertEqual(db.session.execute(text("SELECT COUNT(*) FROM public.bookings")).scalar_one(), 1)
+                self.assertEqual(
+                    db.session.execute(text("SELECT booking_reference FROM public.bookings")).scalar_one(),
+                    "HGR-RLS-01",
+                )
+                self.assertEqual(db.session.execute(text("SELECT COUNT(*) FROM public.expenses")).scalar_one(), 0)
+                db.session.rollback()
+
+                # 2.5 Customer: sees only own user row & own booking, ZERO rooms or other bookings or expenses
+                db.session.execute(text("SET LOCAL ROLE hhg_rls_tester"))
+                db.session.execute(text("SELECT set_config('request.jwt.claim.sub', :sub, true)"), {"sub": cust_sub})
+                self.assertEqual(db.session.execute(text("SELECT COUNT(*) FROM public.users")).scalar_one(), 1)
+                self.assertEqual(db.session.execute(text("SELECT COUNT(*) FROM public.bookings")).scalar_one(), 1)
+                self.assertEqual(db.session.execute(text("SELECT COUNT(*) FROM public.rooms")).scalar_one(), 0)
+                self.assertEqual(db.session.execute(text("SELECT COUNT(*) FROM public.expenses")).scalar_one(), 0)
+                db.session.rollback()
+
+                # 3. Owner: sees all users, both branch bookings, and expenses
+                db.session.execute(text("SET LOCAL ROLE hhg_rls_tester"))
+                db.session.execute(text("SELECT set_config('request.jwt.claim.sub', :sub, true)"), {"sub": owner_sub})
+                self.assertEqual(db.session.execute(text("SELECT COUNT(*) FROM public.bookings")).scalar_one(), 2)
+                self.assertEqual(db.session.execute(text("SELECT COUNT(*) FROM public.expenses")).scalar_one(), 1)
+                self.assertGreaterEqual(db.session.execute(text("SELECT COUNT(*) FROM public.users")).scalar_one(), 2)
+                db.session.rollback()
+            finally:
+                db.session.rollback()
+                db.session.execute(text("REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM hhg_rls_tester"))
+                db.session.execute(text("REVOKE USAGE ON SCHEMA public FROM hhg_rls_tester"))
+                db.session.execute(text("DROP ROLE IF EXISTS hhg_rls_tester"))
+                db.session.commit()
 
 
 if __name__ == "__main__":

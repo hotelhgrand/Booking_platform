@@ -4,7 +4,7 @@ from urllib.parse import quote
 import secrets
 import string
 
-from flask import Blueprint, current_app, jsonify, request
+from flask import Blueprint, current_app, g, jsonify, request
 from flask_jwt_extended import (
     create_access_token,
     create_refresh_token,
@@ -51,10 +51,21 @@ from app.services.email_service import (
     send_owner_invitation_email,
 )
 from app.services.supabase_auth_service import (
+    SupabaseAuthAccountDisabledError,
+    SupabaseAuthEmailNotConfirmedError,
     SupabaseAuthInvalidCredentialsError,
+    SupabaseAuthNotConfiguredError,
     SupabaseAuthUnavailableError,
+    is_supabase_admin_configured,
+    is_supabase_auth_configured,
     is_supabase_auth_enabled,
+    is_supabase_auth_requested,
+    supabase_admin_create_user,
+    supabase_admin_revoke_user_sessions,
+    supabase_admin_update_user_password,
+    supabase_admin_update_user_status,
     supabase_password_sign_in,
+    supabase_password_sign_in_session,
     supabase_send_password_recovery,
     supabase_update_user_password,
     supabase_verify_access_token,
@@ -86,11 +97,30 @@ def _get_json_body() -> tuple[dict | None, tuple | None]:
 
 
 def _build_token_claims(user: User) -> dict:
-    return {
+    claims = {
         "role": user.role,
         "branch_id": user.branch_id,
         "tv": getattr(user, "token_version", 1) or 1,
     }
+    if getattr(user, "supabase_user_id", None):
+        claims["supa_sub"] = user.supabase_user_id
+    return claims
+
+
+def _sync_supabase_user_id_for_login(user: User, supabase_id: str | None) -> bool:
+    """Bind or validate a user's immutable Supabase Auth UUID without overwriting other users."""
+    cleaned_id = str(supabase_id or "").strip()
+    if not cleaned_id:
+        return True
+    if user.supabase_user_id:
+        return user.supabase_user_id == cleaned_id
+    owner_of_id = db.session.execute(
+        db.select(User.id).where(User.supabase_user_id == cleaned_id, User.id != user.id)
+    ).scalar_one_or_none()
+    if owner_of_id is not None:
+        return False
+    user.supabase_user_id = cleaned_id
+    return True
 
 
 def _blocklist_token(jti: str, token_type: str, user_id: int, expires_at: datetime) -> bool:
@@ -297,8 +327,17 @@ def login():
             return acct_err
 
     user = db.session.execute(
-        db.select(User).where(User.email == email)
+        db.select(User)
+        .options(selectinload(User.branch))
+        .where(User.email == email)
     ).scalar_one_or_none()
+
+    if is_supabase_auth_requested() and not is_supabase_auth_configured():
+        return _json_error(
+            "auth_provider_unavailable",
+            "Authentication service is temporarily unavailable. Please try again shortly.",
+            503,
+        )
 
     if is_supabase_auth_enabled():
         try:
@@ -311,20 +350,57 @@ def login():
                 "Invalid email or password.",
                 401,
             )
-        except SupabaseAuthUnavailableError:
+        except SupabaseAuthEmailNotConfirmedError as exc:
+            if rate_limits_enabled:
+                record_rate_limit_buckets(_AUTH_RATE_LIMIT_EXTENSION, acct_buckets)
+            return _json_error(
+                "account_not_confirmed",
+                str(exc),
+                403,
+            )
+        except SupabaseAuthAccountDisabledError as exc:
+            if rate_limits_enabled:
+                record_rate_limit_buckets(_AUTH_RATE_LIMIT_EXTENSION, acct_buckets)
+            return _json_error(
+                "account_inactive",
+                str(exc),
+                403,
+            )
+        except (SupabaseAuthUnavailableError, SupabaseAuthNotConfiguredError):
             return _json_error(
                 "auth_provider_unavailable",
                 "Authentication service is temporarily unavailable. Please try again shortly.",
                 503,
             )
         verified_email = str(supabase_user.get("email") or "").strip().lower()
-        if user is None or (verified_email and verified_email != email.lower()):
+        supa_id = str(supabase_user.get("id") or "").strip()
+        if supa_id:
+            supa_matched_user = db.session.execute(
+                db.select(User)
+                .options(selectinload(User.branch))
+                .where(User.supabase_user_id == supa_id)
+            ).scalar_one_or_none()
+            if supa_matched_user is not None:
+                user = supa_matched_user
+
+        if user is None:
             if rate_limits_enabled:
                 record_rate_limit_buckets(_AUTH_RATE_LIMIT_EXTENSION, acct_buckets)
             return _json_error(
-                "invalid_credentials",
-                "Invalid email or password.",
-                401,
+                "staff_profile_missing",
+                "No staff profile was found for this account. Please contact an administrator.",
+                403,
+            )
+
+        if (verified_email and verified_email != email.lower()) or not _sync_supabase_user_id_for_login(
+            user, supa_id
+        ):
+            if rate_limits_enabled:
+                record_rate_limit_buckets(_AUTH_RATE_LIMIT_EXTENSION, acct_buckets)
+            return _json_error(
+                "staff_profile_mismatch",
+                "Account identity verification failed. Please contact an administrator.",
+                403,
             )
     else:
         if user is None or not user.password_hash or not user.check_password(password):
@@ -341,7 +417,7 @@ def login():
             record_rate_limit_buckets(_AUTH_RATE_LIMIT_EXTENSION, acct_buckets)
         return _json_error(
             "account_inactive",
-            "User account is inactive.",
+            "User account is disabled. Please contact an administrator.",
             403,
         )
 
@@ -350,16 +426,16 @@ def login():
             record_rate_limit_buckets(_AUTH_RATE_LIMIT_EXTENSION, acct_buckets)
         return _json_error(
             "forbidden_role",
-            "You do not have permission to sign in through this portal.",
+            "Account role is not authorized to sign in through this portal.",
             403,
         )
 
-    if user.role == "branch_manager" and user.branch_id is None:
+    if user.role == "branch_manager" and (user.branch_id is None or user.branch is None):
         if rate_limits_enabled:
             record_rate_limit_buckets(_AUTH_RATE_LIMIT_EXTENSION, acct_buckets)
         return _json_error(
             "forbidden",
-            "Branch manager account is not assigned to a branch.",
+            "Branch manager account is not assigned to a valid branch.",
             403,
         )
 
@@ -374,13 +450,22 @@ def login():
     access_token = create_access_token(identity=identity, additional_claims=claims)
     refresh_token = create_refresh_token(identity=identity, additional_claims=claims)
 
+    user_data = user.to_dict()
+    if user.branch is not None:
+        user_data["branch"] = {
+            "id": user.branch.id,
+            "code": user.branch.code,
+            "name": user.branch.name,
+            "city": user.branch.city,
+        }
+
     return (
         jsonify(
             {
                 "access_token": access_token,
                 "refresh_token": refresh_token,
                 "token_type": "Bearer",
-                "user": user.to_dict(),
+                "user": user_data,
             }
         ),
         200,
@@ -390,7 +475,15 @@ def login():
 @auth_bp.route("/config", methods=["GET"])
 def get_auth_config():
     """Return safe public auth configuration flags for the staff login UI."""
-    return jsonify({"supabase_auth_enabled": is_supabase_auth_enabled()}), 200
+    return (
+        jsonify(
+            {
+                "supabase_auth_enabled": is_supabase_auth_enabled(),
+                "mfa_supported": True,
+            }
+        ),
+        200,
+    )
 
 
 @auth_bp.route("/forgot-password", methods=["POST"])
@@ -814,7 +907,7 @@ def _load_target_branch_manager(manager_id: int) -> tuple[User | None, tuple | N
 @auth_bp.route("/change-password", methods=["POST"])
 @authenticated_required
 def change_own_password():
-    """Allow the signed-in user to change their own password and clear first-login flag."""
+    """Allow an authenticated Owner or Branch Manager to voluntarily change their password."""
     user = get_current_user()
     payload, err = _get_json_body()
     if err is not None:
@@ -824,13 +917,19 @@ def change_own_password():
     if not isinstance(current_password, str) or not current_password:
         return _json_error("validation_error", "current_password is required.", 400)
 
-    if not user.check_password(current_password):
-        return _json_error("invalid_credentials", "Current password is incorrect.", 401)
-
     new_password = payload.get("new_password")
     password_err = validate_password(new_password)
     if password_err:
         return _json_error("validation_error", password_err, 400)
+
+    if "confirm_password" in payload:
+        confirm_password = payload.get("confirm_password")
+        if not isinstance(confirm_password, str) or confirm_password != new_password:
+            return _json_error(
+                "validation_error",
+                "New password and confirmation do not match.",
+                400,
+            )
 
     if new_password == current_password:
         return _json_error(
@@ -839,12 +938,63 @@ def change_own_password():
             400,
         )
 
+    if is_supabase_auth_enabled():
+        try:
+            supa_user, supa_token = supabase_password_sign_in_session(
+                user.email,
+                current_password,
+            )
+        except SupabaseAuthInvalidCredentialsError:
+            return _json_error("invalid_credentials", "Current password is incorrect.", 401)
+        except SupabaseAuthUnavailableError:
+            return _json_error(
+                "auth_provider_unavailable",
+                "Authentication service is temporarily unavailable. Please try again shortly.",
+                503,
+            )
+        if not _sync_supabase_user_id_for_login(user, supa_user.get("id")):
+            return _json_error(
+                "invalid_credentials",
+                "Account identity verification failed.",
+                401,
+            )
+        try:
+            supabase_update_user_password(supa_token, new_password)
+        except SupabaseAuthInvalidCredentialsError as exc:
+            return _json_error("validation_error", str(exc), 400)
+        except SupabaseAuthUnavailableError:
+            return _json_error(
+                "auth_provider_unavailable",
+                "Authentication service is temporarily unavailable. Please try again shortly.",
+                503,
+            )
+    else:
+        if not user.check_password(current_password):
+            return _json_error("invalid_credentials", "Current password is incorrect.", 401)
+
     now = utcnow()
     user.set_password(new_password)
     user.must_change_password = False
     user.password_changed_at = now
     user.token_version = (user.token_version or 1) + 1
+    record_admin_audit(
+        actor_user_id=user.id,
+        action_type="staff_password_changed",
+        target_type="user",
+        target_id=user.id,
+        branch_id=user.branch_id,
+        summary=f"Account password updated via Settings -> Security by {user.full_name} ({user.email}).",
+    )
     db.session.commit()
+
+    active_claims = getattr(g, "current_auth_claims", None)
+    if isinstance(active_claims, dict) and active_claims.get("jti") and active_claims.get("exp"):
+        _blocklist_token(
+            active_claims["jti"],
+            active_claims.get("type", "access"),
+            user.id,
+            datetime.fromtimestamp(active_claims["exp"], tz=timezone.utc),
+        )
 
     claims = _build_token_claims(user)
     identity = str(user.id)
@@ -1007,15 +1157,25 @@ def provision_branch_manager():
         return dup_err
 
     must_change_pw = False
-    if "must_change_password" in payload:
-        mc_val, mc_err = parse_bool(
-            payload.get("must_change_password"),
-            "must_change_password",
-            allow_null=False,
-        )
-        if mc_err is not None:
-            return mc_err
-        must_change_pw = bool(mc_val)
+
+    supabase_user_id = None
+    if is_supabase_auth_enabled() and is_supabase_admin_configured():
+        try:
+            supa_created = supabase_admin_create_user(
+                email,
+                password,
+                full_name=full_name,
+                email_confirm=True,
+            )
+            supabase_user_id = str(supa_created.get("id") or "").strip() or None
+        except SupabaseAuthInvalidCredentialsError as exc:
+            return _json_error("validation_error", str(exc), 400)
+        except SupabaseAuthUnavailableError:
+            return _json_error(
+                "auth_provider_unavailable",
+                "Authentication service is temporarily unavailable while provisioning account.",
+                503,
+            )
 
     manager = User(
         full_name=full_name,
@@ -1027,6 +1187,7 @@ def provision_branch_manager():
         branch=branch,
         is_active=True,
         must_change_password=must_change_pw,
+        supabase_user_id=supabase_user_id,
     )
     manager.set_password(password)
 
@@ -1208,6 +1369,25 @@ def update_branch_manager_status(manager_id: int):
     if bool(is_active_val) != previous_is_active or not is_active_val:
         manager.token_version = (manager.token_version or 1) + 1
 
+    if (
+        is_supabase_auth_enabled()
+        and manager.supabase_user_id
+        and is_supabase_admin_configured()
+    ):
+        try:
+            supabase_admin_update_user_status(
+                manager.supabase_user_id,
+                is_active=bool(is_active_val),
+            )
+            if not is_active_val:
+                supabase_admin_revoke_user_sessions(manager.supabase_user_id)
+        except SupabaseAuthUnavailableError:
+            return _json_error(
+                "auth_provider_unavailable",
+                "Authentication service is temporarily unavailable while updating user status.",
+                503,
+            )
+
     actor = get_current_user()
     action_type = "branch_manager_activated" if is_active_val else "branch_manager_deactivated"
     record_admin_audit(
@@ -1252,6 +1432,19 @@ def revoke_branch_manager_sessions(manager_id: int):
     reason_text = raw_reason.strip()[:500] if isinstance(raw_reason, str) and raw_reason.strip() else None
 
     manager.token_version = (manager.token_version or 1) + 1
+    if (
+        is_supabase_auth_enabled()
+        and manager.supabase_user_id
+        and is_supabase_admin_configured()
+    ):
+        try:
+            supabase_admin_revoke_user_sessions(manager.supabase_user_id)
+        except SupabaseAuthUnavailableError:
+            return _json_error(
+                "auth_provider_unavailable",
+                "Authentication service is temporarily unavailable while revoking sessions.",
+                503,
+            )
     actor = get_current_user()
     record_admin_audit(
         actor_user_id=actor.id if actor else None,
@@ -1278,7 +1471,7 @@ def revoke_branch_manager_sessions(manager_id: int):
 @auth_bp.route("/branch-managers/<int:manager_id>/reset-password", methods=["POST"])
 @owner_required
 def reset_branch_manager_password(manager_id: int):
-    """Owner-only endpoint to reset a branch_manager password, force change on next login, and revoke active sessions."""
+    """Owner-authorized endpoint to reset a branch_manager password, revoke active sessions, and audit."""
     manager, err = _load_target_branch_manager(manager_id)
     if err is not None:
         return err
@@ -1289,7 +1482,9 @@ def reset_branch_manager_password(manager_id: int):
     if not isinstance(payload, dict):
         return _json_error("invalid_request", "Request body must be a valid JSON object.", 400)
 
-    raw_temp = payload.get("temporary_password")
+    raw_temp = payload.get("new_password")
+    if raw_temp is None:
+        raw_temp = payload.get("temporary_password")
     if raw_temp is None:
         raw_temp = payload.get("password")
 
@@ -1301,9 +1496,17 @@ def reset_branch_manager_password(manager_id: int):
         pw_err = validate_password(raw_temp)
         if pw_err:
             return _json_error("validation_error", pw_err, 400)
+        if "confirm_password" in payload:
+            confirm_password = payload.get("confirm_password")
+            if not isinstance(confirm_password, str) or confirm_password != raw_temp:
+                return _json_error(
+                    "validation_error",
+                    "New password and confirmation do not match.",
+                    400,
+                )
         temp_password = raw_temp
 
-    require_change = True
+    require_change = False
     if "require_password_change" in payload:
         req_val, req_err = parse_bool(
             payload.get("require_password_change"),
@@ -1314,15 +1517,58 @@ def reset_branch_manager_password(manager_id: int):
             return req_err
         require_change = bool(req_val)
 
+    is_prod = str(current_app.config.get("APP_ENV", "")).strip().lower() == "production"
+    supabase_synced = False
+    if is_supabase_auth_enabled():
+        if manager.supabase_user_id and is_supabase_admin_configured():
+            try:
+                supabase_admin_update_user_password(manager.supabase_user_id, temp_password)
+                supabase_admin_revoke_user_sessions(manager.supabase_user_id)
+                supabase_synced = True
+            except SupabaseAuthInvalidCredentialsError as exc:
+                return _json_error("validation_error", str(exc), 400)
+            except SupabaseAuthUnavailableError:
+                return _json_error(
+                    "auth_provider_unavailable",
+                    "Authentication service is temporarily unavailable while resetting manager password.",
+                    503,
+                )
+        elif is_prod:
+            return _json_error(
+                "auth_provider_unavailable",
+                "Supabase Admin credentials are required to reset manager passwords in production.",
+                503,
+            )
+
+    actor = get_current_user()
     manager.set_password(temp_password)
     manager.must_change_password = require_change
     manager.password_changed_at = utcnow()
     manager.token_version = (manager.token_version or 1) + 1
+    record_admin_audit(
+        actor_user_id=actor.id if actor else None,
+        action_type="branch_manager_password_reset",
+        target_type="user",
+        target_id=manager.id,
+        branch_id=manager.branch_id,
+        summary=(
+            f"Owner {actor.full_name if actor else 'System'} reset password and revoked active "
+            f"sessions for branch manager {manager.full_name} ({manager.email})."
+        ),
+        details={
+            "branch_id": manager.branch_id,
+            "manager_id": manager.id,
+            "sessions_revoked": True,
+            "supabase_synced": supabase_synced,
+            "token_version": manager.token_version,
+        },
+    )
     db.session.commit()
 
     response_payload = {
-        "message": "Branch manager password reset successfully.",
+        "message": "Branch manager password updated and active sessions revoked.",
         "branch_manager": _serialize_branch_manager(manager),
+        "supabase_synced": supabase_synced,
     }
     if generated:
         response_payload["temporary_password"] = temp_password

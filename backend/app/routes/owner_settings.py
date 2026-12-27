@@ -41,6 +41,13 @@ from app.services.email_service import (
     send_smtp_test_email,
     validate_and_save_smtp_settings,
 )
+from app.services.supabase_auth_service import (
+    SupabaseAuthInvalidCredentialsError,
+    SupabaseAuthUnavailableError,
+    is_supabase_auth_enabled,
+    supabase_password_sign_in_session,
+    supabase_update_user_password,
+)
 
 owner_settings_bp = Blueprint(
     "owner_settings",
@@ -541,11 +548,9 @@ def change_owner_password():
     if lock_err is not None:
         return lock_err
 
-    if not user.check_password(current_password):
+    if not user.check_password(current_password) and not is_supabase_auth_enabled():
         _record_credential_failure(user.id)
         return json_error("invalid_credentials", "Current password is incorrect.", 401)
-
-    _clear_credential_failures(user.id)
 
     new_password = payload.get("new_password")
     password_err = validate_password(new_password)
@@ -567,7 +572,42 @@ def change_owner_password():
             400,
         )
 
+    if is_supabase_auth_enabled():
+        try:
+            supa_user, supa_token = supabase_password_sign_in_session(
+                user.email,
+                current_password,
+            )
+        except SupabaseAuthInvalidCredentialsError:
+            _record_credential_failure(user.id)
+            return json_error("invalid_credentials", "Current password is incorrect.", 401)
+        except SupabaseAuthUnavailableError:
+            return json_error(
+                "auth_provider_unavailable",
+                "Authentication service is temporarily unavailable. Please try again shortly.",
+                503,
+            )
+        _clear_credential_failures(user.id)
+        supa_id = str(supa_user.get("id") or "").strip()
+        if supa_id and user.supabase_user_id and user.supabase_user_id != supa_id:
+            return json_error("invalid_credentials", "Account identity verification failed.", 401)
+        if supa_id and not user.supabase_user_id:
+            user.supabase_user_id = supa_id
+        try:
+            supabase_update_user_password(supa_token, new_password)
+        except SupabaseAuthInvalidCredentialsError as exc:
+            return json_error("validation_error", str(exc), 400)
+        except SupabaseAuthUnavailableError:
+            return json_error(
+                "auth_provider_unavailable",
+                "Authentication service is temporarily unavailable. Please try again shortly.",
+                503,
+            )
+    else:
+        _clear_credential_failures(user.id)
+
     user.set_password(new_password)
+    user.must_change_password = False
     user.password_changed_at = utcnow()
     user.token_version = (user.token_version or 1) + 1
     record_admin_audit(
@@ -580,7 +620,11 @@ def change_owner_password():
     db.session.commit()
 
     # Also record the current access (and optional refresh) token in TokenBlocklist
-    jwt_data = get_jwt()
+    jwt_data = {}
+    try:
+        jwt_data = get_jwt() or {}
+    except RuntimeError:
+        jwt_data = {}
     jti = jwt_data.get("jti")
     exp_ts = jwt_data.get("exp")
     if jti and exp_ts:

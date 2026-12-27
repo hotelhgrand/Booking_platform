@@ -646,6 +646,10 @@ def create_app(test_config: dict | None = None):
     app.config["SUPABASE_URL"] = os.getenv("SUPABASE_URL", "").strip()
     app.config["SUPABASE_ANON_KEY"] = os.getenv("SUPABASE_ANON_KEY", "").strip()
     app.config["SUPABASE_SERVICE_ROLE_KEY"] = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+    app.config["SUPABASE_JWT_SECRET"] = os.getenv("SUPABASE_JWT_SECRET", "").strip()
+    app.config["SUPABASE_JWT_AUDIENCE"] = (
+        os.getenv("SUPABASE_JWT_AUDIENCE", "authenticated").strip() or "authenticated"
+    )
     app.config["FRONTEND_URL"] = os.getenv("FRONTEND_URL", "").strip()
     app.config["SMTP_HOST"] = os.getenv("SMTP_HOST", "")
     app.config["SMTP_PORT"] = int(os.getenv("SMTP_PORT", "587"))

@@ -17,6 +17,7 @@ import { Button } from "../components/common/Button.tsx";
 import { ErrorState, LoadingState } from "../components/common/StateFeedback.tsx";
 import { useAuth } from "../context/AuthContext.tsx";
 import { useAsyncData } from "../hooks/useAsyncData.ts";
+import { changeOwnPassword } from "../services/authApi.ts";
 import {
   cancelOwnerEmailChange,
   changeOwnerPassword,
@@ -487,11 +488,11 @@ export function OwnerSettingsView({
               ) : null}
             </section>
 
-            {/* Section 3: Change Password */}
+            {/* Section 3: Security & Password */}
             <section className="ops-section-card" aria-labelledby="owner-password-heading">
               <div className="ops-section-header">
                 <div className="ops-section-title-group">
-                  <span className="eyebrow">Credential Rotation</span>
+                  <span className="eyebrow">Settings &rarr; Security</span>
                   <h2 id="owner-password-heading" style={{ fontSize: "1.25rem" }}>
                     Change Password
                   </h2>
@@ -1008,12 +1009,338 @@ export function OwnerSettingsView({
   );
 }
 
+export interface StaffSecuritySettingsViewProps {
+  user: AuthUser | null;
+  currentPasswordInput: string;
+  newPasswordInput: string;
+  confirmPasswordInput: string;
+  showCurrentPassword: boolean;
+  showNewPassword: boolean;
+  showConfirmPassword: boolean;
+  passwordErrors: OwnerPasswordFormErrors;
+  passwordFeedback: { type: "success" | "error"; message: string } | null;
+  submittingPassword: boolean;
+  onCurrentPasswordChange: (value: string) => void;
+  onNewPasswordChange: (value: string) => void;
+  onConfirmPasswordChange: (value: string) => void;
+  onToggleCurrentPassword: () => void;
+  onToggleNewPassword: () => void;
+  onToggleConfirmPassword: () => void;
+  onSubmitPassword: (e: FormEvent<HTMLFormElement>) => void;
+}
+
+export function StaffSecuritySettingsView({
+  user,
+  currentPasswordInput,
+  newPasswordInput,
+  confirmPasswordInput,
+  showCurrentPassword,
+  showNewPassword,
+  showConfirmPassword,
+  passwordErrors,
+  passwordFeedback,
+  submittingPassword,
+  onCurrentPasswordChange,
+  onNewPasswordChange,
+  onConfirmPasswordChange,
+  onToggleCurrentPassword,
+  onToggleNewPassword,
+  onToggleConfirmPassword,
+  onSubmitPassword,
+}: StaffSecuritySettingsViewProps) {
+  return (
+    <section className="section">
+      <div className="container">
+        <div className="section-header-row">
+          <div className="section-header" style={{ marginBottom: 0 }}>
+            <span className="eyebrow">Settings &rarr; Security</span>
+            <h1>Account &amp; Security Settings</h1>
+            <p style={{ maxWidth: "64ch" }}>
+              Review your receptionist account assignment and voluntarily update your password at
+              any time. Current password verification and password strength checks are enforced.
+            </p>
+          </div>
+        </div>
+
+        <div className="branch-context-banner" role="region" aria-label="Account summary">
+          <div className="branch-context-meta">
+            <ShieldCheck size={17} aria-hidden="true" />
+            <span>
+              Signed in as <strong>{user?.full_name ?? "Receptionist"}</strong> (
+              <span className="ops-cell-mono">{user?.email ?? "—"}</span>) &middot; Role:{" "}
+              <strong>Receptionist</strong>
+              {user?.branch?.name ? (
+                <>
+                  {" "}
+                  &middot; Branch: <strong>{user.branch.name}</strong>
+                </>
+              ) : null}
+            </span>
+          </div>
+        </div>
+
+        <div className="ops-dashboard-stack" style={{ marginTop: "var(--space-5)", maxWidth: "760px" }}>
+          <section className="ops-section-card" aria-labelledby="staff-security-password-heading">
+            <div className="ops-section-header">
+              <div className="ops-section-title-group">
+                <span className="eyebrow">Security</span>
+                <h2 id="staff-security-password-heading" style={{ fontSize: "1.25rem" }}>
+                  Change Password
+                </h2>
+                <p className="ops-status-note">
+                  Enter your current password followed by a strong new password (8–128 characters
+                  with uppercase, lowercase, number, and symbol).
+                </p>
+              </div>
+              <KeyRound size={20} aria-hidden="true" />
+            </div>
+
+            {passwordFeedback ? (
+              <div
+                className={`avail-banner ${
+                  passwordFeedback.type === "success"
+                    ? "avail-banner-success"
+                    : "avail-banner-error"
+                }`}
+                role={passwordFeedback.type === "error" ? "alert" : "status"}
+              >
+                {passwordFeedback.message}
+              </div>
+            ) : null}
+
+            <form onSubmit={onSubmitPassword} className="avail-form" noValidate>
+              <div className="field-group">
+                <label htmlFor="staff-settings-current-password" className="field-label">
+                  Current Password
+                </label>
+                <div className="search-input-wrap">
+                  <input
+                    id="staff-settings-current-password"
+                    type={showCurrentPassword ? "text" : "password"}
+                    autoComplete="current-password"
+                    className={passwordErrors.currentPassword ? "input input-invalid" : "input"}
+                    style={{ paddingRight: "44px" }}
+                    value={currentPasswordInput}
+                    onChange={(e) => onCurrentPasswordChange(e.target.value)}
+                    disabled={submittingPassword}
+                    aria-invalid={Boolean(passwordErrors.currentPassword)}
+                    required
+                  />
+                  <button
+                    type="button"
+                    className="search-clear-btn"
+                    onClick={onToggleCurrentPassword}
+                    aria-label={showCurrentPassword ? "Hide current password" : "Show current password"}
+                  >
+                    {showCurrentPassword ? (
+                      <EyeOff size={16} aria-hidden="true" />
+                    ) : (
+                      <Eye size={16} aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
+                {passwordErrors.currentPassword ? (
+                  <span className="field-error" role="alert">
+                    {passwordErrors.currentPassword}
+                  </span>
+                ) : null}
+              </div>
+
+              <div className="form-grid-2">
+                <div className="field-group">
+                  <label htmlFor="staff-settings-new-password" className="field-label">
+                    New Password
+                  </label>
+                  <div className="search-input-wrap">
+                    <input
+                      id="staff-settings-new-password"
+                      type={showNewPassword ? "text" : "password"}
+                      autoComplete="new-password"
+                      className={passwordErrors.newPassword ? "input input-invalid" : "input"}
+                      style={{ paddingRight: "44px" }}
+                      placeholder="8–128 characters"
+                      value={newPasswordInput}
+                      onChange={(e) => onNewPasswordChange(e.target.value)}
+                      disabled={submittingPassword}
+                      aria-invalid={Boolean(passwordErrors.newPassword)}
+                      required
+                    />
+                    <button
+                      type="button"
+                      className="search-clear-btn"
+                      onClick={onToggleNewPassword}
+                      aria-label={showNewPassword ? "Hide new password" : "Show new password"}
+                    >
+                      {showNewPassword ? (
+                        <EyeOff size={16} aria-hidden="true" />
+                      ) : (
+                        <Eye size={16} aria-hidden="true" />
+                      )}
+                    </button>
+                  </div>
+                  {passwordErrors.newPassword ? (
+                    <span className="field-error" role="alert">
+                      {passwordErrors.newPassword}
+                    </span>
+                  ) : null}
+                </div>
+
+                <div className="field-group">
+                  <label htmlFor="staff-settings-confirm-password" className="field-label">
+                    Confirm New Password
+                  </label>
+                  <div className="search-input-wrap">
+                    <input
+                      id="staff-settings-confirm-password"
+                      type={showConfirmPassword ? "text" : "password"}
+                      autoComplete="new-password"
+                      className={passwordErrors.confirmPassword ? "input input-invalid" : "input"}
+                      style={{ paddingRight: "44px" }}
+                      placeholder="Re-enter new password"
+                      value={confirmPasswordInput}
+                      onChange={(e) => onConfirmPasswordChange(e.target.value)}
+                      disabled={submittingPassword}
+                      aria-invalid={Boolean(passwordErrors.confirmPassword)}
+                      required
+                    />
+                    <button
+                      type="button"
+                      className="search-clear-btn"
+                      onClick={onToggleConfirmPassword}
+                      aria-label={
+                        showConfirmPassword ? "Hide confirm password" : "Show confirm password"
+                      }
+                    >
+                      {showConfirmPassword ? (
+                        <EyeOff size={16} aria-hidden="true" />
+                      ) : (
+                        <Eye size={16} aria-hidden="true" />
+                      )}
+                    </button>
+                  </div>
+                  {passwordErrors.confirmPassword ? (
+                    <span className="field-error" role="alert">
+                      {passwordErrors.confirmPassword}
+                    </span>
+                  ) : null}
+                </div>
+              </div>
+
+              <div className="auth-actions-row">
+                <Button type="submit" variant="primary" disabled={submittingPassword}>
+                  <KeyRound size={15} aria-hidden="true" />
+                  {submittingPassword ? "Updating Password..." : "Update Password"}
+                </Button>
+              </div>
+            </form>
+          </section>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+export function StaffSecuritySettingsPage() {
+  const { user, updateUser } = useAuth();
+  const [currentPasswordInput, setCurrentPasswordInput] = useState("");
+  const [newPasswordInput, setNewPasswordInput] = useState("");
+  const [confirmPasswordInput, setConfirmPasswordInput] = useState("");
+  const [showCurrentPassword, setShowCurrentPassword] = useState(false);
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [passwordErrors, setPasswordErrors] = useState<OwnerPasswordFormErrors>({});
+  const [passwordFeedback, setPasswordFeedback] = useState<{
+    type: "success" | "error";
+    message: string;
+  } | null>(null);
+  const [submittingPassword, setSubmittingPassword] = useState(false);
+
+  const handleSubmitStaffPassword = useCallback(
+    async (e: FormEvent<HTMLFormElement>) => {
+      e.preventDefault();
+      setPasswordFeedback(null);
+      const check = validateOwnerPasswordChangeForm(
+        currentPasswordInput,
+        newPasswordInput,
+        confirmPasswordInput
+      );
+      if (!check.ok) {
+        setPasswordErrors(check.errors);
+        return;
+      }
+      setPasswordErrors({});
+      setSubmittingPassword(true);
+      try {
+        const res = await changeOwnPassword(
+          check.currentPassword,
+          check.newPassword,
+          check.confirmPassword
+        );
+        updateUser?.(res.user);
+        setCurrentPasswordInput("");
+        setNewPasswordInput("");
+        setConfirmPasswordInput("");
+        setPasswordFeedback({
+          type: "success",
+          message: res.message || "Password updated successfully.",
+        });
+      } catch (err) {
+        setPasswordFeedback({
+          type: "error",
+          message: err instanceof Error ? err.message : "Unable to update password.",
+        });
+      } finally {
+        setSubmittingPassword(false);
+      }
+    },
+    [currentPasswordInput, newPasswordInput, confirmPasswordInput, updateUser]
+  );
+
+  return (
+    <StaffSecuritySettingsView
+      user={user}
+      currentPasswordInput={currentPasswordInput}
+      newPasswordInput={newPasswordInput}
+      confirmPasswordInput={confirmPasswordInput}
+      showCurrentPassword={showCurrentPassword}
+      showNewPassword={showNewPassword}
+      showConfirmPassword={showConfirmPassword}
+      passwordErrors={passwordErrors}
+      passwordFeedback={passwordFeedback}
+      submittingPassword={submittingPassword}
+      onCurrentPasswordChange={(val) => {
+        setCurrentPasswordInput(val);
+        setPasswordErrors((prev) => ({ ...prev, currentPassword: undefined }));
+        setPasswordFeedback(null);
+      }}
+      onNewPasswordChange={(val) => {
+        setNewPasswordInput(val);
+        setPasswordErrors((prev) => ({ ...prev, newPassword: undefined }));
+        setPasswordFeedback(null);
+      }}
+      onConfirmPasswordChange={(val) => {
+        setConfirmPasswordInput(val);
+        setPasswordErrors((prev) => ({ ...prev, confirmPassword: undefined }));
+        setPasswordFeedback(null);
+      }}
+      onToggleCurrentPassword={() => setShowCurrentPassword((prev) => !prev)}
+      onToggleNewPassword={() => setShowNewPassword((prev) => !prev)}
+      onToggleConfirmPassword={() => setShowConfirmPassword((prev) => !prev)}
+      onSubmitPassword={handleSubmitStaffPassword}
+    />
+  );
+}
+
 export function OwnerSettingsPage() {
   const { user, updateUser, clearSession } = useAuth();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+  const isOwner = user?.role === "owner";
 
-  const settingsState = useAsyncData((signal) => fetchOwnerSettings(signal), []);
+  const settingsState = useAsyncData(
+    (signal) => (isOwner ? fetchOwnerSettings(signal) : Promise.resolve(null)),
+    [isOwner]
+  );
   const [localSettings, setLocalSettings] = useState<OwnerSettingsData | null>(null);
   const resolvedSettings = localSettings ?? settingsState.data;
 
@@ -1340,6 +1667,10 @@ export function OwnerSettingsPage() {
       setTestingSmtp(false);
     }
   }, [smtpTestRecipientEmail, settingsState]);
+
+  if (!isOwner) {
+    return <StaffSecuritySettingsPage />;
+  }
 
   return (
     <OwnerSettingsView

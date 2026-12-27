@@ -103,12 +103,23 @@ export async function revokeBranchManagerSessions(
 
 export async function resetBranchManagerPassword(
   managerId: number,
-  payload?: { temporary_password?: string; require_password_change?: boolean }
-): Promise<{ message: string; branch_manager: BranchManagerRecord; temporary_password?: string }> {
+  payload?: {
+    new_password?: string;
+    confirm_password?: string;
+    temporary_password?: string;
+    require_password_change?: boolean;
+  }
+): Promise<{
+  message: string;
+  branch_manager: BranchManagerRecord;
+  temporary_password?: string;
+  supabase_synced?: boolean;
+}> {
   return apiPost<{
     message: string;
     branch_manager: BranchManagerRecord;
     temporary_password?: string;
+    supabase_synced?: boolean;
   }>(`/auth/branch-managers/${managerId}/reset-password`, payload ?? {}, { auth: true });
 }
 

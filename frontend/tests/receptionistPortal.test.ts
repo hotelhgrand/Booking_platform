@@ -102,7 +102,7 @@ const OWNER_USER: AuthUser = {
   created_at: null,
 };
 
-test("Receptionist sidebar has exactly 9 front-desk navigation items and hides owner-only modules", async () => {
+test("Receptionist sidebar includes 9 front-desk navigation items plus Settings & Security while hiding owner-only modules", async () => {
   const { getSidebarGroupsForRole } = await import("../src/components/layout/Layout.tsx");
 
   const receptionistGroups = getSidebarGroupsForRole(false);
@@ -119,6 +119,7 @@ test("Receptionist sidebar has exactly 9 front-desk navigation items and hides o
       "Room Availability",
       "Payments",
       "Customer Search",
+      "Settings & Security",
     ]
   );
   const flatUrls = receptionistItems.map((i) => i.to).join(" ");

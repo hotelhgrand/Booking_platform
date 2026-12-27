@@ -464,10 +464,10 @@ test("Customer registration and login routes/UI are removed while staff routes r
   assert.match(customerOpsHtml, /Access Restricted/);
   assert.doesNotMatch(customerOpsHtml, /Operations Secret/);
 
-  // Receptionist role sees simplified front-desk nav (without Finance/Payroll/Media) and branch badge
+  // Receptionist role sees simplified front-desk nav (without Finance/Payroll/Media) + Settings & Security
   assert.deepEqual(
     getNavItemsForRole(true).map((item) => item.to),
-    ["/", "/branches", "/categories", "/manage/operations", "/manage/rooms"]
+    ["/", "/branches", "/categories", "/manage/operations", "/manage/rooms", "/manage/security"]
   );
   const staffNavHtml = renderWithAuthContext(
     MANAGER_USER,
