@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from flask_jwt_extended import create_access_token
 from sqlalchemy import event
-from sqlalchemy.engine import Enginel
+from sqlalchemy.engine import Engine
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 if str(BACKEND_DIR) not in sys.path:
