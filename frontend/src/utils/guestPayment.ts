@@ -534,6 +534,62 @@ export async function executeGuestPaymentCheckout({
                 inFlightRef.current = false;
                 return;
               }
+              if (verifyRes.late_payment_review) {
+                let confirmedStatus: GuestPaymentStatusResponse | null = null;
+                try {
+                  confirmedStatus = await fetchStatusFn(bookingReference, guestToken, { signal });
+                  onStatusUpdated(confirmedStatus);
+                } catch {
+                  confirmedStatus = null;
+                }
+                onPhaseChange("idle");
+                onNoticeChange(null);
+                inFlightRef.current = false;
+                onVerificationUnresolvedChange?.(false);
+                onManualReview?.(confirmedStatus ?? undefined);
+                return;
+              }
+              if (verifyRes.payment_status === "paid") {
+                const synthesizedStatus: GuestPaymentStatusResponse | null =
+                  typeof verifyRes.booking_total === "number"
+                    ? {
+                        booking_reference: verifyRes.booking_reference,
+                        booking_status: verifyRes.booking_status,
+                        currency: "INR",
+                        booking_total: verifyRes.booking_total,
+                        paid_amount: verifyRes.paid_amount ?? verifyRes.booking_total,
+                        refunded_amount: 0,
+                        outstanding_balance: verifyRes.outstanding_balance ?? 0,
+                        payment_status: verifyRes.payment_status,
+                        late_payment_review: false,
+                        reconciliation_pending: false,
+                        latest_attempt: verifyRes.attempt,
+                        attempts: [verifyRes.attempt],
+                        verified_receipt: verifyRes.verified_receipt ?? null,
+                        retry_policy: {
+                          configured: true,
+                          unlimited_retries: true,
+                          failed_attempts_count: 0,
+                          max_retry_count: null,
+                          retry_deadline_minutes: null,
+                          retry_deadline_anchor: "check_in_at",
+                          retry_deadline_at: null,
+                          allowed: false,
+                          reason_code: null,
+                          reason: null,
+                        },
+                      }
+                    : null;
+                if (synthesizedStatus) {
+                  onStatusUpdated(synthesizedStatus);
+                }
+                onPhaseChange("idle");
+                onNoticeChange(null);
+                inFlightRef.current = false;
+                onVerificationUnresolvedChange?.(false);
+                onVerifiedPaid(synthesizedStatus ?? verifyRes);
+                return;
+              }
               let confirmedStatus: GuestPaymentStatusResponse | null = null;
               try {
                 confirmedStatus = await fetchStatusFn(bookingReference, guestToken, { signal });
@@ -544,18 +600,14 @@ export async function executeGuestPaymentCheckout({
               onPhaseChange("idle");
               onNoticeChange(null);
               inFlightRef.current = false;
-
-              if (confirmedStatus?.late_payment_review || verifyRes.late_payment_review) {
+              if (confirmedStatus?.late_payment_review) {
                 onVerificationUnresolvedChange?.(false);
-                onManualReview?.(confirmedStatus ?? undefined);
+                onManualReview?.(confirmedStatus);
                 return;
               }
-              if (
-                verifyRes.payment_status === "paid" &&
-                (confirmedStatus === null || confirmedStatus.payment_status === "paid")
-              ) {
+              if (confirmedStatus?.payment_status === "paid") {
                 onVerificationUnresolvedChange?.(false);
-                onVerifiedPaid(confirmedStatus ?? verifyRes);
+                onVerifiedPaid(confirmedStatus);
                 return;
               }
               onNoticeChange(

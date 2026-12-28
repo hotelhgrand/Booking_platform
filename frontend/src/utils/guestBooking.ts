@@ -3,6 +3,7 @@ import type {
   BookingType,
   CreateGuestBookingPayload,
   PublicAvailableRoom,
+  PublicCategoryDetail,
   PublicCategoryOption,
   PublicRoom,
 } from "../types/api";
@@ -348,6 +349,9 @@ export interface GuestBookingDraftRouteState {
   backTo?: string;
   draftGuestForm?: GuestBookingDetailsInput;
   schedule?: GuestBookingScheduleSelection | GuestCategoryBookingScheduleSelection;
+  preloadedCategory?: PublicCategoryDetail;
+  preloadedOption?: PublicCategoryOption;
+  preloadedOptions?: PublicCategoryOption[];
 }
 
 /** Normalize optional draft guest contact inputs passed across React Router navigation state. */
@@ -475,6 +479,9 @@ function buildCategoryRouteDraftState(input: {
   backTo?: string;
   draftGuestForm?: GuestBookingDetailsInput;
   schedule?: GuestCategoryBookingScheduleSelection;
+  preloadedCategory?: PublicCategoryDetail;
+  preloadedOption?: PublicCategoryOption;
+  preloadedOptions?: PublicCategoryOption[];
 }): GuestBookingDraftRouteState {
   const sanitized = sanitizeDraftGuestForm(input.draftGuestForm);
   const state: GuestBookingDraftRouteState = {};
@@ -496,6 +503,15 @@ function buildCategoryRouteDraftState(input: {
   }
   if (input.schedule) {
     state.schedule = input.schedule;
+  }
+  if (input.preloadedCategory) {
+    state.preloadedCategory = input.preloadedCategory;
+  }
+  if (input.preloadedOption) {
+    state.preloadedOption = input.preloadedOption;
+  }
+  if (input.preloadedOptions && input.preloadedOptions.length > 0) {
+    state.preloadedOptions = input.preloadedOptions;
   }
   return state;
 }
@@ -519,6 +535,8 @@ export function buildGuestCategoryBookingProceedState(input: {
   backTo?: string;
   draftGuestForm?: GuestBookingDetailsInput;
   schedule?: GuestCategoryBookingScheduleSelection;
+  preloadedCategory?: PublicCategoryDetail;
+  preloadedOption?: PublicCategoryOption;
 }): GuestBookingDraftRouteState {
   return buildCategoryRouteDraftState(input);
 }

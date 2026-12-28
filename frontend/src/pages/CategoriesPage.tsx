@@ -1,15 +1,18 @@
 import { Building2, Layers, RotateCcw } from "lucide-react";
 import { useMemo } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useLocation, useSearchParams } from "react-router-dom";
 import { Button } from "../components/common/Button";
 import { CategoryCard } from "../components/common/CategoryCard";
 import { EmptyState, ErrorState, LoadingState } from "../components/common/StateFeedback";
 import { useAsyncData } from "../hooks/useAsyncData";
 import { fetchPublicBranches, fetchPublicCategories } from "../services/publicApi";
-import type { AcFilterValue } from "../types/api";
+import type { AcFilterValue, PublicBranch } from "../types/api";
 
 export function CategoriesPage() {
+  const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
+  const preloadedBranches =
+    (location.state as { preloadedBranches?: PublicBranch[] } | null)?.preloadedBranches ?? null;
 
   const branchParam = searchParams.get("branch_id") ?? "";
   const categoryParam = searchParams.get("category_id") ?? "";
@@ -25,7 +28,9 @@ export function CategoriesPage() {
     data: branches,
     loading: branchesLoading,
     error: branchesError,
-  } = useAsyncData((signal) => fetchPublicBranches(signal), []);
+  } = useAsyncData((signal) => fetchPublicBranches(signal), [], {
+    initialData: preloadedBranches,
+  });
 
   const {
     data: categoriesResponse,
@@ -235,7 +240,13 @@ export function CategoriesPage() {
           {!categoriesLoading && !categoriesError && options.length > 0 ? (
             <div className="grid category-cards-grid">
               {options.map((opt) => (
-                <CategoryCard key={opt.option_key} option={opt} />
+                <CategoryCard
+                  key={opt.option_key}
+                  option={opt}
+                  categoryOptions={options.filter((o) => o.category_id === opt.category_id)}
+                  preloadedBranch={branches?.find((b) => b.id === opt.branch_id) ?? null}
+                  backTo={`${location.pathname}${location.search}`}
+                />
               ))}
             </div>
           ) : null}

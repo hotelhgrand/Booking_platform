@@ -12,9 +12,16 @@ import { useHotelMedia } from "../../context/MediaContext.tsx";
 import { ButtonLink } from "./Button.tsx";
 import { Card, CardBody } from "./Card.tsx";
 
-export function BranchCard({ branch }: { branch: PublicBranch }) {
+export function BranchCard({
+  branch,
+  allBranches,
+}: {
+  branch: PublicBranch;
+  allBranches?: PublicBranch[];
+}) {
   const cityState = [branch.city, branch.state].filter(Boolean).join(", ");
   const fullAddress = formatBranchFullAddress(branch);
+  const branchNavState = allBranches && allBranches.length > 0 ? { preloadedBranches: allBranches } : undefined;
   const phone = branch.phone?.trim() || null;
   const telHref = formatTelHref(phone);
   const whatsAppHref = formatWhatsAppHref(branch.whatsapp ?? phone);
@@ -133,6 +140,7 @@ export function BranchCard({ branch }: { branch: PublicBranch }) {
         <div className="branch-card-footer">
           <ButtonLink
             to={`/categories?branch_id=${branch.id}`}
+            state={branchNavState}
             variant="secondary"
             size="sm"
             aria-label={`View rooms at ${branch.name}`}
@@ -141,6 +149,7 @@ export function BranchCard({ branch }: { branch: PublicBranch }) {
           </ButtonLink>
           <ButtonLink
             to={`/categories?branch_id=${branch.id}`}
+            state={branchNavState}
             variant="primary"
             size="sm"
             aria-label={`Book stay at ${branch.name}`}

@@ -4,7 +4,7 @@ from decimal import Decimal
 from flask import Blueprint, Response, current_app, jsonify, request
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import joinedload, selectinload
 
 import app.services.availability as avail_svc
 from app.auth.guest_tokens import create_guest_booking_token, verify_guest_booking_token
@@ -240,7 +240,7 @@ def list_public_offers():
 
     offer_stmt = (
         db.select(PromotionalOffer)
-        .options(selectinload(PromotionalOffer.branch))
+        .options(joinedload(PromotionalOffer.branch))
         .where(PromotionalOffer.is_active.is_(True))
         .order_by(PromotionalOffer.created_at.desc(), PromotionalOffer.id.desc())
     )
@@ -292,7 +292,11 @@ def list_public_offers():
     )
 
 
-def _parse_category_query_filters(*, allow_branch_filter: bool):
+def _parse_category_query_filters(
+    *,
+    allow_branch_filter: bool,
+    defer_branch_lookup: bool = False,
+):
     """Parse shared query filters for public category discovery and availability checks."""
     scoped_branch_id = None
     if allow_branch_filter:
@@ -301,12 +305,15 @@ def _parse_category_query_filters(*, allow_branch_filter: bool):
             parsed_bid, b_err = parse_int(raw_branch_id, "branch_id", required=True, minimum=1)
             if b_err is not None:
                 return None, b_err
-            branch = db.session.get(Branch, parsed_bid)
-            if branch is None:
-                return None, json_error("branch_not_found", "Target branch was not found.", 404)
-            if not branch.is_active:
-                return None, json_error("branch_inactive", "Target branch is inactive.", 400)
-            scoped_branch_id = branch.id
+            if defer_branch_lookup:
+                scoped_branch_id = parsed_bid
+            else:
+                branch = db.session.get(Branch, parsed_bid)
+                if branch is None:
+                    return None, json_error("branch_not_found", "Target branch was not found.", 404)
+                if not branch.is_active:
+                    return None, json_error("branch_inactive", "Target branch is inactive.", 400)
+                scoped_branch_id = branch.id
 
     is_ac_filter, ac_err = parse_optional_bool_query(request.args.get("is_ac"), "is_ac")
     if ac_err is not None:
@@ -374,7 +381,10 @@ def list_public_categories():
     if limit_err is not None:
         return limit_err
 
-    parsed, err = _parse_category_query_filters(allow_branch_filter=True)
+    parsed, err = _parse_category_query_filters(
+        allow_branch_filter=True,
+        defer_branch_lookup=True,
+    )
     if err is not None:
         return err
 
@@ -401,6 +411,12 @@ def list_public_categories():
     )
     if opt_err is not None:
         return opt_err
+    if not options and parsed["branch_id"] is not None:
+        branch = db.session.get(Branch, parsed["branch_id"])
+        if branch is None:
+            return json_error("branch_not_found", "Target branch was not found.", 404)
+        if not branch.is_active:
+            return json_error("branch_inactive", "Target branch is inactive.", 400)
 
     return (
         jsonify(
@@ -437,7 +453,7 @@ def get_public_category(category_id: int):
     category = db.session.execute(
         db.select(RoomCategory)
         .join(Branch, RoomCategory.branch_id == Branch.id)
-        .options(selectinload(RoomCategory.branch))
+        .options(joinedload(RoomCategory.branch))
         .where(
             RoomCategory.id == category_id,
             RoomCategory.is_active.is_(True),
@@ -462,6 +478,7 @@ def get_public_category(category_id: int):
         check_in_at=parsed["check_in_at"],
         check_out_at=parsed["check_out_at"],
         guest_count=parsed["guest_count"],
+        prefetched_categories=[category],
     )
     if opt_err is not None:
         return opt_err
@@ -837,6 +854,34 @@ def _extract_guest_token_from_header() -> tuple[str | None, tuple | None]:
     return raw_token, None
 
 
+def _authorize_guest_booking_id(
+    booking_reference: str,
+    *,
+    verify_in_db: bool = True,
+) -> tuple[int | None, dict | None, tuple | None]:
+    raw_token, header_err = _extract_guest_token_from_header()
+    if header_err is not None:
+        return None, None, header_err
+
+    claims, token_err = verify_guest_booking_token(raw_token, booking_reference)
+    if token_err is not None:
+        return None, None, token_err
+
+    if not verify_in_db:
+        return claims["booking_id"], claims, None
+
+    booking_id = db.session.execute(
+        db.select(Booking.id).where(
+            Booking.id == claims["booking_id"],
+            Booking.booking_reference == claims["booking_reference"],
+        )
+    ).scalar_one_or_none()
+    if booking_id is None:
+        return None, None, json_error("not_found", "Booking was not found.", 404)
+
+    return booking_id, claims, None
+
+
 def _load_authorized_guest_booking(
     booking_reference: str,
 ) -> tuple[Booking | None, dict | None, tuple | None]:
@@ -851,9 +896,9 @@ def _load_authorized_guest_booking(
     booking = db.session.execute(
         db.select(Booking)
         .options(
-            selectinload(Booking.room).selectinload(Room.category),
-            selectinload(Booking.branch),
-            selectinload(Booking.customer),
+            joinedload(Booking.room).joinedload(Room.category),
+            joinedload(Booking.branch),
+            joinedload(Booking.customer),
             selectinload(Booking.payments),
         )
         .where(
@@ -1234,10 +1279,15 @@ def create_public_guest_booking():
             )
             serialized_replay = _serialize_guest_booking(replay_booking)
             db.session.rollback()
+            replay_msg = (
+                "Booking confirmed successfully."
+                if replay_booking.status in ("confirmed", "checked_in", "checked_out")
+                else "Reservation created. Complete online payment to confirm your booking."
+            )
             return (
                 jsonify(
                     {
-                        "message": "Booking confirmed successfully.",
+                        "message": replay_msg,
                         "booking": serialized_replay,
                         "guest_token": guest_token,
                         "guest_token_expires_at": expires_at.isoformat(),
@@ -1285,7 +1335,7 @@ def create_public_guest_booking():
             check_out_at=check_out_at,
             guest_count=guest_count,
             special_requests=special_requests,
-            status="confirmed",
+            status="pending",
             resolve_customer_fn=_resolve_guest_id,
             guest_snapshot=(full_name, email, phone),
             create_notification=True,
@@ -1294,6 +1344,7 @@ def create_public_guest_booking():
             request_hash=request_hash,
             compatible_request_hashes=compatible_request_hashes,
             idempotency_meta=idempotency_meta,
+            skip_initial_idempotency_check=True,
         )
     else:
         created_booking, create_err = execute_locked_booking_creation(
@@ -1306,7 +1357,7 @@ def create_public_guest_booking():
             check_out_at=check_out_at,
             guest_count=guest_count,
             special_requests=special_requests,
-            status="confirmed",
+            status="pending",
             resolve_customer_fn=_resolve_guest_id,
             guest_snapshot=(full_name, email, phone),
             create_notification=True,
@@ -1325,8 +1376,13 @@ def create_public_guest_booking():
         created_booking,
         expires_at_override=token_expires_override,
     )
+    booking_msg = (
+        "Booking confirmed successfully."
+        if created_booking.status in ("confirmed", "checked_in", "checked_out")
+        else "Reservation created. Complete online payment to confirm your booking."
+    )
     response_body = {
-        "message": "Booking confirmed successfully.",
+        "message": booking_msg,
         "booking": _serialize_guest_booking(created_booking),
         "guest_token": guest_token,
         "guest_token_expires_at": expires_at.isoformat(),
@@ -1655,8 +1711,8 @@ def submit_public_guest_feedback(booking_reference: str):
 
 @public_bp.route("/bookings/<string:booking_reference>/payments/order", methods=["POST"])
 def create_public_guest_payment_order(booking_reference: str):
-    """Create or resume a 100%-INR Razorpay order for a confirmed unpaid guest booking."""
-    booking, claims, err = _load_authorized_guest_booking(booking_reference)
+    """Create or resume a 100%-INR Razorpay order for an eligible unpaid online guest booking."""
+    booking_id, claims, err = _authorize_guest_booking_id(booking_reference, verify_in_db=False)
     if err is not None:
         return err
 
@@ -1677,7 +1733,7 @@ def create_public_guest_payment_order(booking_reference: str):
             )
 
     body, status_code, order_err = initiate_or_resume_guest_order(
-        booking_id=booking.id,
+        booking_id=booking_id,
         booking_reference=claims["booking_reference"],
         client_payload=payload,
     )
@@ -1689,7 +1745,7 @@ def create_public_guest_payment_order(booking_reference: str):
 @public_bp.route("/bookings/<string:booking_reference>/payments/verify", methods=["POST"])
 def verify_public_guest_payment(booking_reference: str):
     """Verify Razorpay Checkout signature and authoritatively confirm payment capture."""
-    booking, claims, err = _load_authorized_guest_booking(booking_reference)
+    booking_id, claims, err = _authorize_guest_booking_id(booking_reference, verify_in_db=False)
     if err is not None:
         return err
 
@@ -1708,7 +1764,7 @@ def verify_public_guest_payment(booking_reference: str):
         )
 
     body, verify_err = verify_guest_payment(
-        booking_id=booking.id,
+        booking_id=booking_id,
         booking_reference=claims["booking_reference"],
         payload=payload,
     )
@@ -1720,7 +1776,7 @@ def verify_public_guest_payment(booking_reference: str):
 @public_bp.route("/bookings/<string:booking_reference>/payments/status", methods=["GET"])
 def get_public_guest_payment_status(booking_reference: str):
     """Return authoritative booking payment status and attempt metadata for X-Guest-Token."""
-    booking, claims, err = _load_authorized_guest_booking(booking_reference)
+    booking_id, claims, err = _authorize_guest_booking_id(booking_reference, verify_in_db=False)
     if err is not None:
         return err
 
@@ -1736,7 +1792,7 @@ def get_public_guest_payment_status(booking_reference: str):
         return rec_err
 
     body, status_err = get_guest_payment_status(
-        booking_id=booking.id,
+        booking_id=booking_id,
         booking_reference=claims["booking_reference"],
         reconcile=bool(reconcile_flag),
     )

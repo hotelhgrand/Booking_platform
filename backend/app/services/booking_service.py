@@ -7,7 +7,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from flask import current_app
 from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import joinedload, selectinload
 
 import app.services.availability as avail_svc
 from app.services.notification_service import notify_booking_cancelled, notify_booking_created
@@ -222,9 +222,9 @@ def _load_booking_with_public_relations(booking_id: int) -> Booking:
     return db.session.execute(
         db.select(Booking)
         .options(
-            selectinload(Booking.room).selectinload(Room.category),
-            selectinload(Booking.branch),
-            selectinload(Booking.customer),
+            joinedload(Booking.room).joinedload(Room.category),
+            joinedload(Booking.branch),
+            joinedload(Booking.customer),
             selectinload(Booking.payments),
         )
         .where(Booking.id == booking_id)
@@ -533,6 +533,7 @@ def find_users_matching_canonical_phone(
     *,
     candidate_users: tuple[User | None, ...] = (),
     exclude_user_id: int | None = None,
+    skip_db_query: bool = False,
 ) -> list[User]:
     """Find users matching canonical_phone via phone_e164 or strict legacy exact '+' parsing.
 
@@ -540,24 +541,25 @@ def find_users_matching_canonical_phone(
     """
     matches_by_id: dict[int, User] = {}
 
-    canonical_stmt = db.select(User).where(User.phone_e164 == canonical_phone)
-    if exclude_user_id is not None:
-        canonical_stmt = canonical_stmt.where(User.id != exclude_user_id)
-    for user in db.session.execute(canonical_stmt).scalars().all():
-        matches_by_id[user.id] = user
-
-    exact_candidates = build_legacy_exact_phone_candidates(canonical_phone)
-    if exact_candidates:
-        legacy_stmt = db.select(User).where(
-            or_(User.phone_e164.is_(None), User.phone_e164 == ""),
-            User.phone.in_(exact_candidates),
-        )
+    if not skip_db_query:
+        canonical_stmt = db.select(User).where(User.phone_e164 == canonical_phone)
         if exclude_user_id is not None:
-            legacy_stmt = legacy_stmt.where(User.id != exclude_user_id)
-        for user in db.session.execute(legacy_stmt).scalars().all():
-            parsed_legacy, reason = parse_legacy_phone_strict(user.phone, default_region=None)
-            if reason == "ok" and parsed_legacy == canonical_phone:
-                matches_by_id[user.id] = user
+            canonical_stmt = canonical_stmt.where(User.id != exclude_user_id)
+        for user in db.session.execute(canonical_stmt).scalars().all():
+            matches_by_id[user.id] = user
+
+        exact_candidates = build_legacy_exact_phone_candidates(canonical_phone)
+        if exact_candidates:
+            legacy_stmt = db.select(User).where(
+                or_(User.phone_e164.is_(None), User.phone_e164 == ""),
+                User.phone.in_(exact_candidates),
+            )
+            if exclude_user_id is not None:
+                legacy_stmt = legacy_stmt.where(User.id != exclude_user_id)
+            for user in db.session.execute(legacy_stmt).scalars().all():
+                parsed_legacy, reason = parse_legacy_phone_strict(user.phone, default_region=None)
+                if reason == "ok" and parsed_legacy == canonical_phone:
+                    matches_by_id[user.id] = user
 
     for extra_user in candidate_users:
         if extra_user is None or (exclude_user_id is not None and extra_user.id == exclude_user_id):
@@ -604,16 +606,35 @@ def resolve_or_create_guest_customer(
     if phone_err is not None or canonical_phone is None:
         return None, json_error("validation_error", phone_err or "Please provide a valid phone number.", 400)
 
-    email_matches = (
+    exact_candidates = build_legacy_exact_phone_candidates(canonical_phone)
+    contact_clauses = [
+        db.func.lower(db.func.trim(User.email)) == normalized_email,
+        User.phone_e164 == canonical_phone,
+    ]
+    if exact_candidates:
+        contact_clauses.append(
+            db.and_(
+                or_(User.phone_e164.is_(None), User.phone_e164 == ""),
+                User.phone.in_(exact_candidates),
+            )
+        )
+    candidate_rows = (
         db.session.execute(
             db.select(User)
-            .where(db.func.lower(db.func.trim(User.email)) == normalized_email)
+            .where(or_(*contact_clauses))
             .order_by(User.id.asc())
         )
         .scalars()
         .all()
     )
-    phone_matches = find_users_matching_canonical_phone(canonical_phone)
+    email_matches = [
+        u for u in candidate_rows if normalize_email(u.email or "") == normalized_email
+    ]
+    phone_matches = find_users_matching_canonical_phone(
+        canonical_phone,
+        candidate_users=tuple(candidate_rows),
+        skip_db_query=True,
+    )
 
     all_matched: list[User] = []
     seen_ids: set[int] = set()
@@ -886,7 +907,11 @@ def _persist_locked_booking_attempt(
                 if existing_notif is None:
                     notification = build_confirmed_booking_notification(booking, room)
                     db.session.add(notification)
-            else:
+            elif not (
+                booking.booking_source == "online"
+                and booking.status == "pending"
+                and booking.guest_name is not None
+            ):
                 notify_booking_created(booking, room)
 
         if idempotency_key is not None and request_hash is not None:
@@ -908,8 +933,9 @@ def _persist_locked_booking_attempt(
                 db.session.rollback()
                 return None, hook_err, False
 
+        created_booking_id = booking.id
         db.session.commit()
-        return _load_booking_with_public_relations(booking.id), None, False
+        return _load_booking_with_public_relations(created_booking_id), None, False
     except ValueError:
         db.session.rollback()
         current_app.logger.warning("Validation error creating public booking")
@@ -1134,26 +1160,28 @@ def execute_locked_category_booking_creation(
     compatible_request_hashes: tuple[str, ...] = (),
     idempotency_meta: dict | None = None,
     post_flush_fn=None,
+    skip_initial_idempotency_check: bool = False,
 ) -> tuple[Booking | None, tuple | None]:
     """Automatically allocate one physical room from branch+category under single-room locking."""
     lock_fn = lock_room_fn or avail_svc.lock_room_for_update
 
     try:
-        db.session.rollback()
-        if idempotency_key is not None and request_hash is not None:
-            replay_booking, replay_exp, replay_err = resolve_public_booking_idempotency_replay(
-                idempotency_key,
-                request_hash,
-                compatible_request_hashes=compatible_request_hashes,
-                release_transaction_before_load=True,
-            )
-            if replay_err is not None:
-                return None, replay_err
-            if replay_booking is not None:
-                if idempotency_meta is not None:
-                    idempotency_meta["idempotent_replay"] = True
-                    idempotency_meta["token_expires_at"] = replay_exp
-                return replay_booking, None
+        if not skip_initial_idempotency_check:
+            db.session.rollback()
+            if idempotency_key is not None and request_hash is not None:
+                replay_booking, replay_exp, replay_err = resolve_public_booking_idempotency_replay(
+                    idempotency_key,
+                    request_hash,
+                    compatible_request_hashes=compatible_request_hashes,
+                    release_transaction_before_load=True,
+                )
+                if replay_err is not None:
+                    return None, replay_err
+                if replay_booking is not None:
+                    if idempotency_meta is not None:
+                        idempotency_meta["idempotent_replay"] = True
+                        idempotency_meta["token_expires_at"] = replay_exp
+                    return replay_booking, None
 
         branch = db.session.get(Branch, branch_id)
         if branch is None:
@@ -1175,11 +1203,21 @@ def execute_locked_category_booking_creation(
             db.session.rollback()
             return None, json_error("category_inactive", "Target room category is inactive.", 400)
 
-        candidate_ids = avail_svc.find_category_allocation_candidate_ids(
+        free_candidate_ids = avail_svc.find_free_category_candidate_ids(
             branch.id,
             category.id,
+            check_in_at,
+            check_out_at,
             is_ac=is_ac,
         )
+        if free_candidate_ids:
+            candidate_ids = free_candidate_ids
+        else:
+            candidate_ids = avail_svc.find_category_allocation_candidate_ids(
+                branch.id,
+                category.id,
+                is_ac=is_ac,
+            )
         cat_rate = (
             category.base_hourly_rate if booking_type == "hourly" else category.base_full_day_rate
         )
@@ -1218,13 +1256,13 @@ def execute_locked_category_booking_creation(
     last_pricing_err = None
     last_validation_err = None
 
-    for cid in candidate_ids:
+    for candidate_idx, cid in enumerate(candidate_ids):
         for attempt in range(3):
             try:
                 db.session.rollback()
                 room = lock_fn(cid)
 
-                if attempt == 0 and idempotency_key is not None and request_hash is not None:
+                if candidate_idx == 0 and attempt == 0 and idempotency_key is not None and request_hash is not None:
                     replay_booking, replay_exp, replay_err = resolve_public_booking_idempotency_replay(
                         idempotency_key,
                         request_hash,
@@ -1253,12 +1291,14 @@ def execute_locked_category_booking_creation(
                     db.session.rollback()
                     break
 
+                prefetched_rules = avail_svc.prefetch_branch_pricing_rules([room.branch_id])
                 pricing_result, pricing_err = avail_svc.resolve_room_booking_pricing(
                     booking_type,
                     check_in_at,
                     check_out_at,
                     room,
                     guest_count=guest_count,
+                    prefetched_pricing_rules=prefetched_rules,
                 )
                 if pricing_err is not None:
                     err_payload = pricing_err[0].get_json(silent=True) or {}
@@ -1610,13 +1650,31 @@ def _normalize_utc(dt: datetime) -> datetime:
     return dt.astimezone(timezone.utc)
 
 
+def unpaid_auto_cancel_status_clause():
+    """Match bookings subject to 30-minute unpaid check-in grace expiry."""
+    return db.or_(
+        Booking.status == "confirmed",
+        db.and_(
+            Booking.status == "pending",
+            Booking.booking_source == "online",
+        ),
+    )
+
+
+def _is_unpaid_auto_cancel_eligible_status(booking: Booking | None) -> bool:
+    return booking is not None and (
+        booking.status == "confirmed"
+        or (booking.status == "pending" and booking.booking_source == "online")
+    )
+
+
 def cancel_expired_unpaid_bookings(
     *,
     grace_minutes: int | None = None,
     reference_time: datetime | None = None,
     dry_run: bool = False,
 ) -> dict:
-    """Automatically cancel confirmed bookings that remain completely unpaid past check-in grace.
+    """Automatically cancel unpaid online/confirmed bookings that exceeded check-in grace.
 
     Acquires locks in strict Room -> Booking -> Payment order per candidate so concurrent
     workers, desk check-ins, or payment completions serialize safely without double-processing.
@@ -1641,7 +1699,7 @@ def cancel_expired_unpaid_bookings(
     candidates = db.session.execute(
         db.select(Booking.id, Booking.room_id)
         .where(
-            Booking.status == "confirmed",
+            unpaid_auto_cancel_status_clause(),
             Booking.check_in_at <= cutoff_utc,
         )
         .order_by(Booking.id.asc())
@@ -1658,7 +1716,7 @@ def cancel_expired_unpaid_bookings(
         try:
             db.session.rollback()
             _, booking = avail_svc.lock_room_and_booking(candidate_id, candidate_room_id)
-            if booking is None or booking.status != "confirmed":
+            if not _is_unpaid_auto_cancel_eligible_status(booking):
                 skipped_state_count += 1
                 db.session.rollback()
                 continue
@@ -1727,7 +1785,7 @@ def cancel_expired_unpaid_bookings(
 
 
 def sweep_expired_unpaid_bookings_safely() -> None:
-    """Lazily run 30-minute unpaid expiry sweep when overdue confirmed bookings exist."""
+    """Lazily run 30-minute unpaid expiry sweep when overdue unpaid bookings exist."""
     try:
         resolved_grace = get_unpaid_booking_grace_minutes()
         cutoff_utc = datetime.now(timezone.utc) - timedelta(minutes=resolved_grace)
@@ -1735,15 +1793,15 @@ def sweep_expired_unpaid_bookings_safely() -> None:
             db.session.execute(
                 db.select(Booking.id)
                 .where(
-                    Booking.status == "confirmed",
+                    unpaid_auto_cancel_status_clause(),
                     Booking.check_in_at <= cutoff_utc,
                 )
                 .limit(1)
             ).scalar_one_or_none()
             is not None
         )
-        db.session.rollback()
         if has_candidate:
+            db.session.rollback()
             cancel_expired_unpaid_bookings(grace_minutes=resolved_grace)
     except SQLAlchemyError:
         db.session.rollback()

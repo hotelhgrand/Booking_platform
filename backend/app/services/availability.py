@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 from sqlalchemy import func
-from sqlalchemy.orm import contains_eager, selectinload
+from sqlalchemy.orm import contains_eager, joinedload, selectinload
 
 from app.auth.decorators import _error_response as json_error
 from app.extensions import db
@@ -457,14 +457,18 @@ def validate_room_and_category_bookable(room: Room | None) -> tuple | None:
 
 
 def lock_room_for_update(room_id: int) -> Room | None:
-    """Acquire a FOR UPDATE row lock on Room using a current read."""
-    return db.session.execute(
+    """Acquire a FOR UPDATE row lock on Room using a single-query current read."""
+    stmt = (
         db.select(Room)
-        .options(selectinload(Room.category), selectinload(Room.branch))
+        .options(joinedload(Room.category), joinedload(Room.branch))
         .where(Room.id == room_id)
-        .with_for_update()
         .execution_options(populate_existing=True)
-    ).scalar_one_or_none()
+    )
+    if db.engine.dialect.name == "postgresql":
+        stmt = stmt.with_for_update(of=Room)
+    else:
+        stmt = stmt.with_for_update()
+    return db.session.execute(stmt).scalar_one_or_none()
 
 
 def lock_room_and_booking(
@@ -491,6 +495,18 @@ def lock_room_and_booking(
     return room, booking
 
 
+def blocking_booking_clause():
+    """Match slot-reserving bookings: confirmed, checked_in, or unpaid online guest checkout holds."""
+    return db.or_(
+        Booking.status.in_(BLOCKING_BOOKING_STATUSES),
+        db.and_(
+            Booking.status == "pending",
+            Booking.booking_source == "online",
+            Booking.guest_name.isnot(None),
+        ),
+    )
+
+
 def has_overlapping_blocking_booking(
     room_id: int,
     check_in_at: datetime,
@@ -499,7 +515,7 @@ def has_overlapping_blocking_booking(
     exclude_booking_id: int | None = None,
     lock_rows: bool = False,
 ) -> bool:
-    """Check if confirmed or checked_in bookings overlap [check_in_at, check_out_at).
+    """Check if confirmed, checked_in, or pending online bookings overlap [check_in_at, check_out_at).
 
     Writes serialize per room via ``lock_room_for_update(room_id)`` after ending any
     prior read transaction. Range-level ``FOR UPDATE`` is intentionally avoided so
@@ -508,7 +524,7 @@ def has_overlapping_blocking_booking(
     """
     stmt = db.select(Booking.id).where(
         Booking.room_id == room_id,
-        Booking.status.in_(BLOCKING_BOOKING_STATUSES),
+        blocking_booking_clause(),
         Booking.check_in_at < check_out_at,
         Booking.check_out_at > check_in_at,
     )
@@ -588,7 +604,14 @@ def validate_room_booking_consistency(
 
     upcoming_stmt = db.select(Booking.id).where(
         Booking.room_id == room_id,
-        Booking.status == "confirmed",
+        db.or_(
+            Booking.status == "confirmed",
+            db.and_(
+                Booking.status == "pending",
+                Booking.booking_source == "online",
+                Booking.guest_name.isnot(None),
+            ),
+        ),
         Booking.check_out_at > utcnow(),
     )
     has_upcoming_confirmed = (
@@ -628,7 +651,7 @@ def find_available_rooms(
     """Query all bookable rooms without overlapping blocking bookings in [check_in_at, check_out_at)."""
     overlap_conditions = [
         Booking.room_id == Room.id,
-        Booking.status.in_(BLOCKING_BOOKING_STATUSES),
+        blocking_booking_clause(),
         Booking.check_in_at < check_out_at,
         Booking.check_out_at > check_in_at,
     ]
@@ -747,6 +770,39 @@ def find_category_allocation_candidate_ids(
     return list(db.session.execute(stmt).scalars().all())
 
 
+def find_free_category_candidate_ids(
+    branch_id: int,
+    category_id: int,
+    check_in_at: datetime,
+    check_out_at: datetime,
+    *,
+    is_ac: bool | None = None,
+) -> list[int]:
+    """Pre-filter active, status='available' rooms with no blocking overlap in one query."""
+    overlap_exists = db.exists(
+        db.select(Booking.id).where(
+            Booking.room_id == Room.id,
+            blocking_booking_clause(),
+            Booking.check_in_at < check_out_at,
+            Booking.check_out_at > check_in_at,
+        )
+    )
+    stmt = (
+        db.select(Room.id)
+        .where(
+            Room.branch_id == branch_id,
+            Room.category_id == category_id,
+            Room.is_active.is_(True),
+            Room.status == "available",
+            ~overlap_exists,
+        )
+        .order_by(Room.id.asc())
+    )
+    if is_ac is not None:
+        stmt = stmt.where(Room.is_ac == is_ac)
+    return list(db.session.execute(stmt).scalars().all())
+
+
 def _select_positive_rate(values: list[Decimal | None]) -> Decimal | None:
     """Return the lowest strictly positive quantized Decimal rate, or None if unconfigured."""
     positives = [
@@ -768,6 +824,7 @@ def find_public_category_options(
     check_in_at: datetime | None = None,
     check_out_at: datetime | None = None,
     guest_count: int | None = None,
+    prefetched_categories: list[RoomCategory] | None = None,
 ) -> tuple[list[dict], tuple | None]:
     """Aggregate public branch-and-category booking options without exposing physical room numbers."""
     if booking_type not in BOOKING_TYPES:
@@ -809,22 +866,25 @@ def find_public_category_options(
                 )
             duration_units = delta // timedelta(days=1)
 
-    cat_stmt = (
-        db.select(RoomCategory)
-        .join(Branch, RoomCategory.branch_id == Branch.id)
-        .options(selectinload(RoomCategory.branch))
-        .where(
-            Branch.is_active.is_(True),
-            RoomCategory.is_active.is_(True),
+    if prefetched_categories is not None:
+        categories = list(prefetched_categories)
+    else:
+        cat_stmt = (
+            db.select(RoomCategory)
+            .join(Branch, RoomCategory.branch_id == Branch.id)
+            .options(joinedload(RoomCategory.branch))
+            .where(
+                Branch.is_active.is_(True),
+                RoomCategory.is_active.is_(True),
+            )
+            .order_by(Branch.id.asc(), RoomCategory.id.asc())
         )
-        .order_by(Branch.id.asc(), RoomCategory.id.asc())
-    )
-    if branch_id is not None:
-        cat_stmt = cat_stmt.where(RoomCategory.branch_id == branch_id)
-    if category_id is not None:
-        cat_stmt = cat_stmt.where(RoomCategory.id == category_id)
+        if branch_id is not None:
+            cat_stmt = cat_stmt.where(RoomCategory.branch_id == branch_id)
+        if category_id is not None:
+            cat_stmt = cat_stmt.where(RoomCategory.id == category_id)
 
-    categories = db.session.execute(cat_stmt).scalars().all()
+        categories = db.session.execute(cat_stmt).scalars().all()
     if not categories:
         return [], None
 
@@ -852,7 +912,7 @@ def find_public_category_options(
             db.select(Booking.room_id)
             .where(
                 Booking.room_id.in_(room_ids),
-                Booking.status.in_(BLOCKING_BOOKING_STATUSES),
+                blocking_booking_clause(),
                 Booking.check_in_at < check_out_at,
                 Booking.check_out_at > check_in_at,
             )

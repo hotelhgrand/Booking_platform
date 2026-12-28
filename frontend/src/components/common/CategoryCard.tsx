@@ -1,5 +1,5 @@
 import { ArrowRight, Camera, Clock, MapPin, Snowflake, Users, Wind } from "lucide-react";
-import type { BookingType, PublicCategoryOption } from "../../types/api";
+import type { BookingType, PublicBranch, PublicCategoryOption } from "../../types/api";
 import {
   getConfiguredCategoryRateForBookingType,
   isCategoryOptionInPackageMode,
@@ -17,6 +17,9 @@ export interface CategoryCardProps {
   checkInLocal?: string;
   checkOutLocal?: string;
   guestCountInput?: string;
+  categoryOptions?: PublicCategoryOption[];
+  preloadedBranch?: PublicBranch | null;
+  backTo?: string;
 }
 
 export function CategoryCard({
@@ -26,6 +29,9 @@ export function CategoryCard({
   checkInLocal,
   checkOutLocal,
   guestCountInput,
+  categoryOptions,
+  preloadedBranch = null,
+  backTo,
 }: CategoryCardProps) {
   const branch = option.branch;
   const isPackageMode = isCategoryOptionInPackageMode(option);
@@ -50,6 +56,24 @@ export function CategoryCard({
         }
       : {}),
   });
+  const detailLinkState = {
+    ...(backTo ? { backTo } : {}),
+    preloadedOption: option,
+    ...(categoryOptions && categoryOptions.length > 0
+      ? { preloadedOptions: categoryOptions }
+      : {}),
+    preloadedCategory: {
+      id: option.category_id,
+      branch_id: option.branch_id,
+      name: option.name,
+      description: option.description,
+      max_occupancy: option.max_occupancy,
+      min_booking_hours: option.min_booking_hours,
+      base_hourly_rate: option.hourly_rate,
+      base_full_day_rate: option.full_day_rate,
+      branch: preloadedBranch ?? null,
+    },
+  };
 
   const canBookNow =
     hasConfiguredPrice &&
@@ -247,6 +271,7 @@ export function CategoryCard({
           {canBookNow ? (
             <ButtonLink
               to={targetUrl}
+              state={detailLinkState}
               variant="gold"
               size="sm"
               aria-label={`Book Now: ${option.name}${option.ac_label ? ` ${option.ac_label}` : ""}`}

@@ -137,7 +137,7 @@ export function BranchesPage() {
             ) : (
               <div className="grid grid-2">
                 {filteredBranches.map((branch) => (
-                  <BranchCard key={branch.id} branch={branch} />
+                  <BranchCard key={branch.id} branch={branch} allBranches={branches} />
                 ))}
               </div>
             )}

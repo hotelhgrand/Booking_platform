@@ -1421,6 +1421,21 @@ test("confirm, edit, cancel, and no-show lifecycle helpers enforce backend statu
     ) ?? "",
     /authorized branch scope/i
   );
+
+  // Unpaid online pending booking cannot be manually confirmed by staff until Razorpay payment completes
+  const unpaidOnlinePending = makeExtendableBooking({
+    booking_source: "online",
+    status: "pending",
+    guest_name: "Sai Patel",
+    payment_status: "unpaid",
+    paid_amount: 0,
+    outstanding_balance: 1500,
+  });
+  assert.equal(canConfirmBooking(unpaidOnlinePending, OWNER_UNSCOPED), false);
+  assert.match(
+    getConfirmBookingBlockReason(unpaidOnlinePending, OWNER_UNSCOPED) ?? "",
+    /Razorpay payment verification/i
+  );
 });
 
 test("customer search, walk-in customer validation, and booking search helpers never accept or emit passwords", () => {

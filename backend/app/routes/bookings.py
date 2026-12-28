@@ -1243,6 +1243,23 @@ def confirm_booking(booking_id: int):
                 409,
             )
 
+        if booking.booking_source == "online" and booking.guest_name is not None:
+            payments = lock_booking_payments_for_update(booking.id)
+            booking_total, paid_amount, _, outstanding_balance = compute_booking_balance(
+                booking, payments
+            )
+            if (
+                booking_total <= ZERO_MONEY
+                or paid_amount <= ZERO_MONEY
+                or outstanding_balance > ZERO_MONEY
+            ):
+                db.session.rollback()
+                return json_error(
+                    "payment_required_before_confirmation",
+                    "Online bookings require verified full online payment before confirmation.",
+                    409,
+                )
+
         available, avail_err = is_room_available(
             room,
             booking.check_in_at,

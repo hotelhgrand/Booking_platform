@@ -1219,4 +1219,84 @@ test("Stage 5B.2C.4C.2 approved retry policy: unlimited until check_in_at + 30m,
   assert.match(pausedHtml, /No payment has been charged/);
   assert.equal(pausedHtml.includes("Pay Now"), false);
   assert.match(pausedHtml, /View Booking Summary/);
+
+  // 5) Unpaid pending online booking never shows "Confirmed" on Payment page
+  const pendingOnlineHtml = renderPaymentView({
+    booking: buildBooking({ status: "pending", booking_source: "online", payment_status: "unpaid" }),
+    paymentStatus: buildPaymentStatus({ booking_status: "pending", payment_status: "unpaid" }),
+  });
+  assert.match(pendingOnlineHtml, /Pending Payment/);
+  assert.match(pendingOnlineHtml, /Payment: Payment Required/);
+  assert.match(pendingOnlineHtml, /Pay Now/);
+  assert.equal(pendingOnlineHtml.includes(">Confirmed<"), false);
+});
+
+test("Verified payment fast path synthesizes confirmation status without extra status round-trip", async () => {
+  let statusFetchCalls = 0;
+  let capturedVerified: GuestPaymentStatusResponse | unknown = null;
+  let updatedStatus: GuestPaymentStatusResponse | null = null;
+  const inFlightRef = { current: false };
+
+  const ok = await executeGuestPaymentCheckout({
+    inFlightRef,
+    bookingReference: "HGR-PAY77",
+    guestToken: "tok-77",
+    createOrderFn: async () => buildCreateOrderResponse(),
+    openCheckoutFn: async ({ onSuccess }) => {
+      onSuccess({
+        razorpay_order_id: "order_Rzp001",
+        razorpay_payment_id: "pay_FastPath77",
+        razorpay_signature: "sig_fast_77",
+      });
+    },
+    verifyPaymentFn: async () => ({
+      message: "Payment verified and booking settled successfully.",
+      booking_reference: "HGR-PAY77",
+      booking_status: "confirmed",
+      payment_status: "paid",
+      booking_total: 1200.5,
+      paid_amount: 1200.5,
+      outstanding_balance: 0,
+      late_payment_review: false,
+      attempt: buildAttempt({
+        attempt_status: "succeeded",
+        gateway_method: "upi",
+        gateway_payment_id: "pay_FastPath77",
+        payment_id: 301,
+      }),
+      payment_id: 301,
+      verified_receipt: {
+        receipt_reference: "HGR-RCP-HGR-PAY77-000301",
+        payment_id: 301,
+        booking_reference: "HGR-PAY77",
+        transaction_id: "pay_FastPath77",
+        payment_date: "2026-12-28T10:00:00+00:00",
+        payment_date_ist: "28 Dec 2026, 03:30 PM IST",
+        payment_method: "upi",
+        amount_paid: 1200.5,
+        currency: "INR",
+        payment_status: "paid",
+      },
+    }),
+    fetchStatusFn: async () => {
+      statusFetchCalls += 1;
+      return buildPaymentStatus({ payment_status: "paid" });
+    },
+    onPhaseChange: () => {},
+    onNoticeChange: () => {},
+    onErrorChange: () => {},
+    onStatusUpdated: (st) => {
+      updatedStatus = st;
+    },
+    onVerifiedPaid: (res) => {
+      capturedVerified = res;
+    },
+  });
+
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(ok, true);
+  assert.equal(statusFetchCalls, 0);
+  assert.ok(updatedStatus !== null);
+  assert.equal((updatedStatus as GuestPaymentStatusResponse).verified_receipt?.transaction_id, "pay_FastPath77");
+  assert.equal((capturedVerified as GuestPaymentStatusResponse).payment_status, "paid");
 });

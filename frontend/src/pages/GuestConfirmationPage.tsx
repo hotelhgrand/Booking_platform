@@ -56,6 +56,7 @@ import {
 interface ConfirmationRouteState {
   booking?: GuestBooking;
   paymentStatus?: GuestPaymentStatusResponse;
+  verifiedFromPayment?: boolean;
   tokenSaved?: boolean;
   tokenRetainedInMemory?: boolean;
 }
@@ -103,6 +104,8 @@ export interface ExecuteGuestConfirmationLoadOptions {
   onLoadingChange: (loading: boolean) => void;
   onLoadErrorChange: (error: string | null) => void;
   onTokenMissingChange: (missing: boolean) => void;
+  silentBackground?: boolean;
+  reconcileStatus?: boolean;
 }
 
 export async function executeGuestConfirmationLoad({
@@ -117,6 +120,8 @@ export async function executeGuestConfirmationLoad({
   onLoadingChange,
   onLoadErrorChange,
   onTokenMissingChange,
+  silentBackground = false,
+  reconcileStatus = true,
 }: ExecuteGuestConfirmationLoadOptions): Promise<GuestBooking | null> {
   abortRef.current?.abort();
 
@@ -131,9 +136,11 @@ export async function executeGuestConfirmationLoad({
 
   const tokenRecord = getTokenFn(bookingReference);
   if (!tokenRecord?.token) {
-    onBookingChange(null);
-    onPaymentStatusChange?.(null);
-    onTokenMissingChange(true);
+    if (!silentBackground) {
+      onBookingChange(null);
+      onPaymentStatusChange?.(null);
+      onTokenMissingChange(true);
+    }
     onLoadErrorChange(null);
     onLoadingChange(false);
     return null;
@@ -144,40 +151,32 @@ export async function executeGuestConfirmationLoad({
   const reqId = ++requestIdRef.current;
 
   onTokenMissingChange(false);
-  onLoadingChange(true);
+  if (!silentBackground) {
+    onLoadingChange(true);
+  }
   onLoadErrorChange(null);
 
   try {
-    const freshBooking = await fetchBookingFn(
+    const bookingPromise = fetchBookingFn(
       bookingReference,
       tokenRecord.token,
       controller.signal
     );
+    const paymentStatusPromise = fetchPaymentStatusFn(
+      bookingReference,
+      tokenRecord.token,
+      { reconcile: reconcileStatus, signal: controller.signal }
+    ).catch(() => null);
+
+    const freshBooking = await bookingPromise;
     if (controller.signal.aborted || requestIdRef.current !== reqId) {
       return null;
     }
 
-    let resolvedPaymentStatus: GuestPaymentStatusResponse | null = null;
-    if (freshBooking.booking_source === "online") {
-      try {
-        resolvedPaymentStatus = await fetchPaymentStatusFn(
-          bookingReference,
-          tokenRecord.token,
-          { reconcile: true, signal: controller.signal }
-        );
-      } catch (payErr) {
-        if (
-          controller.signal.aborted ||
-          requestIdRef.current !== reqId ||
-          (payErr instanceof DOMException && payErr.name === "AbortError")
-        ) {
-          return null;
-        }
-        resolvedPaymentStatus = null;
-      }
-      if (controller.signal.aborted || requestIdRef.current !== reqId) {
-        return null;
-      }
+    const resolvedPaymentStatus =
+      freshBooking.booking_source === "online" ? await paymentStatusPromise : null;
+    if (controller.signal.aborted || requestIdRef.current !== reqId) {
+      return null;
     }
 
     const authoritativeBooking: GuestBooking = resolvedPaymentStatus
@@ -203,10 +202,12 @@ export async function executeGuestConfirmationLoad({
     ) {
       return null;
     }
-    onBookingChange(null);
-    onLoadErrorChange(
-      formatGuestBookingApiError(err, "Could not verify authoritative booking confirmation.")
-    );
+    if (!silentBackground) {
+      onBookingChange(null);
+      onLoadErrorChange(
+        formatGuestBookingApiError(err, "Could not verify authoritative booking confirmation.")
+      );
+    }
     return null;
   } finally {
     if (!controller.signal.aborted && requestIdRef.current === reqId) {
@@ -245,6 +246,25 @@ function getConfirmationBannerMeta(
   }
 
   switch (booking.status) {
+    case "pending":
+      if (isOnlineBooking && effectivePaymentStatus !== "paid") {
+        return {
+          bannerClass: "avail-banner avail-banner-warning",
+          role: "status" as const,
+          icon: <CreditCard size={20} aria-hidden="true" />,
+          title: "Payment Required to Complete Booking",
+          message: `Thank you, ${guestName}. Reservation ${booking.booking_reference} still requires full online payment of ${formatInr(effectiveOutstanding)} before final confirmation.`,
+          reason: null,
+        };
+      }
+      return {
+        bannerClass: "avail-banner avail-banner-warning",
+        role: "status" as const,
+        icon: <Clock size={20} aria-hidden="true" />,
+        title: "Reservation Pending",
+        message: `Reservation ${booking.booking_reference} is currently pending confirmation with ${branchName}.`,
+        reason: null,
+      };
     case "confirmed":
       if (isOnlineBooking && effectivePaymentStatus !== "paid") {
         return {
@@ -319,7 +339,6 @@ function getConfirmationBannerMeta(
         message: `Reservation ${booking.booking_reference} was marked as a no-show and is no longer active. Please contact ${branchName} if you need assistance.`,
         reason: booking.cancellation_reason?.trim() || null,
       };
-    case "pending":
     default:
       return {
         bannerClass: "avail-banner avail-banner-warning",
@@ -433,10 +452,21 @@ export function GuestConfirmationPageView({
   );
   const needsOnlinePayment =
     resolvedBooking.booking_source === "online" &&
-    resolvedBooking.status === "confirmed" &&
+    (resolvedBooking.status === "pending" || resolvedBooking.status === "confirmed") &&
     effectivePaymentStatus !== "paid" &&
     !isLatePaymentReview &&
     effectiveOutstanding > 0;
+  const isUnpaidOnlineHold =
+    resolvedBooking.booking_source === "online" &&
+    effectivePaymentStatus !== "paid" &&
+    resolvedBooking.status !== "cancelled" &&
+    resolvedBooking.status !== "no_show";
+  const displayBookingStatusLabel = isUnpaidOnlineHold
+    ? "Pending Payment"
+    : getBookingStatusLabel(resolvedBooking.status);
+  const displayBookingStatusBadgeClass = isUnpaidOnlineHold
+    ? "badge-warning"
+    : getBookingStatusBadgeClass(resolvedBooking.status);
   const latestPaidMethod =
     paymentStatus?.latest_attempt?.attempt_status === "succeeded"
       ? paymentStatus.latest_attempt.gateway_method
@@ -486,8 +516,8 @@ export function GuestConfirmationPageView({
                 <div className="booking-ref-value">{resolvedBooking.booking_reference}</div>
               </div>
               <div className="detail-badges-row">
-                <span className={`badge ${getBookingStatusBadgeClass(resolvedBooking.status)}`}>
-                  {getBookingStatusLabel(resolvedBooking.status)}
+                <span className={`badge ${displayBookingStatusBadgeClass}`}>
+                  {displayBookingStatusLabel}
                 </span>
                 {resolvedBooking.booking_source === "online" ? (
                   <span
@@ -914,12 +944,19 @@ export function GuestConfirmationPage() {
   const routeState = (location.state as ConfirmationRouteState | null) ?? null;
   const routeStateMatchesBooking =
     routeState?.booking?.booking_reference?.toUpperCase() === bookingReference;
+  const canHydrateInstantVerified = Boolean(
+    routeStateMatchesBooking &&
+      routeState?.verifiedFromPayment &&
+      routeState?.booking?.payment_status === "paid"
+  );
 
-  const [booking, setBooking] = useState<GuestBooking | null>(null);
+  const [booking, setBooking] = useState<GuestBooking | null>(
+    canHydrateInstantVerified ? (routeState?.booking ?? null) : null
+  );
   const [paymentStatus, setPaymentStatus] = useState<GuestPaymentStatusResponse | null>(
     routeStateMatchesBooking ? (routeState?.paymentStatus ?? null) : null
   );
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!canHydrateInstantVerified);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [tokenMissing, setTokenMissing] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -954,9 +991,9 @@ export function GuestConfirmationPage() {
   useEffect(() => {
     activeRequestIdRef.current += 1;
     loadAbortRef.current?.abort();
-    setBooking(null);
-    setPaymentStatus(null);
-    setLoading(true);
+    setBooking(canHydrateInstantVerified ? (routeState?.booking ?? null) : null);
+    setPaymentStatus(routeStateMatchesBooking ? (routeState?.paymentStatus ?? null) : null);
+    setLoading(!canHydrateInstantVerified);
     setLoadError(null);
     setTokenMissing(false);
   }, [bookingReference]);
@@ -971,8 +1008,10 @@ export function GuestConfirmationPage() {
       onLoadingChange: setLoading,
       onLoadErrorChange: setLoadError,
       onTokenMissingChange: setTokenMissing,
+      silentBackground: canHydrateInstantVerified && reloadNonce === 0,
+      reconcileStatus: !canHydrateInstantVerified,
     });
-  }, [bookingReference]);
+  }, [bookingReference, canHydrateInstantVerified, reloadNonce]);
 
   useEffect(() => {
     void loadConfirmationState();

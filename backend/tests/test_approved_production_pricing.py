@@ -956,7 +956,27 @@ class TestApprovedProductionPricing(unittest.TestCase):
         self.assertEqual(upd_booking["total_amount"], 599.0)
         self.assertEqual(upd_booking["extra_person_fee_total"], 300.0)
 
-        # 4. Normal arrival/departure lifecycle actions still work while PATCH /extend fails explicitly
+        # 4. Normal arrival/departure lifecycle actions still work (once paid & confirmed) while PATCH /extend fails explicitly
+        self.assertEqual(
+            self.client.post(
+                "/api/payments",
+                headers=self._auth_headers(self.manager),
+                json={
+                    "booking_id": b0["id"],
+                    "amount": 599.0,
+                    "payment_method": "upi",
+                    "status": "completed",
+                },
+            ).status_code,
+            201,
+        )
+        self.assertEqual(
+            self.client.patch(
+                f"/api/bookings/{b0['id']}/confirm",
+                headers=self._auth_headers(self.manager),
+            ).status_code,
+            200,
+        )
         ci_res = self.client.patch(
             f"/api/bookings/{b0['id']}/check-in",
             headers=self._auth_headers(self.manager),

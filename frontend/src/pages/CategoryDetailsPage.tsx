@@ -57,6 +57,7 @@ import { useHotelMedia } from "../context/MediaContext";
 export interface CategoryAvailabilityCardProps {
   categoryId: number;
   categoryName: string;
+  categoryDetail?: PublicCategoryDetail;
   variants: PublicCategoryOption[];
   selectedOption: PublicCategoryOption;
   onSelectAc: (isAc: boolean | null) => void;
@@ -82,6 +83,7 @@ export interface CategoryAvailabilityCardProps {
 export function CategoryAvailabilityCard({
   categoryId,
   categoryName,
+  categoryDetail,
   variants,
   selectedOption,
   onSelectAc,
@@ -433,6 +435,8 @@ export function CategoryAvailabilityCard({
                       checkOutLocal: computedCheckOutLocal,
                       guestCountInput: guestCount,
                     },
+                    preloadedCategory: categoryDetail,
+                    preloadedOption: verifiedOption,
                   })}
                   variant="gold"
                   size="sm"
@@ -653,6 +657,43 @@ export function CategoryDetailsPage() {
     });
   }, [checkInLocal]);
 
+  const preloadedDetail = useMemo(() => {
+    if (parsedCategoryId === null) {
+      return null;
+    }
+    const matchingOptions = (
+      routeState?.preloadedOptions ??
+      (routeState?.preloadedOption ? [routeState.preloadedOption] : [])
+    ).filter((opt) => opt.category_id === parsedCategoryId);
+    const matchingCategory =
+      routeState?.preloadedCategory && routeState.preloadedCategory.id === parsedCategoryId
+        ? routeState.preloadedCategory
+        : matchingOptions[0]
+          ? {
+              id: matchingOptions[0].category_id,
+              branch_id: matchingOptions[0].branch_id,
+              name: matchingOptions[0].name,
+              description: matchingOptions[0].description,
+              max_occupancy: matchingOptions[0].max_occupancy,
+              min_booking_hours: matchingOptions[0].min_booking_hours,
+              base_hourly_rate: matchingOptions[0].hourly_rate,
+              base_full_day_rate: matchingOptions[0].full_day_rate,
+              branch: null,
+            }
+          : null;
+    if (!matchingCategory || matchingOptions.length === 0) {
+      return null;
+    }
+    return {
+      category: matchingCategory,
+      booking_type: bookingType,
+      check_in_at: null,
+      check_out_at: null,
+      availability_checked: false,
+      variants: matchingOptions,
+    };
+  }, [bookingType, parsedCategoryId, routeState]);
+
   const {
     data: detail,
     loading,
@@ -665,7 +706,8 @@ export function CategoryDetailsPage() {
       }
       return fetchPublicCategoryDetail(parsedCategoryId, undefined, signal);
     },
-    [parsedCategoryId]
+    [parsedCategoryId],
+    { initialData: preloadedDetail }
   );
 
   const variants = detail?.variants ?? [];
@@ -976,6 +1018,7 @@ export function CategoryDetailsPage() {
             <CategoryAvailabilityCard
               categoryId={category.id}
               categoryName={category.name}
+              categoryDetail={category}
               variants={variants}
               selectedOption={selectedOption}
               onSelectAc={handleSelectAc}

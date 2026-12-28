@@ -62,7 +62,7 @@ export function BookingLookupPage() {
       const refEncoded = encodeURIComponent(resp.booking.booking_reference);
       const needsPayment =
         resp.booking.booking_source === "online" &&
-        resp.booking.status === "confirmed" &&
+        (resp.booking.status === "pending" || resp.booking.status === "confirmed") &&
         resp.booking.payment_status !== "paid" &&
         resp.booking.outstanding_balance > 0;
 

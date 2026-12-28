@@ -400,12 +400,24 @@ test("Confirmation page handles confirmed, cancelled, checked_in, checked_out, n
   assert.match(noShowHtml, /No-Show/);
   assert.equal(noShowHtml.includes("Reservation Reference &amp; Arrival Details"), false);
 
-  const pendingHtml = renderConfirmationView({
+  const pendingStaffHtml = renderConfirmationView({
     booking: buildBooking({
       status: "pending",
+      booking_source: "walk_in",
     }),
   });
-  assert.match(pendingHtml, /Reservation Pending/);
+  assert.match(pendingStaffHtml, /Reservation Pending/);
+
+  const pendingOnlineHtml = renderConfirmationView({
+    booking: buildBooking({
+      status: "pending",
+      booking_source: "online",
+      payment_status: "unpaid",
+    }),
+  });
+  assert.match(pendingOnlineHtml, /Payment Required to Complete Booking/);
+  assert.match(pendingOnlineHtml, /Pending Payment/);
+  assert.match(pendingOnlineHtml, /Complete Payment/);
 });
 
 test("Confirmation page handles missing reference, missing guest token, loading state, and error states without stale data leaks", async () => {

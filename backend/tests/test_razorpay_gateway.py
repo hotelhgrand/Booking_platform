@@ -1297,7 +1297,7 @@ class TestRazorpayGatewayIntegration(unittest.TestCase):
         ).get_json()["notifications"]
         self.assertEqual(
             {item["notification_type"] for item in owner_notifs},
-            {"guest_booking_confirmed", "booking_cancelled", "late_payment_after_cancellation"},
+            {"booking_cancelled", "late_payment_after_cancellation"},
         )
 
         # Manual staff refund resolves late_payment_review cleanly
@@ -2755,7 +2755,7 @@ class TestRazorpayGatewayIntegration(unittest.TestCase):
         cancel_res = cancel_expired_unpaid_bookings(reference_time=datetime.now(timezone.utc))
         self.assertEqual(cancel_res["cancelled_count"], 0)
         bk_row_after = db.session.get(Booking, booking["id"])
-        self.assertEqual(bk_row_after.status, "confirmed")
+        self.assertEqual(bk_row_after.status, "pending")
 
     # ------------------------------------------------------------------
     # 7. Unmatched Webhook Crash & Retry Recovery (Phase 1.1)
@@ -3474,6 +3474,203 @@ class TestRazorpayGatewayIntegration(unittest.TestCase):
             self.assertEqual(ord_resp.get_json()["error"], "gateway_configuration_error")
         finally:
             self.app.config["RAZORPAY_PROVIDER"] = orig_provider
+
+    def test_online_booking_pending_until_verified_payment_and_retry_recovery(self):
+        state = {"orders": 0, "fail_mode": True}
+
+        def router(req, timeout=10):
+            url = req.full_url
+            if req.method == "POST" and url.endswith("/orders"):
+                state["orders"] += 1
+                body = json.loads(req.data.decode("utf-8"))
+                oid = f"order_Lifecycle_{state['orders']}"
+                return FakeHTTPResponse(
+                    {
+                        "id": oid,
+                        "entity": "order",
+                        "amount": 120050,
+                        "currency": "INR",
+                        "receipt": body["receipt"],
+                        "status": "created",
+                        "notes": body["notes"],
+                    }
+                )
+            if "/payments/" in url:
+                pid = url.rsplit("/", 1)[-1]
+                if state["fail_mode"]:
+                    return FakeHTTPResponse(
+                        {
+                            "id": pid,
+                            "entity": "payment",
+                            "amount": 120050,
+                            "currency": "INR",
+                            "status": "failed",
+                            "captured": False,
+                            "order_id": "order_Lifecycle_1",
+                            "method": "upi",
+                            "error_code": "BAD_REQUEST_ERROR",
+                            "error_description": "Bank declined transaction",
+                            "created_at": 1790002000,
+                        }
+                    )
+                return FakeHTTPResponse(
+                    {
+                        "id": pid,
+                        "entity": "payment",
+                        "amount": 120050,
+                        "currency": "INR",
+                        "status": "captured",
+                        "captured": True,
+                        "order_id": "order_Lifecycle_2",
+                        "method": "upi",
+                        "created_at": 1790002100,
+                    }
+                )
+            raise AssertionError(f"Unexpected gateway call: {req.method} {url}")
+
+        self._setup_mock_adapter(router)
+        booking, tok = self._create_online_booking()
+        ref = booking["booking_reference"]
+        bid = booking["id"]
+
+        # 1. Immediately after public booking creation: pending + unpaid + 0 notifications + locked actions
+        self.assertEqual(booking["status"], "pending")
+        self.assertEqual(booking["payment_status"], "unpaid")
+        self.assertEqual(booking["paid_amount"], 0.0)
+        self.assertEqual(booking["outstanding_balance"], 1200.5)
+        self.assertEqual(DashboardNotification.query.filter_by(booking_id=bid).count(), 0)
+
+        self.assertEqual(
+            self.client.patch(
+                f"/api/bookings/{bid}/confirm", headers=self._auth(self.mgr_vns_tok)
+            ).status_code,
+            409,
+        )
+        self.assertEqual(
+            self.client.patch(
+                f"/api/bookings/{bid}/check-in", headers=self._auth(self.mgr_vns_tok)
+            ).status_code,
+            409,
+        )
+        self.assertEqual(
+            self.client.get(
+                f"/api/public/bookings/{ref}/documents/pdf?doc=receipt",
+                headers={"X-Guest-Token": tok},
+            ).status_code,
+            409,
+        )
+
+        # Overlapping booking on same single-room category blocked while payment pending
+        ci = datetime.fromisoformat(booking["check_in_at"])
+        co = datetime.fromisoformat(booking["check_out_at"])
+        dup_slot = self.client.post(
+            "/api/public/bookings",
+            json={
+                "branch_id": self.branch_vns_id,
+                "category_id": self.cat_vns.id,
+                "is_ac": True,
+                "booking_type": "hourly",
+                "check_in_at": ci.isoformat(),
+                "check_out_at": co.isoformat(),
+                "guest_count": 2,
+                "full_name": "Competing Guest",
+                "email": "competing@example.com",
+                "phone": "+919876544444",
+            },
+        )
+        self.assertEqual(dup_slot.status_code, 409)
+
+        # 2. Failed payment attempt leaves booking pending + unpaid (never confirmed!)
+        ord1 = self.client.post(
+            f"/api/public/bookings/{ref}/payments/order",
+            headers={"X-Guest-Token": tok},
+        )
+        self.assertEqual(ord1.status_code, 201)
+        sig1 = _razorpay_checkout_sig(self.KEY_SECRET, "order_Lifecycle_1", "pay_LifecycleFail1")
+        fail_verify = self.client.post(
+            f"/api/public/bookings/{ref}/payments/verify",
+            headers={"X-Guest-Token": tok},
+            json={
+                "razorpay_order_id": "order_Lifecycle_1",
+                "razorpay_payment_id": "pay_LifecycleFail1",
+                "razorpay_signature": sig1,
+                "attempt_reference": ord1.get_json()["attempt"]["attempt_reference"],
+            },
+        )
+        self.assertEqual(fail_verify.status_code, 409)
+        self.assertEqual(db.session.get(Booking, bid).status, "pending")
+        self.assertEqual(
+            DashboardNotification.query.filter_by(
+                booking_id=bid, notification_type="guest_booking_confirmed"
+            ).count(),
+            0,
+        )
+
+        # 3. Retry payment succeeds -> verify transitions pending -> confirmed + unlocks PDF + emits notifications
+        state["fail_mode"] = False
+        ord2 = self.client.post(
+            f"/api/public/bookings/{ref}/payments/order",
+            headers={"X-Guest-Token": tok},
+        )
+        self.assertEqual(ord2.status_code, 201)
+        att2_ref = ord2.get_json()["attempt"]["attempt_reference"]
+        sig2 = _razorpay_checkout_sig(self.KEY_SECRET, "order_Lifecycle_2", "pay_LifecycleOk2")
+        ok_verify = self.client.post(
+            f"/api/public/bookings/{ref}/payments/verify",
+            headers={"X-Guest-Token": tok},
+            json={
+                "razorpay_order_id": "order_Lifecycle_2",
+                "razorpay_payment_id": "pay_LifecycleOk2",
+                "razorpay_signature": sig2,
+                "attempt_reference": att2_ref,
+            },
+        )
+        self.assertEqual(ok_verify.status_code, 200)
+        ok_body = ok_verify.get_json()
+        self.assertEqual(ok_body["booking_status"], "confirmed")
+        self.assertEqual(ok_body["payment_status"], "paid")
+        self.assertEqual(ok_body["booking_total"], 1200.5)
+        self.assertEqual(ok_body["paid_amount"], 1200.5)
+        self.assertEqual(ok_body["outstanding_balance"], 0.0)
+        self.assertIsNotNone(ok_body["verified_receipt"])
+        self.assertEqual(ok_body["verified_receipt"]["transaction_id"], "pay_LifecycleOk2")
+        self.assertEqual(ok_body["verified_receipt"]["payment_id"], ok_body["payment_id"])
+
+        # Duplicate verify + webhook replay stay idempotent
+        dup_verify = self.client.post(
+            f"/api/public/bookings/{ref}/payments/verify",
+            headers={"X-Guest-Token": tok},
+            json={
+                "razorpay_order_id": "order_Lifecycle_2",
+                "razorpay_payment_id": "pay_LifecycleOk2",
+                "razorpay_signature": sig2,
+                "attempt_reference": att2_ref,
+            },
+        )
+        self.assertEqual(dup_verify.status_code, 200)
+        dup_body = dup_verify.get_json()
+        self.assertEqual(dup_body["verified_receipt"]["payment_id"], ok_body["payment_id"])
+
+        self.assertEqual(Payment.query.filter_by(booking_id=bid).count(), 1)
+        self.assertEqual(
+            DashboardNotification.query.filter_by(
+                booking_id=bid, notification_type="guest_booking_confirmed"
+            ).count(),
+            1,
+        )
+        self.assertEqual(
+            DashboardNotification.query.filter_by(
+                booking_id=bid, notification_type="payment_succeeded"
+            ).count(),
+            1,
+        )
+        self.assertEqual(
+            self.client.get(
+                f"/api/public/bookings/{ref}/documents/pdf?doc=combined",
+                headers={"X-Guest-Token": tok},
+            ).status_code,
+            200,
+        )
 
 
 if __name__ == "__main__":

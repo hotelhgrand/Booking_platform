@@ -246,7 +246,7 @@ class TestGuestBookingsAndNotifications(unittest.TestCase):
         self.assertEqual(resp.status_code, 201)
         data = resp.get_json()
         booking = data["booking"]
-        self.assertEqual(booking["status"], "confirmed")
+        self.assertEqual(booking["status"], "pending")
         self.assertEqual(booking["booking_source"], "online")
         self.assertEqual(booking["booking_type"], "hourly")
         self.assertEqual(booking["duration_units"], 3)
@@ -324,16 +324,16 @@ class TestGuestBookingsAndNotifications(unittest.TestCase):
         )
         self.assertEqual(non_overlap_resp.status_code, 201)
         second_bk = non_overlap_resp.get_json()["booking"]
-        self.assertEqual(second_bk["status"], "confirmed")
+        self.assertEqual(second_bk["status"], "pending")
         self.assertEqual(second_bk["duration_units"], 2)
         self.assertEqual(second_bk["total_amount"], 1500.0)
 
-        # Two notifications exist (one per confirmed online booking)
+        # Unpaid online bookings create zero confirmed-booking notifications until payment is verified
         self.assertEqual(
             db.session.execute(
                 db.select(db.func.count()).select_from(DashboardNotification)
             ).scalar_one(),
-            2,
+            0,
         )
 
     def test_guest_booking_validation_room_branch_pricing_and_source_boundaries(self):
@@ -682,10 +682,10 @@ class TestGuestBookingsAndNotifications(unittest.TestCase):
             ).scalar_one_or_none()
         )
 
-        # 3. Transaction rollback test: failure during notification build rolls back booking + customer
+        # 3. Transaction rollback test: failure during booking persistence rolls back booking + customer
         with patch(
-            "app.services.booking_service.build_confirmed_booking_notification",
-            side_effect=SQLAlchemyError("Simulated DB notification write failure"),
+            "app.services.booking_service.generate_booking_reference",
+            side_effect=SQLAlchemyError("Simulated DB booking persistence failure"),
         ):
             fail_resp = self.client.post(
                 "/api/public/bookings",
@@ -716,7 +716,7 @@ class TestGuestBookingsAndNotifications(unittest.TestCase):
             db.session.execute(
                 db.select(db.func.count()).select_from(DashboardNotification)
             ).scalar_one(),
-            1,  # only First Guest
+            0,  # unpaid pending online holds emit zero confirmed notifications until paid
         )
 
         # 4. Offline walk-in creation and public guest creation conflict identically on overlapping confirmed slots
@@ -935,7 +935,7 @@ class TestGuestBookingsAndNotifications(unittest.TestCase):
         self.assertEqual(lbn_res.status_code, 201)
         lbn_ref = lbn_res.get_json()["booking"]["booking_reference"]
 
-        # Staff pending booking creation creates zero confirmed-guest notifications
+        # Unpaid online bookings + staff pending booking create zero confirmed-guest notifications yet
         pending_res = self.client.post(
             "/api/bookings",
             headers=self._auth(self.hyd_tok),
@@ -949,6 +949,48 @@ class TestGuestBookingsAndNotifications(unittest.TestCase):
             },
         )
         self.assertEqual(pending_res.status_code, 201)
+
+        hyd_before_pay = self.client.get("/api/notifications", headers=self._auth(self.hyd_tok)).get_json()
+        self.assertEqual(hyd_before_pay["unread_count"], 1)  # only walk_in booking_created
+
+        # Verify payment capture on both online bookings to trigger guest_booking_confirmed + payment_succeeded
+        from app.models import PaymentAttempt
+        from app.services.online_payment_service import _apply_verified_capture_locked
+        from app.services.payment_gateway import GatewayPaymentResult
+
+        for res_obj in (hyd_res, lbn_res):
+            bk_data = res_obj.get_json()["booking"]
+            bk_row = db.session.get(Booking, bk_data["id"])
+            att = PaymentAttempt(
+                booking_id=bk_row.id,
+                attempt_reference=f"HGR-ATT-NOTIF-{bk_row.id}",
+                provider="razorpay",
+                idempotency_key=f"idem-notif-{bk_row.id}",
+                amount_paise=int(round(float(bk_row.total_amount) * 100)),
+                currency="INR",
+                gateway_order_id=f"order_notif_{bk_row.id}",
+                attempt_status="pending",
+                reconciliation_status="not_needed",
+                active_slot_booking_id=bk_row.id,
+            )
+            db.session.add(att)
+            db.session.flush()
+            _apply_verified_capture_locked(
+                booking=bk_row,
+                existing_payments=[],
+                attempt=att,
+                gw_payment=GatewayPaymentResult(
+                    provider="razorpay",
+                    gateway_payment_id=f"pay_notif_{bk_row.id}",
+                    gateway_order_id=f"order_notif_{bk_row.id}",
+                    amount_paise=att.amount_paise,
+                    currency="INR",
+                    status="captured",
+                    captured=True,
+                    method="upi",
+                ),
+            )
+        db.session.commit()
 
         # Unauthenticated & customer denied across notification endpoints
         self.assertEqual(self.client.get("/api/notifications").status_code, 401)
@@ -964,12 +1006,12 @@ class TestGuestBookingsAndNotifications(unittest.TestCase):
             403,
         )
 
-        # HYD manager sees only HYD notifications (1 guest_booking_confirmed + 1 booking_created = 2 unread)
+        # HYD manager sees only HYD notifications (1 guest_booking_confirmed + 1 payment_succeeded + 1 booking_created = 3 unread)
         hyd_list = self.client.get("/api/notifications", headers=self._auth(self.hyd_tok))
         self.assertEqual(hyd_list.status_code, 200)
         hyd_data = hyd_list.get_json()
-        self.assertEqual(hyd_data["unread_count"], 2)
-        self.assertEqual(len(hyd_data["notifications"]), 2)
+        self.assertEqual(hyd_data["unread_count"], 3)
+        self.assertEqual(len(hyd_data["notifications"]), 3)
         hyd_guest_notifs = [
             n for n in hyd_data["notifications"] if n["notification_type"] == "guest_booking_confirmed"
         ]
@@ -977,6 +1019,9 @@ class TestGuestBookingsAndNotifications(unittest.TestCase):
         hyd_notif = hyd_guest_notifs[0]
         hyd_staff_notif = next(
             n for n in hyd_data["notifications"] if n["notification_type"] == "booking_created"
+        )
+        hyd_pay_notif = next(
+            n for n in hyd_data["notifications"] if n["notification_type"] == "payment_succeeded"
         )
         self.assertEqual(hyd_notif["branch_id"], self.branch_hyd.id)
         self.assertEqual(hyd_notif["booking"]["booking_reference"], hyd_ref)
@@ -1000,16 +1045,19 @@ class TestGuestBookingsAndNotifications(unittest.TestCase):
             403,
         )
 
-        # Owner sees both branches (unread_count=3) and can filter by branch_id
+        # Owner sees both branches (unread_count=5) and can filter by branch_id
         owner_all = self.client.get("/api/notifications", headers=self._auth(self.owner_tok))
         self.assertEqual(owner_all.status_code, 200)
         owner_data = owner_all.get_json()
-        self.assertEqual(owner_data["unread_count"], 3)
-        self.assertEqual(len(owner_data["notifications"]), 3)
-        self.assertEqual(owner_data["pagination"]["total"], 3)
+        self.assertEqual(owner_data["unread_count"], 5)
+        self.assertEqual(len(owner_data["notifications"]), 5)
+        self.assertEqual(owner_data["pagination"]["total"], 5)
 
         lbn_notif = next(
-            n for n in owner_data["notifications"] if n["branch_id"] == self.branch_lbn.id
+            n
+            for n in owner_data["notifications"]
+            if n["branch_id"] == self.branch_lbn.id
+            and n["notification_type"] == "guest_booking_confirmed"
         )
         self.assertEqual(lbn_notif["booking"]["booking_reference"], lbn_ref)
 
@@ -1051,6 +1099,11 @@ class TestGuestBookingsAndNotifications(unittest.TestCase):
             headers=self._auth(self.hyd_tok),
         )
         self.assertEqual(mark_staff_ok.status_code, 200)
+        mark_pay_ok = self.client.patch(
+            f"/api/notifications/{hyd_pay_notif['id']}/read",
+            headers=self._auth(self.hyd_tok),
+        )
+        self.assertEqual(mark_pay_ok.status_code, 200)
 
         hyd_unread = self.client.get(
             "/api/notifications/unread-count",
@@ -1063,18 +1116,21 @@ class TestGuestBookingsAndNotifications(unittest.TestCase):
             "/api/notifications/unread-count",
             headers=self._auth(self.owner_tok),
         )
-        self.assertEqual(owner_unread.get_json()["unread_count"], 1)
+        self.assertEqual(owner_unread.get_json()["unread_count"], 2)
 
-        # Owner filters unread only across all branches -> returns only LBN notification
+        # Owner filters unread only across all branches -> returns only LBN notifications
         owner_unread_list = self.client.get(
             "/api/notifications?is_read=false",
             headers=self._auth(self.owner_tok),
         )
         self.assertEqual(owner_unread_list.status_code, 200)
-        self.assertEqual(len(owner_unread_list.get_json()["notifications"]), 1)
+        self.assertEqual(len(owner_unread_list.get_json()["notifications"]), 2)
         self.assertEqual(
-            owner_unread_list.get_json()["notifications"][0]["booking"]["booking_reference"],
-            lbn_ref,
+            {
+                n["booking"]["booking_reference"]
+                for n in owner_unread_list.get_json()["notifications"]
+            },
+            {lbn_ref},
         )
 
     def test_real_threaded_sqlite_concurrent_booking_requests(self):
@@ -1191,7 +1247,7 @@ class TestGuestBookingsAndNotifications(unittest.TestCase):
                     db.session.execute(
                         db.select(db.func.count()).select_from(DashboardNotification)
                     ).scalar_one(),
-                    1,
+                    0,
                 )
                 db.session.remove()
                 db.engine.dispose()
@@ -1384,10 +1440,47 @@ class TestGuestBookingsAndNotifications(unittest.TestCase):
         self.assertEqual(fd_resp.status_code, 201)
         fd_bk = fd_resp.get_json()["booking"]
         self.assertEqual(fd_bk["booking_type"], "full_day")
-        self.assertEqual(fd_bk["status"], "confirmed")
+        self.assertEqual(fd_bk["status"], "pending")
         self.assertEqual(fd_bk["duration_units"], 2)
         self.assertEqual(fd_bk["unit_rate"], 5200.0)
         self.assertEqual(fd_bk["total_amount"], 10400.0)
+
+        # Verify payment capture for fd_bk so guest_booking_confirmed notification is emitted
+        from app.models import PaymentAttempt
+        from app.services.online_payment_service import _apply_verified_capture_locked
+        from app.services.payment_gateway import GatewayPaymentResult
+
+        fd_row = db.session.get(Booking, fd_bk["id"])
+        fd_att = PaymentAttempt(
+            booking_id=fd_row.id,
+            attempt_reference=f"HGR-ATT-FD-{fd_row.id}",
+            provider="razorpay",
+            idempotency_key=f"idem-fd-{fd_row.id}",
+            amount_paise=1040000,
+            currency="INR",
+            gateway_order_id=f"order_fd_{fd_row.id}",
+            attempt_status="pending",
+            reconciliation_status="not_needed",
+            active_slot_booking_id=fd_row.id,
+        )
+        db.session.add(fd_att)
+        db.session.flush()
+        _apply_verified_capture_locked(
+            booking=fd_row,
+            existing_payments=[],
+            attempt=fd_att,
+            gw_payment=GatewayPaymentResult(
+                provider="razorpay",
+                gateway_payment_id=f"pay_fd_{fd_row.id}",
+                gateway_order_id=f"order_fd_{fd_row.id}",
+                amount_paise=1040000,
+                currency="INR",
+                status="captured",
+                captured=True,
+                method="upi",
+            ),
+        )
+        db.session.commit()
 
         # Duplicate notification for same booking_id is blocked at DB constraint level
         from sqlalchemy.exc import IntegrityError
@@ -1429,12 +1522,15 @@ class TestGuestBookingsAndNotifications(unittest.TestCase):
         )
         self.assertEqual(lbn_filtered.status_code, 200)
         lbn_items = lbn_filtered.get_json()["notifications"]
-        self.assertEqual(len(lbn_items), 1)
-        self.assertEqual(lbn_items[0]["branch_id"], self.branch_lbn.id)
+        self.assertEqual(len(lbn_items), 2)  # payment_succeeded + guest_booking_confirmed
+        lbn_conf_notif = next(
+            item for item in lbn_items if item["notification_type"] == "guest_booking_confirmed"
+        )
+        self.assertEqual(lbn_conf_notif["branch_id"], self.branch_lbn.id)
 
         # Owner marks LBN branch's notification as read
         owner_mark = self.client.patch(
-            f"/api/notifications/{lbn_items[0]['id']}/read",
+            f"/api/notifications/{lbn_conf_notif['id']}/read",
             headers=self._auth(self.owner_tok),
         )
         self.assertEqual(owner_mark.status_code, 200)
@@ -1586,7 +1682,7 @@ class TestGuestBookingsAndNotifications(unittest.TestCase):
             reference_time=ci_ist + timedelta(minutes=29, seconds=59)
         )
         self.assertEqual(before_grace["cancelled_count"], 0)
-        self.assertEqual(db.session.get(Booking, unpaid_id).status, "confirmed")
+        self.assertEqual(db.session.get(Booking, unpaid_id).status, "pending")
 
         # Simulate payment completing right before grace sweep executes for paid_before_sweep scenario:
         # At exact boundary (10:30:00 IST): unpaid_id and cleaning_bk_id cancel; partial_id and full_paid_id skip
@@ -1602,8 +1698,8 @@ class TestGuestBookingsAndNotifications(unittest.TestCase):
 
         self.assertEqual(db.session.get(Booking, unpaid_id).status, "cancelled")
         self.assertEqual(db.session.get(Booking, cleaning_bk_id).status, "cancelled")
-        self.assertEqual(db.session.get(Booking, partial_id).status, "confirmed")
-        self.assertEqual(db.session.get(Booking, full_paid_id).status, "confirmed")
+        self.assertEqual(db.session.get(Booking, partial_id).status, "pending")
+        self.assertEqual(db.session.get(Booking, full_paid_id).status, "pending")
 
         # Room operational status is preserved cleanly ('maintenance' stays 'maintenance')
         db.session.refresh(cleaning_unpaid_room)
@@ -1626,6 +1722,34 @@ class TestGuestBookingsAndNotifications(unittest.TestCase):
         self.assertEqual(rebook_res.status_code, 201)
 
         rep_id = rebook_res.get_json()["booking"]["id"]
+        # Unpaid online booking cannot be checked in until paid & confirmed
+        self.assertEqual(
+            self.client.patch(
+                f"/api/bookings/{rep_id}/check-in",
+                headers=self._auth(self.hyd_tok),
+            ).status_code,
+            409,
+        )
+        self.assertEqual(
+            self.client.post(
+                "/api/payments",
+                headers=self._auth(self.hyd_tok),
+                json={
+                    "booking_id": rep_id,
+                    "amount": 2250,
+                    "payment_method": "upi",
+                    "status": "completed",
+                },
+            ).status_code,
+            201,
+        )
+        self.assertEqual(
+            self.client.patch(
+                f"/api/bookings/{rep_id}/confirm",
+                headers=self._auth(self.hyd_tok),
+            ).status_code,
+            200,
+        )
         self.assertEqual(
             self.client.patch(
                 f"/api/bookings/{rep_id}/check-in",
@@ -1691,7 +1815,7 @@ class TestGuestBookingsAndNotifications(unittest.TestCase):
                 reference_time=ci_ist + timedelta(minutes=30)
             )
         self.assertEqual(race_sweep["cancelled_count"], 0)
-        self.assertEqual(db.session.get(Booking, late_pay_bk_id).status, "confirmed")
+        self.assertEqual(db.session.get(Booking, late_pay_bk_id).status, "pending")
 
         # Repeated execution is idempotent (checked-in and paid bookings remain untouched)
         repeat_run = cancel_expired_unpaid_bookings(
@@ -2137,7 +2261,7 @@ class TestGuestBookingsAndNotifications(unittest.TestCase):
                 },
             )
             self.assertEqual(exact_now_resp.status_code, 201)
-            self.assertEqual(exact_now_resp.get_json()["booking"]["status"], "confirmed")
+            self.assertEqual(exact_now_resp.get_json()["booking"]["status"], "pending")
 
             # 6) Offset-aware future same-day timestamp (+15 min, non-overlapping slot) succeeds
             future_est = (fixed_now + timedelta(hours=3)).astimezone(est)
@@ -2156,9 +2280,9 @@ class TestGuestBookingsAndNotifications(unittest.TestCase):
                 },
             )
             self.assertEqual(future_resp.status_code, 201)
-            self.assertEqual(future_resp.get_json()["booking"]["status"], "confirmed")
+            self.assertEqual(future_resp.get_json()["booking"]["status"], "pending")
             self.assertEqual(db.session.query(Booking).count(), 2)
-            self.assertEqual(db.session.query(DashboardNotification).count(), 2)
+            self.assertEqual(db.session.query(DashboardNotification).count(), 0)
 
             # 7) Staff offline booking route remains unaffected
             staff_past = self.client.post(
@@ -2385,7 +2509,7 @@ class TestGuestBookingsAndNotifications(unittest.TestCase):
         )
         self.assertEqual(
             db.session.query(DashboardNotification).filter_by(booking_id=booking_id).count(),
-            1,
+            0,
         )
 
     def test_public_booking_idempotency_concurrency_rollback_and_restart(self):
@@ -2468,7 +2592,7 @@ class TestGuestBookingsAndNotifications(unittest.TestCase):
                 co = ci + timedelta(hours=2)
                 rollback_key = str(uuid.uuid4())
                 with patch(
-                    "app.services.booking_service.build_confirmed_booking_notification",
+                    "app.services.booking_service.compute_guest_booking_token_expiry",
                     side_effect=SQLAlchemyError("Simulated failure before commit"),
                 ):
                     rb_resp = client.post(
@@ -2594,7 +2718,7 @@ class TestGuestBookingsAndNotifications(unittest.TestCase):
 
             with app1.app_context():
                 self.assertEqual(db.session.query(Booking).count(), 2)
-                self.assertEqual(db.session.query(DashboardNotification).count(), 2)
+                self.assertEqual(db.session.query(DashboardNotification).count(), 0)
                 self.assertEqual(db.session.query(BookingIdempotencyRecord).count(), 2)
                 db.session.remove()
                 db.engine.dispose()
@@ -2926,7 +3050,7 @@ class TestGuestBookingsAndNotifications(unittest.TestCase):
             db.session.execute(
                 db.select(db.func.count()).select_from(DashboardNotification)
             ).scalar_one(),
-            1,
+            0,
         )
         self.assertEqual(
             db.session.execute(

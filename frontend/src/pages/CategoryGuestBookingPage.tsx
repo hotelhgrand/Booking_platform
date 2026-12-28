@@ -68,6 +68,7 @@ import {
   saveGuestBookingTokenWithResult,
   type GuestTokenSaveResult,
 } from "../utils/guestTokenStorage.ts";
+import { loadRazorpayCheckoutScript } from "../utils/razorpayCheckout.ts";
 import {
   formatBookingDateTime,
   formatBookingDuration,
@@ -1042,14 +1043,32 @@ export function CategoryGuestBookingPage() {
     ? `${categoryId ?? "none"}|${String(selection.isAc)}|${selection.bookingType}|${selection.checkInLocal}|${selection.checkOutLocal}|${selection.guestCountInput}`
     : `${categoryId ?? "none"}|invalid`;
 
-  const restoredDraftGuest = isRouteStateForCategory(routeState, categoryId, selection)
+  const routeMatchesCategoryAndSchedule = isRouteStateForCategory(routeState, categoryId, selection);
+  const restoredDraftGuest = routeMatchesCategoryAndSchedule
     ? sanitizeDraftGuestForm(routeState?.draftGuestForm)
     : undefined;
+  const preloadedCategory =
+    routeMatchesCategoryAndSchedule &&
+    routeState?.preloadedCategory?.id === categoryId
+      ? routeState.preloadedCategory
+      : null;
+  const preloadedOption =
+    routeMatchesCategoryAndSchedule &&
+    preloadedCategory !== null &&
+    routeState?.preloadedOption?.category_id === categoryId &&
+    routeState.preloadedOption.is_ac === selection?.isAc
+      ? routeState.preloadedOption
+      : null;
+  const hasPreloadedSelection = Boolean(preloadedCategory && preloadedOption);
 
-  const [loading, setLoading] = useState(Boolean(categoryId !== null && selection));
+  const [loading, setLoading] = useState(
+    Boolean(categoryId !== null && selection && !hasPreloadedSelection)
+  );
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [category, setCategory] = useState<PublicCategoryDetail | null>(null);
-  const [selectedOption, setSelectedOption] = useState<PublicCategoryOption | null>(null);
+  const [category, setCategory] = useState<PublicCategoryDetail | null>(preloadedCategory);
+  const [selectedOption, setSelectedOption] = useState<PublicCategoryOption | null>(
+    preloadedOption
+  );
   const [step, setStep] = useState<GuestBookingStep>("details");
   const [guestForm, setGuestForm] = useState<GuestBookingDetailsInput>(() =>
     createInitialGuestForm(restoredDraftGuest)
@@ -1098,8 +1117,9 @@ export function CategoryGuestBookingPage() {
     setSubmitError(null);
     setFieldErrors({});
     setSubmitting(false);
-    setCategory(null);
-    setSelectedOption(null);
+    setCategory(preloadedCategory);
+    setSelectedOption(preloadedOption);
+    setLoading(Boolean(categoryId !== null && selection && !hasPreloadedSelection));
     setHasEditedUncertainDetails(false);
     setIdempotencyMismatch(false);
     expectedPayloadFingerprintRef.current = null;
@@ -1151,7 +1171,9 @@ export function CategoryGuestBookingPage() {
     loadAbortRef.current?.abort();
     const controller = new AbortController();
     loadAbortRef.current = controller;
-    setLoading(true);
+    if (!hasPreloadedSelection) {
+      setLoading(true);
+    }
     setLoadError(null);
 
     try {
@@ -1175,7 +1197,9 @@ export function CategoryGuestBookingPage() {
       setSelectedOption(matched);
     } catch (err) {
       if (controller.signal.aborted || !isMountedRef.current) return;
-      setLoadError(formatGuestBookingApiError(err, "Could not load category booking details."));
+      if (!hasPreloadedSelection) {
+        setLoadError(formatGuestBookingApiError(err, "Could not load category booking details."));
+      }
     } finally {
       if (!controller.signal.aborted && isMountedRef.current) {
         setLoading(false);
@@ -1223,6 +1247,14 @@ export function CategoryGuestBookingPage() {
     setStep("review");
   };
 
+  useEffect(() => {
+    if (step === "review") {
+      void loadRazorpayCheckoutScript().catch(() => {
+        // Non-blocking warmup ahead of payment redirect.
+      });
+    }
+  }, [step]);
+
   const handleStartNewAttempt = useCallback(() => {
     if (categoryId !== null && selection) {
       removeStoredGuestCategoryBookingIdempotencyKey(categoryId, selection);
@@ -1267,6 +1299,8 @@ export function CategoryGuestBookingPage() {
             booking,
             tokenSaved: tokenSaveResult.persistedToSessionStorage,
             tokenRetainedInMemory: tokenSaveResult.retainedInMemory,
+            justCreated: booking.payment_status !== "paid",
+            autoStartCheckout: booking.payment_status !== "paid",
           },
         });
       },

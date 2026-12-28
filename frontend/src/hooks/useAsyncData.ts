@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 export interface AsyncState<T> {
   data: T | null;
@@ -7,22 +7,34 @@ export interface AsyncState<T> {
   reload: () => void;
 }
 
+export interface UseAsyncDataOptions<T> {
+  initialData?: T | null;
+}
+
 export function useAsyncData<T>(
   loader: (signal: AbortSignal) => Promise<T>,
-  deps: readonly unknown[]
+  deps: readonly unknown[],
+  options?: UseAsyncDataOptions<T>
 ): AsyncState<T> {
-  const [data, setData] = useState<T | null>(null);
-  const [loading, setLoading] = useState<boolean>(true);
+  const initialData = options?.initialData ?? null;
+  const [data, setData] = useState<T | null>(initialData);
+  const [loading, setLoading] = useState<boolean>(initialData === null);
   const [error, setError] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
+  const skipLoadingOnMountRef = useRef<boolean>(initialData !== null);
 
   const reload = useCallback(() => {
+    skipLoadingOnMountRef.current = false;
     setReloadNonce((n) => n + 1);
   }, []);
 
   useEffect(() => {
     const controller = new AbortController();
-    setLoading(true);
+    const silentInitial = skipLoadingOnMountRef.current;
+    skipLoadingOnMountRef.current = false;
+    if (!silentInitial) {
+      setLoading(true);
+    }
     setError(null);
 
     loader(controller.signal)
@@ -38,7 +50,9 @@ export function useAsyncData<T>(
         }
         const message =
           err instanceof Error ? err.message : "An unexpected error occurred while loading data.";
-        setError(message);
+        if (!silentInitial) {
+          setError(message);
+        }
         setLoading(false);
       });
 

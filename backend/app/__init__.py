@@ -2,13 +2,15 @@
 import ipaddress
 import os
 import ssl
+import time
+import weakref
 from datetime import timedelta
 from pathlib import Path
 
 from dotenv import load_dotenv
 from flask import Flask, jsonify, request
 from flask_cors import CORS
-from sqlalchemy import URL, text
+from sqlalchemy import URL, event, text
 from sqlalchemy.engine.url import make_url
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.pool import NullPool
@@ -475,6 +477,51 @@ def _build_database_engine_options(
     return options
 
 
+def _install_throttled_pool_pre_ping(engine, *, idle_seconds: float) -> None:
+    """Skip redundant network pre-ping RTTs for pooled connections checked in within idle_seconds."""
+    if idle_seconds <= 0 or engine.dialect.name == "sqlite":
+        return
+    if not getattr(engine.pool, "_pre_ping", False):
+        return
+    orig_do_ping = getattr(engine.dialect, "do_ping", None)
+    if orig_do_ping is None or getattr(engine.dialect, "_hgrand_throttled_ping", False):
+        return
+
+    recent_checkins: weakref.WeakKeyDictionary[object, float] = weakref.WeakKeyDictionary()
+
+    def _record_checkin(dbapi_connection, connection_record) -> None:
+        if dbapi_connection is None:
+            return
+        try:
+            recent_checkins[dbapi_connection] = time.monotonic()
+        except TypeError:
+            pass
+
+    def _clear_conn(dbapi_connection, connection_record, *args) -> None:
+        if dbapi_connection is None:
+            return
+        try:
+            recent_checkins.pop(dbapi_connection, None)
+        except TypeError:
+            pass
+
+    event.listen(engine, "checkin", _record_checkin)
+    event.listen(engine, "close", _clear_conn)
+    event.listen(engine, "invalidate", _clear_conn)
+
+    def _throttled_do_ping(dbapi_connection) -> bool:
+        try:
+            last_checkin = recent_checkins.get(dbapi_connection)
+        except TypeError:
+            last_checkin = None
+        if last_checkin is not None and (time.monotonic() - last_checkin) < idle_seconds:
+            return True
+        return orig_do_ping(dbapi_connection)
+
+    engine.dialect.do_ping = _throttled_do_ping
+    engine.dialect._hgrand_throttled_ping = True
+
+
 def _resolve_database_settings(
     test_config: dict | None = None,
 ) -> tuple[str, dict]:
@@ -846,6 +893,16 @@ def create_app(test_config: dict | None = None):
     db.init_app(app)
     from app import models  # noqa: F401
     migrate.init_app(app, db)
+    raw_ping_idle = app.config.get(
+        "DB_POOL_PRE_PING_IDLE_SECONDS",
+        os.getenv("DB_POOL_PRE_PING_IDLE_SECONDS", "15"),
+    )
+    try:
+        ping_idle_seconds = float(raw_ping_idle)
+    except (TypeError, ValueError):
+        ping_idle_seconds = 15.0
+    with app.app_context():
+        _install_throttled_pool_pre_ping(db.engine, idle_seconds=ping_idle_seconds)
     jwt.init_app(app)
     from app.observability import init_observability
     init_observability(app)

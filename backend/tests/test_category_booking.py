@@ -387,17 +387,16 @@ class TestCategoryBasedBooking(unittest.TestCase):
         self.assertEqual(resp1.status_code, 201)
         body1 = resp1.get_json()
         booking1_json = body1["booking"]
-        self.assertEqual(booking1_json["status"], "confirmed")
+        self.assertEqual(booking1_json["status"], "pending")
         self.assertEqual(booking1_json["booking_source"], "online")
         self.assertEqual(booking1_json["total_amount"], 1800.0)
         self.assertEqual(booking1_json["guest"]["full_name"], "Asha Kumari Rao")
         self.assertEqual(booking1_json["guest"]["phone"], "+919876543210")
         self.assertEqual(booking1_json["room_id"], self.room_a_ac_1.id)
 
-        # Notification created atomically
+        # Zero confirmed-booking notifications emitted while unpaid online booking is pending payment
         notifs = db.session.query(DashboardNotification).all()
-        self.assertEqual(len(notifs), 1)
-        self.assertEqual(notifs[0].booking_id, booking1_json["id"])
+        self.assertEqual(len(notifs), 0)
 
         # Confirmation retrieval with X-Guest-Token
         conf_resp = self.client.get(
@@ -506,7 +505,7 @@ class TestCategoryBasedBooking(unittest.TestCase):
         self.assertEqual(b2["booking"]["booking_reference"], b1["booking"]["booking_reference"])
         self.assertEqual(b2["booking"]["room_id"], b1["booking"]["room_id"])
         self.assertEqual(db.session.query(Booking).count(), 1)
-        self.assertEqual(db.session.query(DashboardNotification).count(), 1)
+        self.assertEqual(db.session.query(DashboardNotification).count(), 0)
         self.assertEqual(db.session.query(BookingIdempotencyRecord).count(), 1)
 
         # Mismatched AC choice with same key returns 409 idempotency_payload_mismatch

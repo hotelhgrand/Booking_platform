@@ -510,9 +510,13 @@ export interface VerifyGuestPaymentResponse {
   booking_reference: string;
   booking_status: BookingStatus;
   payment_status: GuestBookingPaymentStatus;
+  booking_total?: number;
+  paid_amount?: number;
+  outstanding_balance?: number;
   late_payment_review: boolean;
   attempt: GuestPaymentAttempt;
   payment_id: number;
+  verified_receipt?: VerifiedGuestPaymentReceipt | null;
 }
 
 export interface VerifiedGuestPaymentReceipt {

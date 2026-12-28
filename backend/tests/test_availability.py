@@ -862,11 +862,14 @@ class TestAvailabilityAndDoubleBookingPrevention(unittest.TestCase):
             executed_sql.append(statement)
 
         event.listen(db.engine, "before_cursor_execute", _capture_sql)
+        future_base = datetime.now(timezone.utc).replace(
+            minute=0, second=0, microsecond=0
+        ) + timedelta(days=2)
         try:
             avail_svc.has_overlapping_blocking_booking(
                 self.room_hyd_101.id,
-                datetime(2026, 12, 28, 10, 0, tzinfo=timezone.utc),
-                datetime(2026, 12, 28, 12, 0, tzinfo=timezone.utc),
+                future_base,
+                future_base + timedelta(hours=2),
                 lock_rows=True,
             )
             avail_svc.validate_room_booking_consistency(
@@ -899,7 +902,7 @@ class TestAvailabilityAndDoubleBookingPrevention(unittest.TestCase):
             call_order.append(("check_consistency", room_id, kwargs.get("lock_rows")))
             return orig_consistency(room_id, target_status, target_is_active, **kwargs)
 
-        t_in = datetime(2026, 12, 28, 10, 0, tzinfo=timezone.utc)
+        t_in = future_base
         t_out = t_in + timedelta(hours=2)
 
         with (

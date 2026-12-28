@@ -4,7 +4,7 @@ import uuid
 
 from flask import current_app
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import joinedload, selectinload
 
 from app.auth.decorators import _error_response as json_error
 from app.extensions import db
@@ -25,6 +25,7 @@ from app.services.availability import (
     lock_booking_payments_for_update,
     to_money_decimal,
 )
+from app.services.booking_service import build_confirmed_booking_notification
 from app.services.notification_service import notify_payment_failed, notify_payment_succeeded
 from app.services.payment_gateway import (
     ONLINE_PAYMENT_METHODS,
@@ -41,6 +42,7 @@ from app.services.payment_gateway import (
     is_razorpay_gateway_configured,
 )
 
+ELIGIBLE_ONLINE_PAYMENT_STATUSES = ("pending", "confirmed")
 INELIGIBLE_ONLINE_PAYMENT_STATUSES = ("cancelled", "no_show", "checked_out", "checked_in")
 ACTIVE_ATTEMPT_STATUSES = ("initiating", "pending", "reconciling")
 SETTLED_ATTEMPT_STATUSES = ("succeeded", "late_after_cancellation")
@@ -164,20 +166,79 @@ def _lock_booking_by_reference_for_update(
     booking_id: int,
     booking_reference: str,
 ) -> Booking | None:
-    return db.session.execute(
+    stmt = (
         db.select(Booking)
-        .options(
-            selectinload(Booking.room).selectinload(Room.category),
-            selectinload(Booking.branch),
-            selectinload(Booking.customer),
-        )
         .where(
             Booking.id == booking_id,
             Booking.booking_reference == booking_reference,
         )
-        .with_for_update()
         .execution_options(populate_existing=True)
-    ).scalar_one_or_none()
+    )
+    if db.engine.dialect.name == "postgresql":
+        stmt = stmt.with_for_update(of=Booking)
+    else:
+        stmt = stmt.with_for_update()
+    return db.session.execute(stmt).scalar_one_or_none()
+
+
+def _lock_booking_for_settlement(
+    booking_id: int,
+    booking_reference: str | None = None,
+) -> Booking | None:
+    """Lock Booking FOR UPDATE while eager-loading related Branch, User, and Room in one query."""
+    stmt = (
+        db.select(Booking)
+        .options(
+            joinedload(Booking.branch),
+            joinedload(Booking.customer),
+            joinedload(Booking.room).joinedload(Room.branch),
+        )
+        .where(Booking.id == booking_id)
+        .execution_options(populate_existing=True)
+    )
+    if booking_reference is not None:
+        stmt = stmt.where(Booking.booking_reference == booking_reference)
+    if db.engine.dialect.name == "postgresql":
+        stmt = stmt.with_for_update(of=Booking)
+    else:
+        stmt = stmt.with_for_update()
+    return db.session.execute(stmt).scalar_one_or_none()
+
+
+def _build_verified_payment_response(
+    *,
+    booking: Booking,
+    payments: list[Payment],
+    attempts: list[PaymentAttempt],
+    attempt: PaymentAttempt,
+    payment_id: int,
+    message: str,
+) -> dict:
+    """Build consistent verified payment payload including authoritative receipt metadata."""
+    booking_total, paid_amount, _, outstanding_balance = compute_booking_balance(
+        booking, payments
+    )
+    verified_receipt = build_verified_payment_receipt(
+        booking=booking,
+        payments=payments,
+        attempts=attempts,
+        payment_status="paid",
+        paid_amount=paid_amount,
+        late_payment_review=False,
+    )
+    return {
+        "message": message,
+        "booking_reference": booking.booking_reference,
+        "booking_status": booking.status,
+        "payment_status": "paid",
+        "booking_total": float(booking_total),
+        "paid_amount": float(paid_amount),
+        "outstanding_balance": float(outstanding_balance),
+        "late_payment_review": False,
+        "attempt": serialize_payment_attempt(attempt),
+        "payment_id": payment_id,
+        "verified_receipt": verified_receipt,
+    }
 
 
 def _lock_booking_attempts_for_update(booking_id: int) -> list[PaymentAttempt]:
@@ -240,7 +301,7 @@ def _evaluate_retry_policy(booking: Booking, attempts: list[PaymentAttempt]) -> 
     reason_code: str | None = None
     reason: str | None = None
 
-    if settled or booking.status in INELIGIBLE_ONLINE_PAYMENT_STATUSES or booking.status != "confirmed":
+    if settled or booking.status in INELIGIBLE_ONLINE_PAYMENT_STATUSES or booking.status not in ELIGIBLE_ONLINE_PAYMENT_STATUSES:
         allowed = False
         reason_code = "invalid_booking_status"
         reason = "Online payment retry is unavailable because this booking is no longer open for online payment."
@@ -378,7 +439,7 @@ def _validate_booking_payable_online(booking: Booking, payments: list[Payment]):
             403,
         )
 
-    if booking.status in INELIGIBLE_ONLINE_PAYMENT_STATUSES or booking.status != "confirmed":
+    if booking.status in INELIGIBLE_ONLINE_PAYMENT_STATUSES or booking.status not in ELIGIBLE_ONLINE_PAYMENT_STATUSES:
         return None, None, json_error(
             "invalid_booking_status",
             f"Cannot initiate online payment for a booking in status {booking.status!r}.",
@@ -480,9 +541,9 @@ def _apply_verified_capture_locked(
         )
 
     mapped_method = _map_gateway_payment_method(gw_payment.method)
-    attempt.gateway_method = mapped_method
 
     # Idempotency check by attempt.payment_id or existing transaction_reference
+    # (run before mutating attempt.gateway_method so autoflush does not emit a premature UPDATE).
     existing_payment = None
     if attempt.payment_id is not None:
         existing_payment = next(
@@ -495,6 +556,8 @@ def _apply_verified_capture_locked(
                 Payment.transaction_reference == gw_payment.gateway_payment_id
             )
         ).scalar_one_or_none()
+
+    attempt.gateway_method = mapped_method
 
     if existing_payment is not None:
         attempt.payment_id = existing_payment.id
@@ -548,7 +611,7 @@ def _apply_verified_capture_locked(
         )
         return payment, True
 
-    if booking.status != "confirmed":
+    if booking.status not in ELIGIBLE_ONLINE_PAYMENT_STATUSES:
         raise ValueError(
             f"Cannot apply captured payment to booking in status {booking.status!r}."
         )
@@ -594,8 +657,27 @@ def _apply_verified_capture_locked(
         attempt.reconciliation_status = "reconciled_existing_order"
     attempt.failure_code = None
     attempt.failure_reason_sanitized = None
+    if booking.status == "pending":
+        booking.status = "confirmed"
+
     attempt.sync_active_slot()
     notify_payment_succeeded(booking, payment)
+    if booking.booking_source == "online" and booking.status == "confirmed":
+        existing_conf_notif = db.session.execute(
+            db.select(DashboardNotification.id).where(
+                DashboardNotification.event_key == f"guest_booking_confirmed:{booking.id}"
+            )
+        ).scalar_one_or_none()
+        if existing_conf_notif is None:
+            room_obj = booking.room
+            if room_obj is None:
+                room_obj = db.session.execute(
+                    db.select(Room)
+                    .options(joinedload(Room.branch))
+                    .where(Room.id == booking.room_id)
+                ).scalar_one_or_none()
+            if room_obj is not None:
+                db.session.add(build_confirmed_booking_notification(booking, room_obj))
     return payment, False
 
 
@@ -1007,21 +1089,24 @@ def _reconcile_attempt_with_gateway(
                 gw_payment=captured_payment,
             )
             attempt.reconciliation_status = "reconciled_existing_order"
-            db.session.commit()
+            db.session.flush()
             if is_late:
+                db.session.commit()
                 return None, json_error(
                     "late_payment_after_cancellation",
                     "Payment was captured after booking cancellation. Booking remains cancelled and is flagged for staff review.",
                     409,
                 )
-            return {
+            rec_response = {
                 "message": "Payment reconciled and verified as captured.",
                 "booking_reference": booking.booking_reference,
                 "booking_status": booking.status,
                 "payment_status": "paid",
                 "reconciled": True,
                 "attempt": serialize_payment_attempt(attempt),
-            }, None
+            }
+            db.session.commit()
+            return rec_response, None
 
         if (lookup.order.status or "").lower() == "paid":
             attempt.attempt_status = "reconciling"
@@ -1146,15 +1231,17 @@ def _reconcile_attempt_with_gateway(
         attempt.failure_code = None
         attempt.failure_reason_sanitized = None
         attempt.sync_active_slot()
-        db.session.commit()
-        return _build_order_checkout_response(
+        db.session.flush()
+        resumed_body = _build_order_checkout_response(
             booking=booking,
             attempt=attempt,
             checkout_cfg=checkout_cfg,
             message="Recovered existing Razorpay order cleanly.",
             resumed=True,
             reconciled=True,
-        ), None
+        )
+        db.session.commit()
+        return resumed_body, None
 
     except ValueError as exc:
         db.session.rollback()
@@ -1243,18 +1330,15 @@ def initiate_or_resume_guest_order(
 
         if active_attempt is not None:
             if active_attempt.attempt_status == "pending" and active_attempt.gateway_order_id:
-                db.session.commit()
-                return (
-                    _build_order_checkout_response(
-                        booking=booking,
-                        attempt=active_attempt,
-                        checkout_cfg=checkout_cfg,
-                        message="Active Razorpay payment order retrieved.",
-                        resumed=True,
-                    ),
-                    200,
-                    None,
+                resumed_order_body = _build_order_checkout_response(
+                    booking=booking,
+                    attempt=active_attempt,
+                    checkout_cfg=checkout_cfg,
+                    message="Active Razorpay payment order retrieved.",
+                    resumed=True,
                 )
+                db.session.commit()
+                return resumed_order_body, 200, None
 
             if (
                 active_attempt.attempt_status == "reconciling"
@@ -1543,18 +1627,16 @@ def initiate_or_resume_guest_order(
                 )
 
             attempt.sync_active_slot()
-            db.session.commit()
-            return (
-                _build_order_checkout_response(
-                    booking=booking,
-                    attempt=attempt,
-                    checkout_cfg=checkout_cfg,
-                    message="Razorpay payment order created successfully.",
-                    resumed=False,
-                ),
-                201,
-                None,
+            db.session.flush()
+            created_order_body = _build_order_checkout_response(
+                booking=booking,
+                attempt=attempt,
+                checkout_cfg=checkout_cfg,
+                message="Razorpay payment order created successfully.",
+                resumed=False,
             )
+            db.session.commit()
+            return created_order_body, 201, None
 
     except ValueError as exc:
         db.session.rollback()
@@ -1690,16 +1772,16 @@ def verify_guest_payment(
                     409,
                 )
             linked_payment = next((p for p in payments if p.id == attempt.payment_id), None)
+            already_verified_body = _build_verified_payment_response(
+                booking=booking,
+                payments=payments,
+                attempts=attempts,
+                attempt=attempt,
+                payment_id=linked_payment.id if linked_payment else attempt.payment_id,
+                message="Payment already verified.",
+            )
             db.session.commit()
-            return {
-                "message": "Payment already verified.",
-                "booking_reference": booking.booking_reference,
-                "booking_status": booking.status,
-                "payment_status": "paid",
-                "late_payment_review": False,
-                "attempt": serialize_payment_attempt(attempt),
-                "payment_id": linked_payment.id if linked_payment else attempt.payment_id,
-            }, None
+            return already_verified_body, None
 
         if attempt.attempt_status == "late_after_cancellation":
             db.session.commit()
@@ -1749,16 +1831,16 @@ def verify_guest_payment(
                 attempt = next((a for a in attempts if a.id == attempt_id), None)
                 if attempt is not None:
                     if attempt.attempt_status == "succeeded" and attempt.payment_id is not None:
+                        timeout_already_verified = _build_verified_payment_response(
+                            booking=booking,
+                            payments=payments,
+                            attempts=attempts,
+                            attempt=attempt,
+                            payment_id=attempt.payment_id,
+                            message="Payment already verified.",
+                        )
                         db.session.commit()
-                        return {
-                            "message": "Payment already verified.",
-                            "booking_reference": booking.booking_reference,
-                            "booking_status": booking.status,
-                            "payment_status": "paid",
-                            "late_payment_review": False,
-                            "attempt": serialize_payment_attempt(attempt),
-                            "payment_id": attempt.payment_id,
-                        }, None
+                        return timeout_already_verified, None
                     if attempt.attempt_status == "late_after_cancellation":
                         db.session.commit()
                         return None, json_error(
@@ -1843,7 +1925,7 @@ def verify_guest_payment(
     # Transaction B: Short Locks (Booking -> Payment -> payment_attempts)
     # ------------------------------------------------------------------
     try:
-        booking = _lock_booking_by_reference_for_update(booking_id, booking_reference)
+        booking = _lock_booking_for_settlement(booking_id, booking_reference)
         if booking is None:
             db.session.rollback()
             return None, json_error("not_found", "Booking was not found.", 404)
@@ -1856,16 +1938,16 @@ def verify_guest_payment(
             return None, json_error("not_found", "Payment attempt was not found.", 404)
 
         if attempt.attempt_status == "succeeded" and attempt.payment_id is not None:
+            already_settled_body = _build_verified_payment_response(
+                booking=booking,
+                payments=payments,
+                attempts=attempts,
+                attempt=attempt,
+                payment_id=attempt.payment_id,
+                message="Payment already verified.",
+            )
             db.session.commit()
-            return {
-                "message": "Payment already verified.",
-                "booking_reference": booking.booking_reference,
-                "booking_status": booking.status,
-                "payment_status": "paid",
-                "late_payment_review": False,
-                "attempt": serialize_payment_attempt(attempt),
-                "payment_id": attempt.payment_id,
-            }, None
+            return already_settled_body, None
 
         if attempt.attempt_status == "late_after_cancellation":
             db.session.commit()
@@ -1914,24 +1996,28 @@ def verify_guest_payment(
             attempt=attempt,
             gw_payment=gw_payment,
         )
-        db.session.commit()
-
+        db.session.flush()
         if is_late:
+            db.session.commit()
             return None, json_error(
                 "late_payment_after_cancellation",
                 "Verified payment arrived after booking cancellation. Booking remains cancelled and is flagged for staff review.",
                 409,
             )
 
-        return {
-            "message": "Payment verified and booking settled successfully.",
-            "booking_reference": booking.booking_reference,
-            "booking_status": booking.status,
-            "payment_status": "paid",
-            "late_payment_review": False,
-            "attempt": serialize_payment_attempt(attempt),
-            "payment_id": payment.id,
-        }, None
+        all_payments = (
+            payments if any(p.id == payment.id for p in payments) else [*payments, payment]
+        )
+        verified_body = _build_verified_payment_response(
+            booking=booking,
+            payments=all_payments,
+            attempts=attempts,
+            attempt=attempt,
+            payment_id=payment.id,
+            message="Payment verified and booking settled successfully.",
+        )
+        db.session.commit()
+        return verified_body, None
 
     except ValueError as exc:
         db.session.rollback()
@@ -2230,12 +2316,7 @@ def process_razorpay_webhook(
         target_booking_id = candidate_attempt.booking_id
         target_attempt_id = candidate_attempt.id
 
-        booking = db.session.execute(
-            db.select(Booking)
-            .where(Booking.id == target_booking_id)
-            .with_for_update()
-            .execution_options(populate_existing=True)
-        ).scalar_one_or_none()
+        booking = _lock_booking_for_settlement(target_booking_id)
         if booking is None:
             db.session.rollback()
             return None, None, json_error("not_found", "Booking was not found.", 404)
@@ -2317,16 +2398,18 @@ def process_razorpay_webhook(
                 webhook_row.processing_status = "processed"
                 webhook_row.processed_at = utcnow()
                 webhook_row.processing_error_sanitized = None
+                db.session.flush()
+                captured_webhook_body = {
+                    "status": "late_payment_review" if is_late else "captured_settled",
+                    "event_id": event_data.provider_event_id,
+                    "booking_reference": booking.booking_reference,
+                    "booking_status": booking.status,
+                    "payment_id": payment.id,
+                    "attempt_status": attempt.attempt_status,
+                }
                 db.session.commit()
                 return (
-                    {
-                        "status": "late_payment_review" if is_late else "captured_settled",
-                        "event_id": event_data.provider_event_id,
-                        "booking_reference": booking.booking_reference,
-                        "booking_status": booking.status,
-                        "payment_id": payment.id,
-                        "attempt_status": attempt.attempt_status,
-                    },
+                    captured_webhook_body,
                     200,
                     None,
                 )
@@ -2334,13 +2417,15 @@ def process_razorpay_webhook(
                 webhook_row.processing_status = "dead_letter_investigation"
                 webhook_row.processing_error_sanitized = str(exc)[:300]
                 webhook_row.processed_at = utcnow()
+                db.session.flush()
+                dead_letter_body = {
+                    "status": "dead_letter_investigation",
+                    "event_id": event_data.provider_event_id,
+                    "reason": webhook_row.processing_error_sanitized,
+                }
                 db.session.commit()
                 return (
-                    {
-                        "status": "dead_letter_investigation",
-                        "event_id": event_data.provider_event_id,
-                        "reason": webhook_row.processing_error_sanitized,
-                    },
+                    dead_letter_body,
                     200,
                     None,
                 )
@@ -2354,13 +2439,15 @@ def process_razorpay_webhook(
                 webhook_row.processing_status = "processed"
                 webhook_row.processing_error_sanitized = "ignored_out_of_order_after_capture"
                 webhook_row.processed_at = utcnow()
+                db.session.flush()
+                out_of_order_body = {
+                    "status": "ignored_out_of_order",
+                    "event_id": event_data.provider_event_id,
+                    "attempt_status": attempt.attempt_status,
+                }
                 db.session.commit()
                 return (
-                    {
-                        "status": "ignored_out_of_order",
-                        "event_id": event_data.provider_event_id,
-                        "attempt_status": attempt.attempt_status,
-                    },
+                    out_of_order_body,
                     200,
                     None,
                 )
@@ -2382,13 +2469,15 @@ def process_razorpay_webhook(
             )
             webhook_row.processing_status = "processed"
             webhook_row.processed_at = utcnow()
+            db.session.flush()
+            failed_webhook_body = {
+                "status": "payment_failed_recorded",
+                "event_id": event_data.provider_event_id,
+                "attempt_status": attempt.attempt_status,
+            }
             db.session.commit()
             return (
-                {
-                    "status": "payment_failed_recorded",
-                    "event_id": event_data.provider_event_id,
-                    "attempt_status": attempt.attempt_status,
-                },
+                failed_webhook_body,
                 200,
                 None,
             )

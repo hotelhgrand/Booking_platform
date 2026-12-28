@@ -34,6 +34,7 @@ import {
   type GuestPaymentUiState,
 } from "../utils/guestPayment.ts";
 import { getGuestBookingToken } from "../utils/guestTokenStorage.ts";
+import { loadRazorpayCheckoutScript } from "../utils/razorpayCheckout.ts";
 import {
   formatBookingDateTime,
   formatBookingDuration,
@@ -46,6 +47,8 @@ interface GuestPaymentRouteState {
   booking?: GuestBooking;
   tokenSaved?: boolean;
   tokenRetainedInMemory?: boolean;
+  justCreated?: boolean;
+  autoStartCheckout?: boolean;
 }
 
 export interface GuestPaymentPageViewProps {
@@ -234,8 +237,21 @@ export function GuestPaymentPageView({
     (uiState === "unpaid" ||
       (uiState === "failed" && retryEligibility.allowed) ||
       canResumePendingOrder) &&
-    effectiveBookingStatus === "confirmed" &&
+    (effectiveBookingStatus === "pending" || effectiveBookingStatus === "confirmed") &&
     authoritativeDue > 0;
+
+  const isUnpaidOnlineHold =
+    resolvedBooking.booking_source === "online" &&
+    uiState !== "paid" &&
+    effectiveBookingStatus !== "cancelled" &&
+    effectiveBookingStatus !== "no_show";
+
+  const displayStatusLabel = isUnpaidOnlineHold
+    ? "Pending Payment"
+    : getBookingStatusLabel(effectiveBookingStatus);
+  const displayStatusBadgeClass = isUnpaidOnlineHold
+    ? "badge-warning"
+    : getBookingStatusBadgeClass(effectiveBookingStatus);
 
   const confirmationUrl = `/bookings/${encodeURIComponent(resolvedBooking.booking_reference)}/confirmation`;
 
@@ -304,8 +320,8 @@ export function GuestPaymentPageView({
                     <div className="booking-ref-value">{resolvedBooking.booking_reference}</div>
                   </div>
                   <div className="detail-badges-row">
-                    <span className={`badge ${getBookingStatusBadgeClass(effectiveBookingStatus)}`}>
-                      {getBookingStatusLabel(effectiveBookingStatus)}
+                    <span className={`badge ${displayStatusBadgeClass}`}>
+                      {displayStatusLabel}
                     </span>
                     <span className={`badge ${badgeMeta.badgeClass}`}>
                       Payment: {badgeMeta.label}
@@ -682,7 +698,7 @@ export function GuestPaymentPage() {
 
   const [booking, setBooking] = useState<GuestBooking | null>(matchingRouteBooking);
   const [paymentStatus, setPaymentStatus] = useState<GuestPaymentStatusResponse | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!matchingRouteBooking);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [tokenMissing, setTokenMissing] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -695,6 +711,7 @@ export function GuestPaymentPage() {
   const [actionError, setActionError] = useState<string | null>(null);
 
   const inFlightCheckoutRef = useRef(false);
+  const autoStartRef = useRef<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const loadAbortRef = useRef<AbortController | null>(null);
   const pollAbortRef = useRef<AbortController | null>(null);
@@ -733,7 +750,7 @@ export function GuestPaymentPage() {
         : null;
     setBooking(nextRouteBooking);
     setPaymentStatus(null);
-    setLoading(true);
+    setLoading(!nextRouteBooking);
     setLoadError(null);
     setTokenMissing(false);
     setLocalPhase("idle");
@@ -745,7 +762,11 @@ export function GuestPaymentPage() {
   }, [bookingReference]);
 
   const navigateToConfirmation = useCallback(
-    (freshBooking: GuestBooking | null, freshStatus?: GuestPaymentStatusResponse) => {
+    (
+      freshBooking: GuestBooking | null,
+      freshStatus?: GuestPaymentStatusResponse,
+      verifiedFromPayment = false
+    ) => {
       const mergedBooking =
         freshBooking && freshStatus
           ? mergeBookingWithPaymentStatus(freshBooking, freshStatus)
@@ -755,6 +776,7 @@ export function GuestPaymentPage() {
         state: {
           booking: mergedBooking ?? undefined,
           paymentStatus: freshStatus,
+          verifiedFromPayment,
         },
       });
     },
@@ -762,7 +784,7 @@ export function GuestPaymentPage() {
   );
 
   const loadAuthoritativeState = useCallback(
-    async (reconcile = true) => {
+    async (reconcile = true, preloadedRouteBooking: GuestBooking | null = null) => {
       if (!bookingReference) {
         setLoading(false);
         return;
@@ -780,26 +802,42 @@ export function GuestPaymentPage() {
       const reqId = ++activeRequestIdRef.current;
 
       setTokenMissing(false);
-      setLoading(true);
+      if (!preloadedRouteBooking) {
+        setLoading(true);
+      }
       setLoadError(null);
 
       try {
-        const freshPaymentStatus = await fetchPublicGuestPaymentStatus(
-          bookingReference,
-          tokenRecord.token,
-          { reconcile, signal: controller.signal }
-        );
-        const freshBooking = await fetchPublicGuestBooking(
-          bookingReference,
-          tokenRecord.token,
-          controller.signal
-        );
+        const [freshPaymentStatus, freshBooking] = await Promise.all([
+          fetchPublicGuestPaymentStatus(
+            bookingReference,
+            tokenRecord.token,
+            { reconcile, signal: controller.signal }
+          ),
+          preloadedRouteBooking
+            ? Promise.resolve(preloadedRouteBooking)
+            : fetchPublicGuestBooking(
+                bookingReference,
+                tokenRecord.token,
+                controller.signal
+              ),
+        ]);
         if (controller.signal.aborted || activeRequestIdRef.current !== reqId) {
           return;
         }
 
         setPaymentStatus(freshPaymentStatus);
         setBooking(freshBooking);
+
+        if (
+          freshPaymentStatus.payment_status !== "paid" &&
+          freshPaymentStatus.payments_enabled &&
+          freshPaymentStatus.gateway_configured
+        ) {
+          void loadRazorpayCheckoutScript().catch(() => {
+            // Non-blocking warmup; Pay Now will retry and surface any network error if needed.
+          });
+        }
 
         const attemptStatus = freshPaymentStatus.latest_attempt?.attempt_status;
         if (
@@ -844,12 +882,13 @@ export function GuestPaymentPage() {
         }
       }
     },
-    [bookingReference, navigateToConfirmation]
+    [bookingReference, guestToken, navigateToConfirmation]
   );
 
   useEffect(() => {
-    void loadAuthoritativeState(true);
-  }, [loadAuthoritativeState, reloadNonce]);
+    const isFreshCreated = Boolean(matchingRouteBooking && routeState?.justCreated && reloadNonce === 0);
+    void loadAuthoritativeState(!isFreshCreated, isFreshCreated ? matchingRouteBooking : null);
+  }, [loadAuthoritativeState, matchingRouteBooking, reloadNonce, routeState?.justCreated]);
 
   const handlePayNow = useCallback(() => {
     if (!bookingReference || !guestToken) {
@@ -904,10 +943,14 @@ export function GuestPaymentPage() {
           return;
         }
         setVerificationUnresolved(false);
-        if ("booking_total" in verifiedData) {
-          navigateToConfirmation(mergeBookingWithPaymentStatus(booking, verifiedData), verifiedData);
+        if ("currency" in verifiedData) {
+          navigateToConfirmation(
+            mergeBookingWithPaymentStatus(booking, verifiedData),
+            verifiedData,
+            true
+          );
         } else {
-          navigateToConfirmation(null);
+          navigateToConfirmation(null, undefined, true);
         }
       },
       onManualReview: (statusSnapshot) => {
@@ -922,6 +965,23 @@ export function GuestPaymentPage() {
       },
     });
   }, [booking, bookingReference, guestToken, navigateToConfirmation]);
+
+  useEffect(() => {
+    if (
+      !bookingReference ||
+      !guestToken ||
+      !routeState?.autoStartCheckout ||
+      !matchingRouteBooking ||
+      matchingRouteBooking.payment_status === "paid" ||
+      matchingRouteBooking.status === "cancelled" ||
+      matchingRouteBooking.status === "no_show" ||
+      autoStartRef.current === bookingReference
+    ) {
+      return;
+    }
+    autoStartRef.current = bookingReference;
+    handlePayNow();
+  }, [bookingReference, guestToken, handlePayNow, matchingRouteBooking, routeState?.autoStartCheckout]);
 
   const applyCheckStatusTerminalOrPending = useCallback(
     async (

@@ -3,10 +3,13 @@ import hashlib
 import hmac
 import json
 import socket
+import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
+
+import urllib3
 
 from app.services.payment_gateway.base import (
     GatewayConfigurationError,
@@ -25,6 +28,20 @@ ONLINE_PAYMENT_METHODS = ("upi", "card", "netbanking", "wallet")
 RAZORPAY_PROVIDER = "razorpay"
 DEFAULT_RAZORPAY_API_BASE_URL = "https://api.razorpay.com/v1"
 DEFAULT_RAZORPAY_HTTP_TIMEOUT_SECONDS = 10.0
+_SHARED_HTTPS_POOL: urllib3.PoolManager | None = None
+
+
+def _get_shared_https_pool() -> urllib3.PoolManager:
+    """Return a shared TLS-verified HTTP keep-alive pool for Razorpay API calls."""
+    global _SHARED_HTTPS_POOL
+    if _SHARED_HTTPS_POOL is None:
+        _SHARED_HTTPS_POOL = urllib3.PoolManager(
+            num_pools=4,
+            maxsize=8,
+            retries=False,
+            ssl_context=ssl.create_default_context(),
+        )
+    return _SHARED_HTTPS_POOL
 
 
 def _clean_optional_str(value) -> str | None:
@@ -123,6 +140,7 @@ class RazorpayAdapter(PaymentGatewayAdapter):
             if http_timeout_seconds and float(http_timeout_seconds) > 0
             else DEFAULT_RAZORPAY_HTTP_TIMEOUT_SECONDS
         )
+        self._use_pooled_http = urlopen_fn is None
         self._urlopen = urlopen_fn or urllib.request.urlopen
 
     def _validate_environment_guard(self) -> None:
@@ -197,6 +215,58 @@ class RazorpayAdapter(PaymentGatewayAdapter):
         encoded = base64.b64encode(raw).decode("ascii")
         return f"Basic {encoded}"
 
+    def _raise_http_error(self, status_code: int, err_body: str, cause: BaseException | None = None) -> None:
+        err_code = "gateway_http_error"
+        err_msg = f"Razorpay API returned HTTP {status_code}."
+        err_reason = None
+        existing_order_id = None
+        is_duplicate_receipt = False
+        is_concurrent_conflict = False
+        if err_body:
+            try:
+                parsed_err = json.loads(err_body)
+                rp_err = parsed_err.get("error") if isinstance(parsed_err, dict) else None
+                if isinstance(rp_err, dict):
+                    if rp_err.get("code"):
+                        err_code = str(rp_err["code"])[:64]
+                    if rp_err.get("description"):
+                        err_msg = str(rp_err["description"])[:240]
+                    if rp_err.get("reason"):
+                        err_reason = str(rp_err["reason"])[:64]
+                    metadata = rp_err.get("metadata")
+                    if isinstance(metadata, dict):
+                        existing_order_id = _clean_optional_str(metadata.get("order_id"))
+
+                    desc_lower = err_msg.lower()
+                    reason_lower = (err_reason or "").lower()
+                    if (
+                        "same receipt" in desc_lower
+                        or "receipt should be unique" in desc_lower
+                        or "duplicate request" in desc_lower
+                        or reason_lower == "duplicate_request"
+                        or (existing_order_id is not None and "receipt" in desc_lower)
+                    ):
+                        is_duplicate_receipt = True
+                    if (
+                        "another order operation is in progress" in desc_lower
+                        or "another request in progress" in desc_lower
+                    ):
+                        is_concurrent_conflict = True
+            except ValueError:
+                pass
+        is_transient = status_code >= 500 or status_code == 429 or is_concurrent_conflict
+        http_status = 409 if is_concurrent_conflict else (502 if is_transient else 400)
+        raise GatewayUpstreamError(
+            err_code,
+            err_msg,
+            is_transient=is_transient,
+            http_status=http_status,
+            reason=err_reason,
+            existing_order_id=existing_order_id,
+            is_duplicate_receipt=is_duplicate_receipt,
+            is_concurrent_conflict=is_concurrent_conflict,
+        ) from cause
+
     def _request_json(
         self,
         method: str,
@@ -220,6 +290,42 @@ class RazorpayAdapter(PaymentGatewayAdapter):
             body_bytes = json.dumps(payload, separators=(",", ":")).encode("utf-8")
             headers["Content-Type"] = "application/json"
 
+        if self._use_pooled_http:
+            try:
+                resp = _get_shared_https_pool().request(
+                    method.upper(),
+                    url,
+                    body=body_bytes,
+                    headers=headers,
+                    timeout=self.http_timeout_seconds,
+                    retries=False,
+                )
+                raw_text = resp.data.decode("utf-8", errors="replace") if resp.data else ""
+                if resp.status >= 400:
+                    self._raise_http_error(resp.status, raw_text)
+                return json.loads(raw_text) if raw_text else {}
+            except GatewayUpstreamError:
+                raise
+            except (urllib3.exceptions.TimeoutError, TimeoutError, socket.timeout) as exc:
+                raise GatewayTimeoutError(
+                    "gateway_timeout",
+                    f"Razorpay request timed out ({method.upper()} {path}).",
+                ) from exc
+            except urllib3.exceptions.HTTPError as exc:
+                raise GatewayUpstreamError(
+                    "gateway_network_error",
+                    "Could not reach Razorpay payment gateway.",
+                    is_transient=True,
+                    http_status=503,
+                ) from exc
+            except ValueError as exc:
+                raise GatewayUpstreamError(
+                    "gateway_invalid_response",
+                    "Invalid JSON response returned from Razorpay.",
+                    is_transient=True,
+                    http_status=502,
+                ) from exc
+
         req = urllib.request.Request(
             url,
             data=body_bytes,
@@ -241,56 +347,7 @@ class RazorpayAdapter(PaymentGatewayAdapter):
                 err_body = exc.read().decode("utf-8", errors="replace")
             except Exception:
                 err_body = ""
-            err_code = "gateway_http_error"
-            err_msg = f"Razorpay API returned HTTP {exc.code}."
-            err_reason = None
-            existing_order_id = None
-            is_duplicate_receipt = False
-            is_concurrent_conflict = False
-            if err_body:
-                try:
-                    parsed_err = json.loads(err_body)
-                    rp_err = parsed_err.get("error") if isinstance(parsed_err, dict) else None
-                    if isinstance(rp_err, dict):
-                        if rp_err.get("code"):
-                            err_code = str(rp_err["code"])[:64]
-                        if rp_err.get("description"):
-                            err_msg = str(rp_err["description"])[:240]
-                        if rp_err.get("reason"):
-                            err_reason = str(rp_err["reason"])[:64]
-                        metadata = rp_err.get("metadata")
-                        if isinstance(metadata, dict):
-                            existing_order_id = _clean_optional_str(metadata.get("order_id"))
-
-                        desc_lower = err_msg.lower()
-                        reason_lower = (err_reason or "").lower()
-                        if (
-                            "same receipt" in desc_lower
-                            or "receipt should be unique" in desc_lower
-                            or "duplicate request" in desc_lower
-                            or reason_lower == "duplicate_request"
-                            or (existing_order_id is not None and "receipt" in desc_lower)
-                        ):
-                            is_duplicate_receipt = True
-                        if (
-                            "another order operation is in progress" in desc_lower
-                            or "another request in progress" in desc_lower
-                        ):
-                            is_concurrent_conflict = True
-                except ValueError:
-                    pass
-            is_transient = exc.code >= 500 or exc.code == 429 or is_concurrent_conflict
-            http_status = 409 if is_concurrent_conflict else (502 if is_transient else 400)
-            raise GatewayUpstreamError(
-                err_code,
-                err_msg,
-                is_transient=is_transient,
-                http_status=http_status,
-                reason=err_reason,
-                existing_order_id=existing_order_id,
-                is_duplicate_receipt=is_duplicate_receipt,
-                is_concurrent_conflict=is_concurrent_conflict,
-            ) from exc
+            self._raise_http_error(exc.code, err_body, cause=exc)
         except urllib.error.URLError as exc:
             reason = getattr(exc, "reason", None)
             if isinstance(reason, (TimeoutError, socket.timeout)):

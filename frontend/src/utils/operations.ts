@@ -2370,6 +2370,9 @@ export function getConfirmBookingBlockReason(
     return scopeReason;
   }
   if (booking?.status === "pending") {
+    if (booking.booking_source === "online" && booking.payment_status !== "paid") {
+      return "Online bookings confirm automatically after Razorpay payment verification.";
+    }
     return null;
   }
   switch (booking?.status) {
