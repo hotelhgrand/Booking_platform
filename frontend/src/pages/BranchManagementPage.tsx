@@ -336,6 +336,9 @@ export function BranchManagementView({
                                     Identity Protected
                                   </span>
                                 ) : null}
+                                <span className="badge badge-neutral" title="Cleaning turnaround buffer between bookings">
+                                  Turnaround: {branch.cleaning_buffer_minutes ?? 0} min
+                                </span>
                               </div>
                             </th>
                             <td>

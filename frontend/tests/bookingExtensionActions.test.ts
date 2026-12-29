@@ -76,6 +76,9 @@ registerHooks({
 const { BookingLifecycleActions } = await import(
   "../src/components/operations/BookingLifecycleActions.tsx"
 );
+const { BookingExtensionModal } = await import(
+  "../src/components/operations/BookingExtensionModal.tsx"
+);
 const operationsApi = await import("../src/services/operationsApi.ts");
 const operationsUtils = await import("../src/utils/operations.ts");
 
@@ -97,6 +100,7 @@ function makeCheckedInBooking(overrides: Partial<StaffBooking> = {}): StaffBooki
     duration_units: 2,
     unit_rate: 800,
     total_amount: 1600,
+    paid_amount: 1600,
     special_requests: null,
     cancellation_reason: null,
     created_at: "2026-12-03T09:00:00Z",
@@ -119,20 +123,51 @@ function makeCheckedInBooking(overrides: Partial<StaffBooking> = {}): StaffBooki
   };
 }
 
-test("Booking extension UI, API helper, and validation utilities are completely removed", () => {
+test("Booking extension helpers and modal component are available and enforce staff scope", () => {
+  assert.equal(typeof operationsApi.extendBooking, "function");
+  assert.equal(typeof operationsUtils.canExtendBooking, "function");
+  assert.equal(typeof operationsUtils.getExtendBookingBlockReason, "function");
+  assert.equal(typeof operationsUtils.buildExtendCheckOutPreview, "function");
+
+  const checkedIn = makeCheckedInBooking({ status: "checked_in", branch_id: 1 });
   assert.equal(
-    fs.existsSync(path.join(SRC_ROOT, "components/operations/BookingExtensionPanel.tsx")),
+    operationsUtils.canExtendBooking(checkedIn, {
+      isOwner: false,
+      isBranchManager: true,
+      effectiveBranchId: 1,
+      canSelectBranch: false,
+      missingAssignedBranch: false,
+    }),
+    true
+  );
+  assert.equal(
+    operationsUtils.canExtendBooking(checkedIn, {
+      isOwner: false,
+      isBranchManager: true,
+      effectiveBranchId: 2,
+      canSelectBranch: false,
+      missingAssignedBranch: false,
+    }),
     false
   );
-  assert.equal("extendBooking" in operationsApi, false);
-  assert.equal("getAllowedExtensionUnits" in operationsUtils, false);
-  assert.equal("getExtendBlockReason" in operationsUtils, false);
-  assert.equal("canExtendBooking" in operationsUtils, false);
-  assert.equal("validateBookingExtension" in operationsUtils, false);
-  assert.equal("calculateExtendedBookingPreview" in operationsUtils, false);
+  assert.equal(
+    operationsUtils.canExtendBooking(makeCheckedInBooking({ status: "checked_out" })),
+    false
+  );
+
+  const preview = operationsUtils.buildExtendCheckOutPreview(
+    makeCheckedInBooking({
+      booking_type: "full_day",
+      duration_units: 1,
+      check_out_at: "2026-12-04T10:00:00.000Z",
+    }),
+    1
+  );
+  assert.equal(preview.newDurationUnits, 2);
+  assert.equal(preview.newCheckOutIso, "2026-12-05T10:00:00.000Z");
 });
 
-test("BookingLifecycleActions renders Check Out without stay-extension controls for checked-in stays", () => {
+test("BookingLifecycleActions renders Check Out and Extend Stay button for checked-in stays when onExtend is provided", () => {
   for (const booking of [
     makeCheckedInBooking({ booking_type: "hourly", duration_units: 2 }),
     makeCheckedInBooking({
@@ -148,12 +183,24 @@ test("BookingLifecycleActions renders Check Out without stay-extension controls 
         booking,
         onCheckIn: () => {},
         onCheckOut: () => {},
+        onExtend: () => {},
       })
     );
     assert.match(html, />.*Check Out<\/button>/);
-    assert.doesNotMatch(
-      html,
-      /Extend Active Stay|Extend Checked-In Stay|Extend Stay|Extending Stay|Confirm Extend Stay|Extension (?:Hours|Days)/i
-    );
+    assert.match(html, />.*Extend Stay<\/button>/);
   }
+
+  const modalHtml = renderToStaticMarkup(
+    React.createElement(BookingExtensionModal, {
+      booking: makeCheckedInBooking({
+        booking_type: "full_day",
+        duration_units: 1,
+      }),
+      onClose: () => {},
+      onSubmit: () => {},
+    })
+  );
+  assert.match(modalHtml, /Extend Stay/);
+  assert.match(modalHtml, /Room 204/);
+  assert.match(modalHtml, /Additional Days/);
 });

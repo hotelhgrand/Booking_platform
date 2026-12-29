@@ -13,7 +13,7 @@ from app.auth.decorators import (
     roles_required,
 )
 from app.extensions import db
-from app.models import Booking, Branch, ROOM_STATUSES, Room, RoomCategory, User
+from app.models import AdminAuditLog, Booking, Branch, ROOM_STATUSES, Room, RoomCategory, User
 from app.models.base import format_utc_iso, utcnow
 from app.models.room import normalize_amenities
 from app.routes.helpers import (
@@ -40,6 +40,7 @@ from app.services.availability import (
     validate_booking_type,
     validate_room_booking_consistency,
 )
+from app.services.audit_service import record_admin_audit, serialize_admin_audit
 from app.services.notification_service import notify_room_status_event
 
 rooms_bp = Blueprint("rooms", __name__, url_prefix="/api/rooms")
@@ -160,6 +161,7 @@ def serialize_room(room: Room, *, reservation_snapshot: dict | None = None) -> d
             "name": room.branch.name,
             "code": room.branch.code,
             "city": room.branch.city,
+            "cleaning_buffer_minutes": int(getattr(room.branch, "cleaning_buffer_minutes", 0) or 0),
         }
     return data
 
@@ -518,7 +520,7 @@ def get_room_availability():
 @rooms_bp.route("/inventory-summary", methods=["GET"])
 @roles_required("owner", "branch_manager")
 def get_room_inventory_summary():
-    """Return dynamic per-branch and per-category AC / Non-AC room inventory counts."""
+    """Return dynamic per-branch/category room inventory counts and optional slot availability."""
     user = get_current_user()
     limit_err = enforce_operations_read_rate_limit("inventory_summary", user_id=user.id)
     if limit_err is not None:
@@ -531,6 +533,35 @@ def get_room_inventory_summary():
     )
     if branch_err is not None:
         return branch_err
+
+    category_id, cat_err = parse_int(
+        request.args.get("category_id"),
+        "category_id",
+        required=False,
+        minimum=1,
+    )
+    if cat_err is not None:
+        return cat_err
+
+    raw_check_in = request.args.get("check_in_at")
+    raw_check_out = request.args.get("check_out_at")
+    check_in_at = None
+    check_out_at = None
+    if (raw_check_in is not None and raw_check_in != "") or (
+        raw_check_out is not None and raw_check_out != ""
+    ):
+        check_in_at, ci_err = parse_utc_datetime(raw_check_in, "check_in_at")
+        if ci_err is not None:
+            return ci_err
+        check_out_at, co_err = parse_utc_datetime(raw_check_out, "check_out_at")
+        if co_err is not None:
+            return co_err
+        if check_out_at <= check_in_at:
+            return json_error(
+                "validation_error",
+                "check_out_at must be strictly after check_in_at.",
+                400,
+            )
 
     cat_stmt = (
         db.select(RoomCategory)
@@ -546,20 +577,40 @@ def get_room_inventory_summary():
     if branch is not None:
         cat_stmt = cat_stmt.where(RoomCategory.branch_id == branch.id)
         room_stmt = room_stmt.where(Room.branch_id == branch.id)
+    if category_id is not None:
+        cat_stmt = cat_stmt.where(RoomCategory.id == category_id)
+        room_stmt = room_stmt.where(Room.category_id == category_id)
 
     categories = db.session.execute(cat_stmt).scalars().all()
     rooms = db.session.execute(room_stmt).scalars().all()
 
-    buckets: dict[tuple[int, int], dict] = {}
-    for cat in categories:
-        buckets[(cat.branch_id, cat.id)] = {
-            "branch_id": cat.branch_id,
-            "branch_name": cat.branch.name if cat.branch else None,
-            "category_id": cat.id,
-            "category_name": cat.name,
-            "is_category_active": bool(cat.is_active),
+    def _new_bucket(
+        *,
+        bid: int,
+        b_obj: Branch | None,
+        cid: int,
+        c_name: str | None,
+        c_active: bool,
+    ) -> dict:
+        return {
+            "branch_id": bid,
+            "branch_name": b_obj.name if b_obj else None,
+            "cleaning_buffer_minutes": int(getattr(b_obj, "cleaning_buffer_minutes", 0) or 0) if b_obj else 0,
+            "category_id": cid,
+            "category_name": c_name,
+            "is_category_active": c_active,
+            "total_physical_rooms": 0,
             "active_rooms_total": 0,
             "inactive_rooms_total": 0,
+            "available_rooms_total": 0,
+            "occupied_rooms_total": 0,
+            "cleaning_rooms_total": 0,
+            "maintenance_rooms_total": 0,
+            "out_of_service_rooms_total": 0,
+            "upcoming_reserved_rooms_total": 0,
+            "window_available_rooms_total": 0,
+            "window_available_ac_rooms": 0,
+            "window_available_non_ac_rooms": 0,
             "active_ac_rooms": 0,
             "active_non_ac_rooms": 0,
             "available_ac_rooms": 0,
@@ -576,6 +627,16 @@ def get_room_inventory_summary():
             "out_of_service_non_ac_rooms": 0,
         }
 
+    buckets: dict[tuple[int, int], dict] = {}
+    for cat in categories:
+        buckets[(cat.branch_id, cat.id)] = _new_bucket(
+            bid=cat.branch_id,
+            b_obj=cat.branch,
+            cid=cat.id,
+            c_name=cat.name,
+            c_active=bool(cat.is_active),
+        )
+
     now_utc = utcnow()
     reserved_stmt = db.select(Booking.room_id).where(
         Booking.status == "confirmed",
@@ -585,33 +646,28 @@ def get_room_inventory_summary():
         reserved_stmt = reserved_stmt.where(Booking.branch_id == branch.id)
     reserved_room_ids = set(db.session.execute(reserved_stmt).scalars().all())
 
+    window_available_ids: set[int] | None = None
+    if check_in_at is not None and check_out_at is not None:
+        window_rooms = find_available_rooms(
+            check_in_at,
+            check_out_at,
+            branch_id=branch.id if branch is not None else None,
+            category_id=category_id,
+        )
+        window_available_ids = {r.id for r in window_rooms}
+
     for room in rooms:
         key = (room.branch_id, room.category_id)
         if key not in buckets:
-            buckets[key] = {
-                "branch_id": room.branch_id,
-                "branch_name": room.branch.name if room.branch else None,
-                "category_id": room.category_id,
-                "category_name": room.category.name if room.category else None,
-                "is_category_active": bool(room.category.is_active) if room.category else True,
-                "active_rooms_total": 0,
-                "inactive_rooms_total": 0,
-                "active_ac_rooms": 0,
-                "active_non_ac_rooms": 0,
-                "available_ac_rooms": 0,
-                "available_non_ac_rooms": 0,
-                "reserved_ac_rooms": 0,
-                "reserved_non_ac_rooms": 0,
-                "occupied_ac_rooms": 0,
-                "occupied_non_ac_rooms": 0,
-                "cleaning_ac_rooms": 0,
-                "cleaning_non_ac_rooms": 0,
-                "maintenance_ac_rooms": 0,
-                "maintenance_non_ac_rooms": 0,
-                "out_of_service_ac_rooms": 0,
-                "out_of_service_non_ac_rooms": 0,
-            }
+            buckets[key] = _new_bucket(
+                bid=room.branch_id,
+                b_obj=room.branch,
+                cid=room.category_id,
+                c_name=room.category.name if room.category else None,
+                c_active=bool(room.category.is_active) if room.category else True,
+            )
         bucket = buckets[key]
+        bucket["total_physical_rooms"] += 1
         if not room.is_active:
             bucket["inactive_rooms_total"] += 1
             continue
@@ -622,13 +678,35 @@ def get_room_inventory_summary():
         status_key = f"{room.status}_{ac_suffix}"
         if status_key in bucket:
             bucket[status_key] += 1
+        total_status_key = f"{room.status}_rooms_total"
+        if total_status_key in bucket:
+            bucket[total_status_key] += 1
+        if room.id in reserved_room_ids:
+            bucket["upcoming_reserved_rooms_total"] += 1
         if room.status == "available" and room.id in reserved_room_ids:
             bucket[f"reserved_{ac_suffix}"] += 1
 
+        is_window_avail = (
+            room.id in window_available_ids
+            if window_available_ids is not None
+            else room.status == "available"
+        )
+        if is_window_avail:
+            bucket["window_available_rooms_total"] += 1
+            bucket[f"window_available_{ac_suffix}"] += 1
+
     items = list(buckets.values())
     totals = {
+        "total_physical_rooms": sum(i["total_physical_rooms"] for i in items),
         "active_rooms": sum(i["active_rooms_total"] for i in items),
         "inactive_rooms": sum(i["inactive_rooms_total"] for i in items),
+        "available_rooms": sum(i["available_rooms_total"] for i in items),
+        "occupied_rooms": sum(i["occupied_rooms_total"] for i in items),
+        "cleaning_rooms": sum(i["cleaning_rooms_total"] for i in items),
+        "maintenance_rooms": sum(i["maintenance_rooms_total"] for i in items),
+        "out_of_service_rooms": sum(i["out_of_service_rooms_total"] for i in items),
+        "upcoming_reserved_rooms": sum(i["upcoming_reserved_rooms_total"] for i in items),
+        "window_available_rooms": sum(i["window_available_rooms_total"] for i in items),
         "active_ac_rooms": sum(i["active_ac_rooms"] for i in items),
         "active_non_ac_rooms": sum(i["active_non_ac_rooms"] for i in items),
         "available_ac_rooms": sum(i["available_ac_rooms"] for i in items),
@@ -636,7 +714,403 @@ def get_room_inventory_summary():
         "reserved_ac_rooms": sum(i["reserved_ac_rooms"] for i in items),
         "reserved_non_ac_rooms": sum(i["reserved_non_ac_rooms"] for i in items),
     }
-    return jsonify({"summary": items, "totals": totals}), 200
+    return (
+        jsonify(
+            {
+                "summary": items,
+                "totals": totals,
+                "window_checked": window_available_ids is not None,
+                "check_in_at": check_in_at.isoformat() if check_in_at else None,
+                "check_out_at": check_out_at.isoformat() if check_out_at else None,
+            }
+        ),
+        200,
+    )
+
+
+@rooms_bp.route("/inventory/adjust", methods=["POST", "PATCH"])
+@roles_required("owner", "branch_manager")
+def adjust_room_inventory():
+    """Safely block/restore rooms or adjust operational category availability with audit trail."""
+    user = get_current_user()
+    payload, err = get_json_body()
+    if err is not None:
+        return err
+
+    branch, branch_err = resolve_authorized_branch(
+        payload.get("branch_id"),
+        user,
+        required_for_owner=True,
+    )
+    if branch_err is not None:
+        return branch_err
+
+    category, cat_err = _resolve_branch_category(payload.get("category_id"), branch.id)
+    if cat_err is not None:
+        return cat_err
+
+    is_ac_filter = None
+    if "is_ac" in payload and payload.get("is_ac") is not None:
+        is_ac_filter, ac_err = parse_bool(payload.get("is_ac"), "is_ac", allow_null=False)
+        if ac_err is not None:
+            return ac_err
+
+    reason_text = None
+    if "reason" in payload and payload.get("reason") is not None:
+        raw_reason = payload.get("reason")
+        if not isinstance(raw_reason, str):
+            return json_error("validation_error", "reason must be a string.", 400)
+        cleaned_reason = raw_reason.strip()
+        if len(cleaned_reason) > 500:
+            return json_error("validation_error", "reason cannot exceed 500 characters.", 400)
+        reason_text = cleaned_reason or None
+
+    has_target_count = "target_available_count" in payload and payload.get("target_available_count") is not None
+    raw_room_ids = payload.get("room_ids")
+    raw_action = payload.get("action")
+
+    if has_target_count and raw_room_ids is not None:
+        return json_error(
+            "validation_error",
+            "Provide either target_available_count or room_ids, not both.",
+            400,
+        )
+    if not has_target_count and raw_room_ids is None:
+        return json_error(
+            "validation_error",
+            "Either target_available_count or room_ids is required.",
+            400,
+        )
+
+    target_available_count: int | None = None
+    block_status = "maintenance"
+    if has_target_count:
+        target_available_count, count_err = parse_int(
+            payload.get("target_available_count"),
+            "target_available_count",
+            required=True,
+            minimum=0,
+        )
+        if count_err is not None:
+            return count_err
+        if "block_status" in payload and payload.get("block_status") is not None:
+            raw_bs = str(payload.get("block_status")).strip()
+            if raw_bs not in ("maintenance", "out_of_service"):
+                return json_error(
+                    "validation_error",
+                    "block_status must be 'maintenance' or 'out_of_service'.",
+                    400,
+                )
+            block_status = raw_bs
+    else:
+        if not isinstance(raw_room_ids, list) or not raw_room_ids:
+            return json_error("validation_error", "room_ids must be a non-empty list of room IDs.", 400)
+        parsed_room_ids: list[int] = []
+        for idx, item in enumerate(raw_room_ids):
+            rid, rid_err = parse_int(item, f"room_ids[{idx}]", required=True, minimum=1)
+            if rid_err is not None:
+                return rid_err
+            if rid not in parsed_room_ids:
+                parsed_room_ids.append(rid)
+        if raw_action not in ("block", "restore"):
+            return json_error(
+                "validation_error",
+                "action must be 'block' or 'restore' when room_ids are provided.",
+                400,
+            )
+        if raw_action == "block":
+            raw_bs = str(payload.get("status") or payload.get("block_status") or "maintenance").strip()
+            if raw_bs not in ("maintenance", "out_of_service"):
+                return json_error(
+                    "validation_error",
+                    "status must be 'maintenance' or 'out_of_service' when blocking rooms.",
+                    400,
+                )
+            block_status = raw_bs
+
+    try:
+        db.session.rollback()
+        room_stmt = (
+            db.select(Room)
+            .where(
+                Room.branch_id == branch.id,
+                Room.category_id == category.id,
+                Room.is_active.is_(True),
+            )
+            .order_by(Room.id.asc())
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if is_ac_filter is not None:
+            room_stmt = room_stmt.where(Room.is_ac == is_ac_filter)
+        locked_rooms = list(db.session.execute(room_stmt).scalars().all())
+        active_physical_count = len(locked_rooms)
+        previous_available_count = sum(1 for r in locked_rooms if r.status == "available")
+
+        changed_rooms: list[tuple[Room, str, str]] = []
+        if has_target_count and target_available_count is not None:
+            if target_available_count > active_physical_count:
+                db.session.rollback()
+                return json_error(
+                    "inventory_limit_exceeded",
+                    (
+                        f"Available room count ({target_available_count}) cannot exceed active "
+                        f"physical inventory ({active_physical_count})."
+                    ),
+                    409,
+                )
+
+            if target_available_count < previous_available_count:
+                needed_blocks = previous_available_count - target_available_count
+                eligible_to_block: list[Room] = []
+                for room in locked_rooms:
+                    if room.status != "available":
+                        continue
+                    if validate_room_booking_consistency(room.id, block_status, room.is_active) is None:
+                        eligible_to_block.append(room)
+                if len(eligible_to_block) < needed_blocks:
+                    db.session.rollback()
+                    return json_error(
+                        "booking_conflict",
+                        (
+                            f"Cannot block {needed_blocks} room(s): only {len(eligible_to_block)} "
+                            "available room(s) have no active or upcoming confirmed bookings."
+                        ),
+                        409,
+                    )
+                for room in eligible_to_block[:needed_blocks]:
+                    prev_st = room.status
+                    room.status = block_status
+                    if reason_text:
+                        room.notes = reason_text
+                    changed_rooms.append((room, prev_st, block_status))
+            elif target_available_count > previous_available_count:
+                needed_restores = target_available_count - previous_available_count
+                eligible_to_restore: list[Room] = []
+                for room in locked_rooms:
+                    if room.status not in ("maintenance", "out_of_service"):
+                        continue
+                    if validate_room_booking_consistency(room.id, "available", room.is_active) is None:
+                        eligible_to_restore.append(room)
+                if len(eligible_to_restore) < needed_restores:
+                    db.session.rollback()
+                    occupied_or_protected = sum(
+                        1 for r in locked_rooms if r.status in ("occupied", "cleaning")
+                    )
+                    return json_error(
+                        "booking_conflict",
+                        (
+                            f"Cannot set available rooms to {target_available_count}: only "
+                            f"{len(eligible_to_restore)} blocked room(s) can be restored without "
+                            f"overriding occupied/cleaning rooms ({occupied_or_protected})."
+                        ),
+                        409,
+                    )
+                for room in eligible_to_restore[:needed_restores]:
+                    prev_st = room.status
+                    room.status = "available"
+                    if reason_text:
+                        room.notes = reason_text
+                    changed_rooms.append((room, prev_st, "available"))
+        else:
+            locked_by_id = {r.id: r for r in locked_rooms}
+            missing_ids = [rid for rid in parsed_room_ids if rid not in locked_by_id]
+            if missing_ids:
+                db.session.rollback()
+                return json_error(
+                    "not_found",
+                    "One or more selected rooms do not belong to the active category in this branch.",
+                    404,
+                )
+            target_status = block_status if raw_action == "block" else "available"
+            for rid in parsed_room_ids:
+                room = locked_by_id[rid]
+                if raw_action == "block" and room.status == target_status:
+                    continue
+                if raw_action == "restore":
+                    if room.status == "available":
+                        continue
+                    if room.status not in ("maintenance", "out_of_service"):
+                        db.session.rollback()
+                        return json_error(
+                            "booking_conflict",
+                            (
+                                f"Room {room.room_number} is currently {room.status!r}; only "
+                                "'maintenance' or 'out_of_service' rooms can be restored via inventory adjustment."
+                            ),
+                            409,
+                        )
+                conflict_err = validate_room_booking_consistency(room.id, target_status, room.is_active)
+                if conflict_err is not None:
+                    db.session.rollback()
+                    return conflict_err
+                prev_st = room.status
+                room.status = target_status
+                if reason_text:
+                    room.notes = reason_text
+                changed_rooms.append((room, prev_st, target_status))
+
+        new_available_count = sum(1 for r in locked_rooms if r.status == "available")
+        for room, prev_st, next_st in changed_rooms:
+            notify_room_status_event(
+                room,
+                previous_status=prev_st,
+                previous_is_active=bool(room.is_active),
+            )
+
+        if changed_rooms:
+            record_admin_audit(
+                actor_user_id=user.id,
+                action_type="room_inventory_adjusted",
+                target_type="room_inventory",
+                target_id=f"{branch.id}:{category.id}",
+                branch_id=branch.id,
+                reason=reason_text or "Operational room inventory adjustment",
+                summary=(
+                    f"{category.name} ({branch.name}) available rooms: "
+                    f"{previous_available_count} -> {new_available_count}"
+                ),
+                details={
+                    "branch_id": branch.id,
+                    "branch_name": branch.name,
+                    "category_id": category.id,
+                    "category_name": category.name,
+                    "is_ac": is_ac_filter,
+                    "active_physical_count": active_physical_count,
+                    "previous_value": previous_available_count,
+                    "new_value": new_available_count,
+                    "previous_available_count": previous_available_count,
+                    "new_available_count": new_available_count,
+                    "changed_rooms": [
+                        {
+                            "room_id": r.id,
+                            "room_number": r.room_number,
+                            "previous_status": prev_s,
+                            "new_status": next_s,
+                        }
+                        for r, prev_s, next_s in changed_rooms
+                    ],
+                },
+            )
+
+        db.session.commit()
+    except ValueError:
+        db.session.rollback()
+        return json_error("validation_error", "Invalid room inventory adjustment parameters.", 400)
+    except SQLAlchemyError:
+        return _database_error_response("adjust_room_inventory")
+
+    return (
+        jsonify(
+            {
+                "message": (
+                    f"Updated operational inventory for {category.name}: "
+                    f"{new_available_count} of {active_physical_count} active room(s) available."
+                ),
+                "branch_id": branch.id,
+                "category_id": category.id,
+                "active_physical_count": active_physical_count,
+                "previous_available_count": previous_available_count,
+                "new_available_count": new_available_count,
+                "updated_rooms": [
+                    {
+                        "id": r.id,
+                        "room_number": r.room_number,
+                        "previous_status": prev_s,
+                        "status": next_s,
+                    }
+                    for r, prev_s, next_s in changed_rooms
+                ],
+            }
+        ),
+        200,
+    )
+
+
+@rooms_bp.route("/inventory-audit-logs", methods=["GET"])
+@roles_required("owner", "branch_manager")
+def list_inventory_audit_logs():
+    """Return inventory, turnaround, and booking extension audit history scoped by branch."""
+    user = get_current_user()
+    limit_err = enforce_operations_read_rate_limit("inventory_audit_logs", user_id=user.id)
+    if limit_err is not None:
+        return limit_err
+
+    branch, branch_err = resolve_authorized_branch(
+        request.args.get("branch_id"),
+        user,
+        required_for_owner=False,
+        allow_inactive_for_owner=True,
+    )
+    if branch_err is not None:
+        return branch_err
+
+    category_id, cat_err = parse_int(
+        request.args.get("category_id"),
+        "category_id",
+        required=False,
+        minimum=1,
+    )
+    if cat_err is not None:
+        return cat_err
+
+    page, limit, page_err = parse_pagination_params(default_limit=25, max_limit=100)
+    if page_err is not None:
+        return page_err
+
+    inventory_actions = (
+        "room_inventory_adjusted",
+        "room_inventory_status_updated",
+        "room_inventory_created",
+        "room_inventory_deleted",
+        "rooms_bulk_deleted",
+        "branch_turnaround_updated",
+        "booking_extended",
+    )
+
+    stmt = (
+        db.select(AdminAuditLog)
+        .options(selectinload(AdminAuditLog.actor))
+        .where(AdminAuditLog.action.in_(inventory_actions))
+        .order_by(AdminAuditLog.created_at.desc(), AdminAuditLog.id.desc())
+    )
+    action_filter = (request.args.get("action") or "").strip()
+    if action_filter:
+        stmt = stmt.where(AdminAuditLog.action == action_filter)
+
+    rows = db.session.execute(stmt).scalars().all()
+    filtered = []
+    for item in rows:
+        details = item.details if isinstance(item.details, dict) else {}
+        item_branch_id = details.get("branch_id")
+        if branch is not None and item_branch_id != branch.id:
+            continue
+        if category_id is not None and details.get("category_id") != category_id:
+            continue
+        filtered.append(item)
+
+    total = len(filtered)
+    start = (page - 1) * limit
+    end = start + limit
+    page_items = filtered[start:end]
+    total_pages = max(1, (total + limit - 1) // limit) if total > 0 else 1
+
+    return (
+        jsonify(
+            {
+                "audit_logs": [serialize_admin_audit(item) for item in page_items],
+                "pagination": {
+                    "page": page,
+                    "limit": limit,
+                    "total": total,
+                    "total_pages": total_pages,
+                    "has_next": end < total,
+                    "has_prev": page > 1,
+                },
+            }
+        ),
+        200,
+    )
 
 
 @rooms_bp.route("", methods=["GET"])
@@ -895,6 +1369,26 @@ def create_room():
 
     try:
         db.session.add(room)
+        db.session.flush()
+        record_admin_audit(
+            actor_user_id=user.id if user else None,
+            action_type="room_inventory_created",
+            target_type="room",
+            target_id=room.id,
+            branch_id=room.branch_id,
+            reason=notes.strip() if isinstance(notes, str) and notes.strip() else "Added physical room",
+            summary=f"Created Room {room.room_number} ({category.name})",
+            details={
+                "branch_id": room.branch_id,
+                "category_id": room.category_id,
+                "room_id": room.id,
+                "room_number": room.room_number,
+                "previous_value": None,
+                "new_value": room.status,
+                "is_ac": bool(room.is_ac),
+                "is_active": bool(room.is_active),
+            },
+        )
         db.session.commit()
     except ValueError:
         db.session.rollback()
@@ -1079,6 +1573,28 @@ def update_room(room_id: int):
             previous_status=previous_status,
             previous_is_active=previous_is_active,
         )
+        if previous_status != room.status or previous_is_active != bool(room.is_active):
+            record_admin_audit(
+                actor_user_id=user.id if user else None,
+                action_type="room_inventory_status_updated",
+                target_type="room",
+                target_id=room.id,
+                branch_id=room.branch_id,
+                reason=parsed_notes if notes_supplied and parsed_notes else None,
+                summary=f"Updated Room {room.room_number}: {previous_status} -> {room.status}",
+                details={
+                    "branch_id": room.branch_id,
+                    "category_id": room.category_id,
+                    "room_id": room.id,
+                    "room_number": room.room_number,
+                    "previous_value": f"{previous_status} (active={previous_is_active})",
+                    "new_value": f"{room.status} (active={bool(room.is_active)})",
+                    "previous_status": previous_status,
+                    "new_status": room.status,
+                    "previous_is_active": previous_is_active,
+                    "new_is_active": bool(room.is_active),
+                },
+            )
         db.session.commit()
     except ValueError:
         db.session.rollback()
@@ -1137,6 +1653,18 @@ def update_room_status(room_id: int):
             return json_error("validation_error", "notes must be a string.", 400)
         parsed_notes = notes.strip() if isinstance(notes, str) else None
 
+    reason_text = None
+    if "reason" in payload and payload.get("reason") is not None:
+        raw_reason = payload.get("reason")
+        if not isinstance(raw_reason, str):
+            db.session.rollback()
+            return json_error("validation_error", "reason must be a string.", 400)
+        cleaned_reason = raw_reason.strip()
+        if len(cleaned_reason) > 500:
+            db.session.rollback()
+            return json_error("validation_error", "reason cannot exceed 500 characters.", 400)
+        reason_text = cleaned_reason or None
+
     try:
         db.session.rollback()
         room = lock_room_for_update(room_id)
@@ -1163,12 +1691,34 @@ def update_room_status(room_id: int):
         room.status = status
         if notes_supplied:
             room.notes = parsed_notes
+        elif reason_text is not None:
+            room.notes = reason_text
 
         notify_room_status_event(
             room,
             previous_status=previous_status,
             previous_is_active=previous_is_active,
         )
+        if previous_status != room.status:
+            record_admin_audit(
+                actor_user_id=user.id if user else None,
+                action_type="room_inventory_status_updated",
+                target_type="room",
+                target_id=room.id,
+                branch_id=room.branch_id,
+                reason=reason_text or (parsed_notes if notes_supplied else None),
+                summary=f"Room {room.room_number} status: {previous_status} -> {room.status}",
+                details={
+                    "branch_id": room.branch_id,
+                    "category_id": room.category_id,
+                    "room_id": room.id,
+                    "room_number": room.room_number,
+                    "previous_value": previous_status,
+                    "new_value": room.status,
+                    "previous_status": previous_status,
+                    "new_status": room.status,
+                },
+            )
         db.session.commit()
     except ValueError:
         db.session.rollback()
@@ -1225,7 +1775,28 @@ def delete_room(room_id: int):
                 409,
             )
 
+        deleted_branch_id = room.branch_id
+        deleted_cat_id = room.category_id
+        deleted_room_number = room.room_number
+        deleted_status = room.status
         db.session.delete(room)
+        record_admin_audit(
+            actor_user_id=user.id if user else None,
+            action_type="room_inventory_deleted",
+            target_type="room",
+            target_id=room_id,
+            branch_id=deleted_branch_id,
+            reason="Deleted unused room",
+            summary=f"Deleted Room {deleted_room_number}",
+            details={
+                "branch_id": deleted_branch_id,
+                "category_id": deleted_cat_id,
+                "room_id": room_id,
+                "room_number": deleted_room_number,
+                "previous_value": deleted_status,
+                "new_value": "deleted",
+            },
+        )
         db.session.commit()
     except IntegrityError:
         db.session.rollback()

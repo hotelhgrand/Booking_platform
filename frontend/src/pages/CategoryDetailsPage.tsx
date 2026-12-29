@@ -456,7 +456,8 @@ export function CategoryAvailabilityCard({
               </div>
               <p style={{ fontSize: "0.875rem" }}>
                 {verifiedOption.is_price_configured
-                  ? "Try an alternate check-in date/time, duration, AC option, or guest count."
+                  ? verifiedOption.unavailability_message ||
+                    "Try an alternate check-in date/time, duration, AC option, or guest count."
                   : "Online booking is unavailable until category rates are configured."}
               </p>
             </div>

@@ -2399,6 +2399,62 @@ export function canConfirmBooking(
 }
 
 /**
+ * Explain why a booking cannot be extended right now, or return null when eligible.
+ * Only confirmed or checked-in bookings may be extended by authorized staff.
+ */
+export function getExtendBookingBlockReason(
+  booking: Partial<StaffBooking> | null | undefined,
+  scope?: OperationsRoleScope | null
+): string | null {
+  const scopeReason = getBookingScopeBlockReason(booking, scope, "extend this booking");
+  if (scopeReason) {
+    return scopeReason;
+  }
+  if (booking?.status === "confirmed" || booking?.status === "checked_in") {
+    return null;
+  }
+  switch (booking?.status) {
+    case "pending":
+      return "Pending bookings must be confirmed before extending the stay.";
+    case "checked_out":
+    case "cancelled":
+    case "no_show":
+      return `${getBookingStatusLabel(booking.status)} bookings cannot be extended.`;
+    default:
+      return "Only confirmed or checked-in bookings can be extended.";
+  }
+}
+
+/**
+ * Return true when a booking is eligible for same-room stay extension.
+ */
+export function canExtendBooking(
+  booking: Partial<StaffBooking> | null | undefined,
+  scope?: OperationsRoleScope | null
+): boolean {
+  return getExtendBookingBlockReason(booking, scope) === null;
+}
+
+/**
+ * Preview new check-out ISO timestamp and duration after adding hours or days.
+ */
+export function buildExtendCheckOutPreview(
+  booking: Pick<StaffBooking, "booking_type" | "check_out_at" | "duration_units">,
+  addedUnits: number
+): { newCheckOutIso: string | null; newDurationUnits: number } {
+  const units = Number.isInteger(addedUnits) && addedUnits >= 1 ? addedUnits : 0;
+  const currentCheckOutMs = booking.check_out_at ? Date.parse(booking.check_out_at) : NaN;
+  const addMs =
+    booking.booking_type === "full_day" ? units * 24 * 3600 * 1000 : units * 3600 * 1000;
+  return {
+    newCheckOutIso: Number.isFinite(currentCheckOutMs) && units > 0
+      ? new Date(currentCheckOutMs + addMs).toISOString()
+      : null,
+    newDurationUnits: (booking.duration_units ?? 0) + units,
+  };
+}
+
+/**
  * Explain why a booking cannot be edited right now, or return null when eligible.
  * Only pending and confirmed bookings may be edited.
  */

@@ -1,6 +1,7 @@
 import {
   AlertTriangle,
   CalendarCheck2,
+  CalendarPlus,
   CheckCircle2,
   Edit3,
   LogIn,
@@ -22,6 +23,7 @@ import {
   canCheckOutBooking,
   canConfirmBooking,
   canEditBooking,
+  canExtendBooking,
   canMarkNoShowBooking,
   formatBookingDateTime,
   formatBookingDuration,
@@ -38,6 +40,7 @@ import {
   getCheckOutBlockReason,
   getConfirmBookingBlockReason,
   getEditBookingBlockReason,
+  getExtendBookingBlockReason,
   getMarkNoShowBlockReason,
   getNoShowCutoffBlockReason,
   getRoomStatusLabel,
@@ -79,6 +82,7 @@ export interface BookingLifecycleActionsProps {
   onCheckOut: (bookingId: number) => void | Promise<void>;
   onConfirm?: (bookingId: number) => void | Promise<void>;
   onEdit?: (booking: StaffBooking) => void;
+  onExtend?: (booking: StaffBooking) => void;
   onCancel?: (bookingId: number, cancellationReason?: string | null) => void | Promise<void>;
   onMarkNoShow?: (bookingId: number, noShowReason?: string | null) => void | Promise<void>;
   successMessage?: string | null;
@@ -238,6 +242,7 @@ export function BookingLifecycleActionsView({
   onCheckOut: _onCheckOut,
   onConfirm: _onConfirm,
   onEdit,
+  onExtend,
   onCancel: _onCancel,
   onMarkNoShow: _onMarkNoShow,
   successMessage = null,
@@ -261,6 +266,8 @@ export function BookingLifecycleActionsView({
   const confirmBlockReason = getConfirmBookingBlockReason(booking);
   const editAllowed = canEditBooking(booking);
   const editBlockReason = getEditBookingBlockReason(booking);
+  const extendAllowed = canExtendBooking(booking);
+  const extendBlockReason = getExtendBookingBlockReason(booking);
   const checkInAllowed = canCheckInBooking(booking);
   const checkInBlockReason = getCheckInBlockReason(booking);
   const checkOutAllowed = canCheckOutBooking(booking);
@@ -679,6 +686,24 @@ export function BookingLifecycleActionsView({
                 >
                   <LogOut size={16} aria-hidden="true" />
                   {isBusy ? "Processing Check-Out..." : "Check Out"}
+                </Button>
+              ) : null}
+
+              {(isConfirmed || isCheckedIn) && onExtend ? (
+                <Button
+                  variant="secondary"
+                  size="md"
+                  disabled={isBusy || !extendAllowed}
+                  aria-disabled={isBusy || !extendAllowed}
+                  title={extendBlockReason ?? undefined}
+                  onClick={() => {
+                    if (!isBusy && extendAllowed && booking) {
+                      onExtend(booking);
+                    }
+                  }}
+                >
+                  <CalendarPlus size={16} aria-hidden="true" />
+                  Extend Stay
                 </Button>
               ) : null}
             </div>

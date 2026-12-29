@@ -11,7 +11,6 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
-from unittest.mock import patch
 
 from flask_migrate import downgrade, upgrade
 from sqlalchemy import inspect as sa_inspect, text
@@ -24,6 +23,7 @@ if str(BACKEND_DIR) not in sys.path:
 from app import create_app
 from app.extensions import db
 from app.models import (
+    AdminAuditLog,
     Booking,
     Branch,
     BranchPricingRule,
@@ -37,6 +37,7 @@ from app.models import (
     RoomCategory,
     User,
 )
+from app.services.payment_gateway import RazorpayAdapter
 from app.services.booking_service import (
     PROPERTY_TIMEZONE,
     _is_user_uniqueness_integrity_error,
@@ -148,7 +149,7 @@ class PostgreSQLIntegrationTestCase(unittest.TestCase):
             db.session.execute(
                 text(
                     "TRUNCATE TABLE "
-                    "customer_feedbacks, dashboard_notifications, payment_webhook_events, "
+                    "admin_audit_logs, customer_feedbacks, dashboard_notifications, payment_webhook_events, "
                     "payment_attempts, payments, booking_idempotency_records, bookings, "
                     "expenses, pricing_audit_logs, branch_pricing_rules, rooms, "
                     "room_categories, token_blocklist, users, branches "
@@ -161,6 +162,47 @@ class PostgreSQLIntegrationTestCase(unittest.TestCase):
         with self.app.app_context():
             db.session.remove()
             db.engine.dispose()
+
+    @classmethod
+    def _build_mock_razorpay_adapter(cls, *, order_id: str, payment_id: str, amount_paise: int) -> RazorpayAdapter:
+        def _mock_urlopen(req, timeout=10):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            if url.endswith("/orders"):
+                sent = json.loads(req.data.decode("utf-8"))
+                return _FakeHTTPResponse(
+                    {
+                        "id": order_id,
+                        "entity": "order",
+                        "amount": sent["amount"],
+                        "currency": sent["currency"],
+                        "receipt": sent["receipt"],
+                        "status": "created",
+                    }
+                )
+            if url.endswith(f"/payments/{payment_id}"):
+                return _FakeHTTPResponse(
+                    {
+                        "id": payment_id,
+                        "entity": "payment",
+                        "order_id": order_id,
+                        "amount": amount_paise,
+                        "currency": "INR",
+                        "status": "captured",
+                        "captured": True,
+                        "method": "upi",
+                    }
+                )
+            raise AssertionError(f"Unexpected HTTP call in mock: {url}")
+
+        return RazorpayAdapter(
+            key_id="rzp_test_HotelHGrandPG",
+            key_secret="rzp_test_pg_secret_123456",
+            webhook_secret="rzp_pg_webhook_secret_7890",
+            environment="test",
+            live_mode_approved=False,
+            unique_receipt=True,
+            urlopen_fn=_mock_urlopen,
+        )
 
     def _login(self, client, email: str, password: str, expected_role: str | None = None) -> str:
         payload = {"email": email, "password": password}
@@ -243,7 +285,7 @@ class PostgreSQLIntegrationTestCase(unittest.TestCase):
             self._reset_schema_and_replay_migrations()
 
             rev = db.session.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-            self.assertEqual(rev, "e8a3c1d9f4b2")
+            self.assertEqual(rev, "c9f1a4b7d208")
 
             insp = sa_inspect(db.engine)
             self.assertEqual(insp.dialect.name, "postgresql")
@@ -307,7 +349,7 @@ class PostgreSQLIntegrationTestCase(unittest.TestCase):
             upgrade(directory=_MIGRATIONS_DIR, revision="head")
             self.assertEqual(
                 db.session.execute(text("SELECT version_num FROM alembic_version")).scalar_one(),
-                "e8a3c1d9f4b2",
+                "c9f1a4b7d208",
             )
 
     def test_02_case_insensitive_functional_unique_indexes_reject_variants(self):
@@ -493,6 +535,42 @@ class PostgreSQLIntegrationTestCase(unittest.TestCase):
         )
         self.assertEqual(pre_fb.status_code, 409)
 
+        # Complete verified online payment before check-in (online bookings start pending)
+        fake_order_id = "order_PGTest04_001"
+        fake_payment_id = "pay_PGTest04_001"
+        self.app.config["PAYMENT_GATEWAY_ADAPTER_OVERRIDE"] = self._build_mock_razorpay_adapter(
+            order_id=fake_order_id,
+            payment_id=fake_payment_id,
+            amount_paise=59900,
+        )
+        try:
+            ord_resp = client.post(
+                f"/api/public/bookings/{booking_ref}/payments/order",
+                json={},
+                headers={
+                    "X-Guest-Token": guest_token,
+                    "Idempotency-Key": str(uuid.uuid4()),
+                },
+            )
+            self.assertEqual(ord_resp.status_code, 201, ord_resp.get_data(as_text=True))
+            ver_resp = client.post(
+                f"/api/public/bookings/{booking_ref}/payments/verify",
+                json={
+                    "razorpay_order_id": fake_order_id,
+                    "razorpay_payment_id": fake_payment_id,
+                    "razorpay_signature": _razorpay_checkout_sig(
+                        "rzp_test_pg_secret_123456",
+                        fake_order_id,
+                        fake_payment_id,
+                    ),
+                },
+                headers={"X-Guest-Token": guest_token},
+            )
+            self.assertEqual(ver_resp.status_code, 200, ver_resp.get_data(as_text=True))
+            self.assertEqual(ver_resp.get_json()["booking_status"], "confirmed")
+        finally:
+            self.app.config.pop("PAYMENT_GATEWAY_ADAPTER_OVERRIDE", None)
+
         # Staff check-in & check-out
         owner_token = self._login(client, "owner@hotelhgrand.in", "StrongOwnerPass!2026", "owner")
         owner_headers = {"Authorization": f"Bearer {owner_token}"}
@@ -608,37 +686,12 @@ class PostgreSQLIntegrationTestCase(unittest.TestCase):
 
         fake_order_id = "order_PGTest000001"
         fake_payment_id = "pay_PGTest000001"
-
-        def _mock_urlopen_success(req, timeout=10):
-            url = req.full_url if hasattr(req, "full_url") else str(req)
-            if url.endswith("/orders"):
-                sent = json.loads(req.data.decode("utf-8"))
-                return _FakeHTTPResponse(
-                    {
-                        "id": fake_order_id,
-                        "entity": "order",
-                        "amount": sent["amount"],
-                        "currency": sent["currency"],
-                        "receipt": sent["receipt"],
-                        "status": "created",
-                    }
-                )
-            if url.endswith(f"/payments/{fake_payment_id}"):
-                return _FakeHTTPResponse(
-                    {
-                        "id": fake_payment_id,
-                        "entity": "payment",
-                        "order_id": fake_order_id,
-                        "amount": 59900,
-                        "currency": "INR",
-                        "status": "captured",
-                        "captured": True,
-                        "method": "upi",
-                    }
-                )
-            raise AssertionError(f"Unexpected HTTP call in mock: {url}")
-
-        with patch("urllib.request.urlopen", side_effect=_mock_urlopen_success):
+        self.app.config["PAYMENT_GATEWAY_ADAPTER_OVERRIDE"] = self._build_mock_razorpay_adapter(
+            order_id=fake_order_id,
+            payment_id=fake_payment_id,
+            amount_paise=59900,
+        )
+        try:
             ord_resp = client.post(
                 f"/api/public/bookings/{booking_ref}/payments/order",
                 json={},
@@ -661,6 +714,8 @@ class PostgreSQLIntegrationTestCase(unittest.TestCase):
             )
             self.assertEqual(ver_resp.status_code, 200, ver_resp.get_data(as_text=True))
             self.assertEqual(ver_resp.get_json()["payment_status"], "paid")
+        finally:
+            self.app.config.pop("PAYMENT_GATEWAY_ADAPTER_OVERRIDE", None)
 
         # Duplicate webhook event idempotency on PG
         wh_payload = json.dumps(
@@ -999,6 +1054,483 @@ class PostgreSQLIntegrationTestCase(unittest.TestCase):
                 db.session.execute(text("REVOKE USAGE ON SCHEMA public FROM hhg_rls_tester"))
                 db.session.execute(text("DROP ROLE IF EXISTS hhg_rls_tester"))
                 db.session.commit()
+
+    def test_09_turnaround_inventory_adjustment_extension_and_pg_locking(self):
+        client = self.app.test_client()
+        with self.app.app_context():
+            data = self._seed_standard_setup()
+            b1_id = data["b1"].id
+            b2_id = data["b2"].id
+            c1_id = data["c1"].id
+            owner_id = data["owner"].id
+            r1_non_ac_id = data["r1_non_ac"].id
+            r1_ac_id = data["r1_ac"].id
+            r2_non_ac_id = data["r2_non_ac"].id
+
+            guest = User(
+                full_name="PG Turnaround Guest",
+                email="pg-turnaround@example.com",
+                phone="+919800000201",
+                phone_e164="+919800000201",
+                role="customer",
+                is_active=True,
+            )
+            db.session.add(guest)
+            db.session.commit()
+            guest_id = guest.id
+
+        owner_token = self._login(client, "owner@hotelhgrand.in", "StrongOwnerPass!2026", "owner")
+        mgr_token = self._login(client, "mgr1@hotelhgrand.in", "StrongMgrPass!2026", "branch_manager")
+        owner_headers = {"Authorization": f"Bearer {owner_token}"}
+        mgr_headers = {"Authorization": f"Bearer {mgr_token}"}
+
+        # 1. RBAC on turnaround configuration (manager scoped to b1, owner updates b2)
+        self.assertEqual(
+            client.patch(
+                f"/api/branches/{b2_id}/turnaround",
+                json={"cleaning_buffer_minutes": 45},
+                headers=mgr_headers,
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            client.patch(
+                f"/api/branches/{b1_id}/turnaround",
+                json={"cleaning_buffer_minutes": 30, "reason": "PG 30m turnaround"},
+                headers=mgr_headers,
+            ).status_code,
+            200,
+        )
+        self.assertEqual(
+            client.patch(
+                f"/api/branches/{b2_id}/turnaround",
+                json={"cleaning_buffer_minutes": 45, "reason": "PG owner turnaround"},
+                headers=owner_headers,
+            ).status_code,
+            200,
+        )
+
+        # 2. 4 PM - 6 PM booking blocks before 6:30 PM, allows 6:30 PM
+        mon_4pm = _future_ist_weekday_utc(0, 16)
+        mon_6pm = mon_4pm + timedelta(hours=2)
+        mon_615pm = mon_6pm + timedelta(minutes=15)
+        mon_630pm = mon_6pm + timedelta(minutes=30)
+
+        first_res = client.post(
+            "/api/bookings",
+            headers=mgr_headers,
+            json={
+                "user_id": guest_id,
+                "room_id": r1_ac_id,
+                "booking_type": "hourly",
+                "booking_source": "walk_in",
+                "check_in_at": mon_4pm.isoformat(),
+                "check_out_at": mon_6pm.isoformat(),
+                "guest_count": 2,
+                "confirm": True,
+            },
+        )
+        self.assertEqual(first_res.status_code, 201, first_res.get_data(as_text=True))
+
+        blocked_615 = client.post(
+            "/api/bookings",
+            headers=mgr_headers,
+            json={
+                "user_id": guest_id,
+                "room_id": r1_ac_id,
+                "booking_type": "hourly",
+                "booking_source": "offline",
+                "check_in_at": mon_615pm.isoformat(),
+                "check_out_at": (mon_615pm + timedelta(hours=2)).isoformat(),
+                "guest_count": 1,
+            },
+        )
+        self.assertEqual(blocked_615.status_code, 409)
+
+        allowed_630 = client.post(
+            "/api/bookings",
+            headers=mgr_headers,
+            json={
+                "user_id": guest_id,
+                "room_id": r1_ac_id,
+                "booking_type": "hourly",
+                "booking_source": "offline",
+                "check_in_at": mon_630pm.isoformat(),
+                "check_out_at": (mon_630pm + timedelta(hours=2)).isoformat(),
+                "guest_count": 1,
+            },
+        )
+        self.assertEqual(allowed_630.status_code, 201, allowed_630.get_data(as_text=True))
+
+        # 3. Inventory adjustment cannot override reservations or restore occupied/cleaning rooms
+        self.assertEqual(
+            client.post(
+                "/api/rooms/inventory/adjust",
+                headers=mgr_headers,
+                json={
+                    "branch_id": b1_id,
+                    "category_id": c1_id,
+                    "room_ids": [r1_ac_id],
+                    "action": "block",
+                    "status": "maintenance",
+                },
+            ).status_code,
+            409,
+        )
+        self.assertEqual(
+            client.post(
+                "/api/rooms/inventory/adjust",
+                headers=mgr_headers,
+                json={
+                    "branch_id": b1_id,
+                    "category_id": c1_id,
+                    "room_ids": [r1_non_ac_id],
+                    "action": "block",
+                    "status": "maintenance",
+                    "reason": "Scheduled maintenance",
+                },
+            ).status_code,
+            200,
+        )
+        self.assertEqual(
+            client.post(
+                "/api/rooms/inventory/adjust",
+                headers=mgr_headers,
+                json={
+                    "branch_id": b1_id,
+                    "category_id": c1_id,
+                    "room_ids": [r1_non_ac_id],
+                    "action": "restore",
+                    "reason": "Maintenance finished",
+                },
+            ).status_code,
+            200,
+        )
+
+        # Delayed checkout -> room becomes cleaning -> both status override and inventory restore blocked
+        with self.app.app_context():
+            delayed_ci = datetime.now(timezone.utc) - timedelta(hours=2)
+            delayed_booking = Booking(
+                booking_reference="HGR-PG-DELAYED-1",
+                branch_id=b1_id,
+                room_id=r1_non_ac_id,
+                user_id=guest_id,
+                booking_type="hourly",
+                booking_source="walk_in",
+                status="checked_in",
+                check_in_at=delayed_ci,
+                check_out_at=datetime.now(timezone.utc) - timedelta(minutes=10),
+                actual_check_in_at=delayed_ci,
+                guest_count=1,
+                duration_units=2,
+                unit_rate=Decimal("599.00"),
+                total_amount=Decimal("599.00"),
+            )
+            r1_obj = db.session.get(Room, r1_non_ac_id)
+            r1_obj.status = "occupied"
+            db.session.add(delayed_booking)
+            db.session.commit()
+            delayed_booking_id = delayed_booking.id
+
+        # Occupied room cannot be restored via inventory adjust
+        self.assertEqual(
+            client.post(
+                "/api/rooms/inventory/adjust",
+                headers=mgr_headers,
+                json={
+                    "branch_id": b1_id,
+                    "category_id": c1_id,
+                    "room_ids": [r1_non_ac_id],
+                    "action": "restore",
+                },
+            ).status_code,
+            409,
+        )
+
+        co_res = client.patch(
+            f"/api/bookings/{delayed_booking_id}/check-out",
+            headers=mgr_headers,
+            json={},
+        )
+        self.assertEqual(co_res.status_code, 200, co_res.get_data(as_text=True))
+        self.assertEqual(co_res.get_json()["booking"]["room"]["status"], "cleaning")
+
+        # Turnaround active blocks immediate status restore -> available (409 turnaround_active)
+        early_status = client.patch(
+            f"/api/rooms/{r1_non_ac_id}/status",
+            headers=mgr_headers,
+            json={"status": "available"},
+        )
+        self.assertEqual(early_status.status_code, 409)
+        self.assertEqual(early_status.get_json()["error"], "turnaround_active")
+
+        # Even after turnaround elapses, inventory adjust restore refuses a room still in 'cleaning'
+        with self.app.app_context():
+            delayed_row = db.session.get(Booking, delayed_booking_id)
+            delayed_row.actual_check_out_at = datetime.now(timezone.utc) - timedelta(minutes=35)
+            db.session.commit()
+
+        cleaning_restore_res = client.post(
+            "/api/rooms/inventory/adjust",
+            headers=mgr_headers,
+            json={
+                "branch_id": b1_id,
+                "category_id": c1_id,
+                "room_ids": [r1_non_ac_id],
+                "action": "restore",
+            },
+        )
+        self.assertEqual(cleaning_restore_res.status_code, 409)
+
+        # Complete housekeeping cleanly
+        self.assertEqual(
+            client.patch(
+                f"/api/rooms/{r1_non_ac_id}/status",
+                headers=mgr_headers,
+                json={"status": "available"},
+            ).status_code,
+            200,
+        )
+
+        # 4. Same-room 24h -> 48h extension preserving payment history + real PG FOR UPDATE concurrency
+        # Clear b2 turnaround back to 0 so concurrent +24h extension vs immediate follow-up booking compete directly
+        self.assertEqual(
+            client.patch(
+                f"/api/branches/{b2_id}/turnaround",
+                json={"cleaning_buffer_minutes": 0},
+                headers=owner_headers,
+            ).status_code,
+            200,
+        )
+        day1 = _future_ist_weekday_utc(2, 14)
+        day2 = day1 + timedelta(days=1)
+        b2_create = client.post(
+            "/api/bookings",
+            headers=owner_headers,
+            json={
+                "user_id": guest_id,
+                "room_id": r2_non_ac_id,
+                "booking_type": "full_day",
+                "booking_source": "walk_in",
+                "check_in_at": day1.isoformat(),
+                "check_out_at": day2.isoformat(),
+                "guest_count": 2,
+                "confirm": True,
+                "initial_payment": {
+                    "amount_paid": 1299.00,
+                    "payment_method": "upi",
+                },
+            },
+        )
+        self.assertEqual(b2_create.status_code, 201, b2_create.get_data(as_text=True))
+        b2_booking_id = b2_create.get_json()["booking"]["id"]
+
+        with self.app.app_context():
+            c2_id = db.session.execute(
+                db.select(RoomCategory.id).where(RoomCategory.branch_id == b2_id)
+            ).scalar_one()
+
+        # Deterministic same-room 24h -> 48h conflict rejection (turnaround/conflict) then success
+        day3_blocker = client.post(
+            "/api/bookings",
+            headers=owner_headers,
+            json={
+                "user_id": guest_id,
+                "room_id": r2_non_ac_id,
+                "booking_type": "hourly",
+                "booking_source": "offline",
+                "check_in_at": (day2 + timedelta(hours=2)).isoformat(),
+                "check_out_at": (day2 + timedelta(hours=4)).isoformat(),
+                "guest_count": 1,
+                "confirm": True,
+            },
+        )
+        self.assertEqual(day3_blocker.status_code, 201)
+        blocker_id = day3_blocker.get_json()["booking"]["id"]
+
+        blocked_ext = client.patch(
+            f"/api/bookings/{b2_booking_id}/extend",
+            headers=owner_headers,
+            json={"extend_days": 1},
+        )
+        self.assertEqual(blocked_ext.status_code, 409)
+
+        self.assertEqual(
+            client.patch(
+                f"/api/bookings/{blocker_id}/cancel",
+                headers=owner_headers,
+                json={"cancellation_reason": "Clear slot for deterministic extension"},
+            ).status_code,
+            200,
+        )
+
+        # Deterministic same-room 24h -> 48h extension (always verifies total, payment preservation, and audit log)
+        det_ext = client.patch(
+            f"/api/bookings/{b2_booking_id}/extend",
+            headers=owner_headers,
+            json={"extend_days": 1, "reason": "PG deterministic +24h extension"},
+        )
+        self.assertEqual(det_ext.status_code, 200, det_ext.get_data(as_text=True))
+        with self.app.app_context():
+            b2_row = db.session.get(Booking, b2_booking_id)
+            pmts = db.session.execute(
+                db.select(Payment).where(Payment.booking_id == b2_booking_id)
+            ).scalars().all()
+            self.assertEqual(b2_row.room_id, r2_non_ac_id)
+            self.assertEqual(b2_row.duration_units, 2)
+            self.assertEqual(Decimal(str(b2_row.total_amount)), Decimal("2598.00"))
+            self.assertEqual(len(pmts), 1)
+            self.assertEqual(Decimal(str(pmts[0].amount)), Decimal("1299.00"))
+            audit_row = db.session.execute(
+                db.select(AdminAuditLog).where(
+                    AdminAuditLog.action == "booking_extended",
+                    AdminAuditLog.target_id == str(b2_booking_id),
+                )
+            ).scalars().first()
+            self.assertIsNotNone(audit_row)
+            self.assertEqual(audit_row.actor_user_id, owner_id)
+
+        # 5. Real PostgreSQL FOR UPDATE OF rooms lock contention:
+        # Booking b3 occupies [day4, day5); Thread A holds FOR UPDATE on r2_non_ac while extending b3 (+24h),
+        # Thread B enters real PostgreSQL FOR UPDATE on the same r2_non_ac and must block until Thread A commits,
+        # then observe the committed extension and fail with 409 booking_conflict.
+        day4 = day2 + timedelta(days=2)
+        day5 = day4 + timedelta(days=1)
+        b3_create = client.post(
+            "/api/bookings",
+            headers=owner_headers,
+            json={
+                "user_id": guest_id,
+                "room_id": r2_non_ac_id,
+                "booking_type": "full_day",
+                "booking_source": "walk_in",
+                "check_in_at": day4.isoformat(),
+                "check_out_at": day5.isoformat(),
+                "guest_count": 2,
+                "confirm": True,
+            },
+        )
+        self.assertEqual(b3_create.status_code, 201, b3_create.get_data(as_text=True))
+        b3_booking_id = b3_create.get_json()["booking"]["id"]
+
+        from unittest.mock import patch as mock_patch
+        from app.routes import bookings as bookings_route
+        from app.services import availability as avail_svc
+
+        orig_lock_room = avail_svc.lock_room_for_update
+        orig_resolve_ext_pricing = bookings_route.resolve_booking_extension_pricing
+
+        thread_role = threading.local()
+        holder_acquired_pg_lock = threading.Event()
+        contender_entering_pg_lock = threading.Event()
+        events_lock = threading.Lock()
+        events: list[str] = []
+
+        def _record_event(label: str) -> None:
+            with events_lock:
+                events.append(label)
+
+        def _instrumented_lock_room(room_id: int):
+            role = getattr(thread_role, "name", None)
+            if role == "public" and room_id == r2_non_ac_id:
+                self.assertTrue(
+                    holder_acquired_pg_lock.wait(timeout=10),
+                    "Extend worker did not acquire PG FOR UPDATE lock in time.",
+                )
+                _record_event("public_entering_pg_lock")
+                contender_entering_pg_lock.set()
+            locked = orig_lock_room(room_id)
+            if role == "extend" and room_id == r2_non_ac_id:
+                _record_event("extend_acquired_pg_lock")
+                holder_acquired_pg_lock.set()
+            elif role == "public" and room_id == r2_non_ac_id:
+                _record_event("public_acquired_pg_lock")
+            return locked
+
+        def _instrumented_resolve_ext_pricing(*args, **kwargs):
+            result = orig_resolve_ext_pricing(*args, **kwargs)
+            if getattr(thread_role, "name", None) == "extend":
+                self.assertTrue(
+                    contender_entering_pg_lock.wait(timeout=10),
+                    "Public booking worker did not enter PG FOR UPDATE lock in time.",
+                )
+                _record_event("extend_about_to_commit")
+            return result
+
+        def _extend_worker() -> int:
+            thread_role.name = "extend"
+            try:
+                local_client = self.app.test_client()
+                resp = local_client.patch(
+                    f"/api/bookings/{b3_booking_id}/extend",
+                    headers=owner_headers,
+                    json={"extend_days": 1, "reason": "PG lock contention +24h extension"},
+                )
+                return resp.status_code
+            finally:
+                holder_acquired_pg_lock.set()
+                thread_role.name = None
+
+        def _public_race_worker_scoped() -> int:
+            thread_role.name = "public"
+            try:
+                local_client = self.app.test_client()
+                resp = local_client.post(
+                    "/api/public/bookings",
+                    headers={"Idempotency-Key": str(uuid.uuid4())},
+                    json={
+                        "branch_id": b2_id,
+                        "category_id": c2_id,
+                        "is_ac": False,
+                        "booking_type": "hourly",
+                        "check_in_at": (day5 + timedelta(hours=1)).isoformat(),
+                        "check_out_at": (day5 + timedelta(hours=3)).isoformat(),
+                        "guest_count": 1,
+                        "full_name": "PG Race Contender",
+                        "email": "pg-race-contender@example.com",
+                        "phone": "+919800000299",
+                    },
+                )
+                return resp.status_code
+            finally:
+                contender_entering_pg_lock.set()
+                thread_role.name = None
+
+        with (
+            mock_patch.object(avail_svc, "lock_room_for_update", side_effect=_instrumented_lock_room),
+            mock_patch.object(
+                bookings_route,
+                "resolve_booking_extension_pricing",
+                side_effect=_instrumented_resolve_ext_pricing,
+            ),
+            ThreadPoolExecutor(max_workers=2) as pool,
+        ):
+            f_ext = pool.submit(_extend_worker)
+            f_pub = pool.submit(_public_race_worker_scoped)
+            ext_code = f_ext.result()
+            pub_code = f_pub.result()
+
+        self.assertEqual(ext_code, 200)
+        self.assertEqual(pub_code, 409)
+        self.assertEqual(
+            events,
+            [
+                "extend_acquired_pg_lock",
+                "public_entering_pg_lock",
+                "extend_about_to_commit",
+                "public_acquired_pg_lock",
+            ],
+        )
+        with self.app.app_context():
+            b3_row = db.session.get(Booking, b3_booking_id)
+            self.assertEqual(b3_row.duration_units, 2)
+            late_window_bookings = db.session.execute(
+                db.select(db.func.count(Booking.id)).where(
+                    Booking.room_id == r2_non_ac_id,
+                    Booking.check_in_at >= day4,
+                )
+            ).scalar_one()
+            self.assertEqual(late_window_bookings, 1)
 
 
 if __name__ == "__main__":

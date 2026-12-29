@@ -4,11 +4,14 @@ import type {
   BranchPricingRule,
   CreateBranchPricingRulePayload,
   CreateRoomPayload,
+  InventoryAuditLogsResponse,
   PricingAuditLogsResponse,
   PublicAvailabilityResponse,
   RoomBookingHistoryResponse,
   RoomCategory,
   RoomCategoryPayload,
+  RoomInventoryAdjustPayload,
+  RoomInventoryAdjustResponse,
   RoomInventorySummaryResponse,
   RoomStatus,
   StaffRoom,
@@ -97,11 +100,15 @@ export async function updateStaffRoom(
 export async function patchStaffRoomStatus(
   roomId: number,
   status: RoomStatus,
-  notes?: string | null
+  notes?: string | null,
+  reason?: string | null
 ): Promise<StaffRoom> {
-  const body: { status: RoomStatus; notes?: string | null } = { status };
+  const body: { status: RoomStatus; notes?: string | null; reason?: string | null } = { status };
   if (notes !== undefined) {
     body.notes = notes;
+  }
+  if (reason !== undefined) {
+    body.reason = reason;
   }
   const data = await apiPatch<{ message: string; room: StaffRoom }>(
     `/rooms/${roomId}/status`,
@@ -193,13 +200,56 @@ export async function updateStaffCategory(
   return data.room_category;
 }
 
+export interface RoomInventorySummaryQuery {
+  category_id?: number | null;
+  check_in_at?: string;
+  check_out_at?: string;
+}
+
 export async function fetchRoomInventorySummary(
   branchId?: number | null,
+  filtersOrSignal?: RoomInventorySummaryQuery | AbortSignal,
   signal?: AbortSignal
 ): Promise<RoomInventorySummaryResponse> {
+  const isAbortSignal =
+    typeof AbortSignal !== "undefined" && filtersOrSignal instanceof AbortSignal;
+  const query = isAbortSignal ? undefined : (filtersOrSignal as RoomInventorySummaryQuery | undefined);
+  const resolvedSignal = isAbortSignal
+    ? (filtersOrSignal as AbortSignal)
+    : signal;
   return apiGet<RoomInventorySummaryResponse>("/rooms/inventory-summary", {
     auth: true,
-    params: { branch_id: branchId },
+    params: {
+      branch_id: branchId,
+      category_id: query?.category_id,
+      check_in_at: query?.check_in_at || undefined,
+      check_out_at: query?.check_out_at || undefined,
+    },
+    signal: resolvedSignal,
+  });
+}
+
+export async function adjustRoomInventory(
+  payload: RoomInventoryAdjustPayload
+): Promise<RoomInventoryAdjustResponse> {
+  return apiPost<RoomInventoryAdjustResponse>("/rooms/inventory/adjust", payload, {
+    auth: true,
+  });
+}
+
+export async function fetchInventoryAuditLogs(
+  filters?: { branch_id?: number | null; category_id?: number | null; action?: string; page?: number; limit?: number },
+  signal?: AbortSignal
+): Promise<InventoryAuditLogsResponse> {
+  return apiGet<InventoryAuditLogsResponse>("/rooms/inventory-audit-logs", {
+    auth: true,
+    params: {
+      branch_id: filters?.branch_id,
+      category_id: filters?.category_id,
+      action: filters?.action || undefined,
+      page: filters?.page,
+      limit: filters?.limit,
+    },
     signal,
   });
 }

@@ -1,7 +1,7 @@
 import hashlib
 import json
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from flask import Blueprint, current_app, jsonify, request
 from sqlalchemy import or_
@@ -23,7 +23,7 @@ from app.models import (
     Room,
     User,
 )
-from app.models.base import utcnow
+from app.models.base import ensure_utc, utcnow
 from app.routes.helpers import (
     INT32_MAX,
     build_user_phone_search_clauses,
@@ -42,12 +42,17 @@ from app.services.availability import (
     BLOCKING_BOOKING_STATUSES,
     SUPPORTED_CURRENCY,
     ZERO_MONEY,
+    _format_ist_timestamp_label,
     compute_booking_balance,
+    get_branch_cleaning_buffer_delta,
+    get_room_active_turnaround_until,
+    has_overlapping_blocking_booking,
     is_room_available,
     lock_booking_payments_for_update,
     lock_room_and_booking,
     lock_room_for_update,
     parse_utc_datetime,
+    resolve_booking_extension_pricing,
     resolve_room_booking_pricing,
     to_money_decimal,
     validate_booking_source,
@@ -272,6 +277,33 @@ def _load_authorized_booking(booking_id: int, user: User) -> tuple[Booking | Non
         return None, json_error("forbidden", "You do not have access to this booking.", 403)
 
     return booking, None
+
+
+def _lock_current_room_and_booking(
+    booking_id: int,
+    initial_room_id: int,
+) -> tuple[Room | None, Booking | None, tuple | None]:
+    """Lock Room then Booking in canonical order, retrying once if room_id changed before lock."""
+    room, booking = lock_room_and_booking(booking_id, initial_room_id)
+    if booking is None:
+        db.session.rollback()
+        return None, None, json_error("not_found", "Booking was not found.", 404)
+
+    if room is None or booking.room_id != room.id:
+        db.session.rollback()
+        room, booking = lock_room_and_booking(booking_id, booking.room_id)
+        if booking is None:
+            db.session.rollback()
+            return None, None, json_error("not_found", "Booking was not found.", 404)
+        if room is None or booking.room_id != room.id:
+            db.session.rollback()
+            return None, None, json_error(
+                "booking_conflict",
+                "Booking room assignment changed concurrently. Please retry.",
+                409,
+            )
+
+    return room, booking, None
 
 
 OFFLINE_BOOKING_PAYMENT_METHODS = ("cash", "upi", "card", "bank_transfer", "wallet")
@@ -1226,10 +1258,9 @@ def confirm_booking(booking_id: int):
     target_room_id = initial_booking.room_id
     try:
         db.session.rollback()
-        room, booking = lock_room_and_booking(booking_id, target_room_id)
-        if booking is None:
-            db.session.rollback()
-            return json_error("not_found", "Booking was not found.", 404)
+        room, booking, lock_err = _lock_current_room_and_booking(booking_id, target_room_id)
+        if lock_err is not None:
+            return lock_err
 
         if not authorize_branch_access(booking.branch_id, current_user):
             db.session.rollback()
@@ -1306,10 +1337,9 @@ def check_in_booking(booking_id: int):
     target_room_id = initial_booking.room_id
     try:
         db.session.rollback()
-        room, booking = lock_room_and_booking(booking_id, target_room_id)
-        if booking is None:
-            db.session.rollback()
-            return json_error("not_found", "Booking was not found.", 404)
+        room, booking, lock_err = _lock_current_room_and_booking(booking_id, target_room_id)
+        if lock_err is not None:
+            return lock_err
 
         if not authorize_branch_access(booking.branch_id, current_user):
             db.session.rollback()
@@ -1335,6 +1365,21 @@ def check_in_booking(booking_id: int):
                 f"Room cannot be checked in while status is {room.status!r}.",
                 409,
             )
+
+        buf = get_branch_cleaning_buffer_delta(branch_id=room.branch_id, branch=room.branch)
+        if buf > timedelta(0):
+            turnaround_until = get_room_active_turnaround_until(room.id, buffer_delta=buf)
+            if turnaround_until is not None:
+                db.session.rollback()
+                buf_mins = int(buf.total_seconds() // 60)
+                return json_error(
+                    "turnaround_active",
+                    (
+                        f"Room cannot be checked in while the {buf_mins}-minute cleaning turnaround "
+                        f"is active until {_format_ist_timestamp_label(turnaround_until)}."
+                    ),
+                    409,
+                )
 
         other_checked_in = (
             db.session.execute(
@@ -1395,10 +1440,9 @@ def check_out_booking(booking_id: int):
     target_room_id = initial_booking.room_id
     try:
         db.session.rollback()
-        room, booking = lock_room_and_booking(booking_id, target_room_id)
-        if booking is None:
-            db.session.rollback()
-            return json_error("not_found", "Booking was not found.", 404)
+        room, booking, lock_err = _lock_current_room_and_booking(booking_id, target_room_id)
+        if lock_err is not None:
+            return lock_err
 
         if not authorize_branch_access(booking.branch_id, current_user):
             db.session.rollback()
@@ -1440,17 +1484,269 @@ def check_out_booking(booking_id: int):
 @bookings_bp.route("/<int:booking_id>/extend", methods=["PATCH"])
 @roles_required("owner", "branch_manager")
 def extend_booking(booking_id: int):
-    """Disabled endpoint: booking stay extensions must be handled offline by branch staff."""
+    """Extend a confirmed or checked-in booking on the same physical room with conflict & turnaround checks."""
     current_user = get_current_user()
-    _, err = _load_authorized_booking(booking_id, current_user)
-    if err is not None:
-        return err
+    initial_booking = db.session.get(Booking, booking_id)
+    if initial_booking is None:
+        return json_error("not_found", "Booking was not found.", 404)
 
-    db.session.rollback()
-    return json_error(
-        "operation_not_supported",
-        "Booking stay extensions are disabled. Staff must handle stay extensions offline at the branch.",
-        400,
+    if not authorize_branch_access(initial_booking.branch_id, current_user):
+        return json_error("forbidden", "You do not have access to this branch.", 403)
+
+    payload, body_err = get_json_body()
+    if body_err is not None:
+        db.session.rollback()
+        return body_err
+
+    has_extend_hours = "extend_hours" in payload and payload.get("extend_hours") is not None
+    has_extend_days = "extend_days" in payload and payload.get("extend_days") is not None
+    has_new_co = (
+        ("new_check_out_at" in payload and payload.get("new_check_out_at") is not None)
+        or ("check_out_at" in payload and payload.get("check_out_at") is not None)
+    )
+    if sum((has_extend_hours, has_extend_days, has_new_co)) != 1:
+        db.session.rollback()
+        return json_error(
+            "validation_error",
+            "Provide exactly one of extend_hours, extend_days, or new_check_out_at.",
+            400,
+        )
+
+    parsed_reason: str | None = None
+    if "reason" in payload and payload.get("reason") is not None:
+        raw_reason = payload.get("reason")
+        if not isinstance(raw_reason, str):
+            db.session.rollback()
+            return json_error("validation_error", "reason must be a string.", 400)
+        cleaned_reason = raw_reason.strip()
+        if len(cleaned_reason) > 500:
+            db.session.rollback()
+            return json_error("validation_error", "reason cannot exceed 500 characters.", 400)
+        parsed_reason = cleaned_reason or None
+
+    parsed_extend_hours: int | None = None
+    if has_extend_hours:
+        parsed_extend_hours, h_err = parse_int(
+            payload.get("extend_hours"),
+            "extend_hours",
+            required=True,
+            minimum=1,
+        )
+        if h_err is not None:
+            db.session.rollback()
+            return h_err
+
+    parsed_extend_days: int | None = None
+    if has_extend_days:
+        parsed_extend_days, d_err = parse_int(
+            payload.get("extend_days"),
+            "extend_days",
+            required=True,
+            minimum=1,
+        )
+        if d_err is not None:
+            db.session.rollback()
+            return d_err
+
+    parsed_new_co: datetime | None = None
+    if has_new_co:
+        raw_co = (
+            payload.get("new_check_out_at")
+            if "new_check_out_at" in payload and payload.get("new_check_out_at") is not None
+            else payload.get("check_out_at")
+        )
+        parsed_new_co, co_err = parse_utc_datetime(raw_co, "new_check_out_at")
+        if co_err is not None:
+            db.session.rollback()
+            return co_err
+
+    target_room_id = initial_booking.room_id
+    try:
+        db.session.rollback()
+        room, booking, lock_err = _lock_current_room_and_booking(booking_id, target_room_id)
+        if lock_err is not None:
+            return lock_err
+
+        if not authorize_branch_access(booking.branch_id, current_user):
+            db.session.rollback()
+            return json_error("forbidden", "You do not have access to this branch.", 403)
+
+        if booking.status not in ("confirmed", "checked_in"):
+            db.session.rollback()
+            return json_error(
+                "invalid_transition",
+                f"Only confirmed or checked-in bookings can be extended (current status: {booking.status!r}).",
+                409,
+            )
+
+        if room is None or room.category is None:
+            db.session.rollback()
+            return json_error("room_not_found", "Associated room or category was not found.", 404)
+
+        bookable_err = validate_room_and_category_bookable(room)
+        if bookable_err is not None:
+            db.session.rollback()
+            return bookable_err
+
+        current_check_in = ensure_utc(booking.check_in_at)
+        current_check_out = ensure_utc(booking.check_out_at)
+
+        if parsed_extend_days is not None:
+            target_check_out = current_check_out + timedelta(days=parsed_extend_days)
+        elif parsed_extend_hours is not None:
+            if booking.booking_type == "full_day" and parsed_extend_hours % 24 != 0:
+                db.session.rollback()
+                return json_error(
+                    "validation_error",
+                    "Full-day bookings must be extended in whole 24-hour day increments.",
+                    400,
+                )
+            target_check_out = current_check_out + timedelta(hours=parsed_extend_hours)
+        else:
+            target_check_out = parsed_new_co
+
+        if target_check_out <= current_check_out:
+            db.session.rollback()
+            return json_error(
+                "validation_error",
+                "Extended check-out time must be strictly after the current check-out time.",
+                400,
+            )
+
+        ext_delta = target_check_out - current_check_out
+        if booking.booking_type == "full_day" and ext_delta % timedelta(days=1) != timedelta(0):
+            db.session.rollback()
+            return json_error(
+                "validation_error",
+                "Full-day bookings must be extended in whole 24-hour day increments.",
+                400,
+            )
+        if booking.booking_type == "hourly" and ext_delta % timedelta(hours=1) != timedelta(0):
+            db.session.rollback()
+            return json_error(
+                "validation_error",
+                "Hourly bookings must be extended in whole-hour increments.",
+                400,
+            )
+
+        if has_overlapping_blocking_booking(
+            room.id,
+            current_check_in,
+            target_check_out,
+            exclude_booking_id=booking.id,
+            branch=room.branch,
+        ):
+            db.session.rollback()
+            buf = get_branch_cleaning_buffer_delta(branch_id=room.branch_id, branch=room.branch)
+            buf_mins = int(buf.total_seconds() // 60)
+            if buf > timedelta(0) and not has_overlapping_blocking_booking(
+                room.id,
+                current_check_in,
+                target_check_out,
+                exclude_booking_id=booking.id,
+                buffer_minutes=0,
+            ):
+                return json_error(
+                    "booking_conflict",
+                    (
+                        f"Cannot extend stay on Room {room.room_number}: extension leaves less than "
+                        f"the required {buf_mins}-minute cleaning turnaround buffer before the next reservation."
+                    ),
+                    409,
+                )
+            return json_error(
+                "booking_conflict",
+                f"Cannot extend stay on Room {room.room_number}: another reservation overlaps the extended dates/times.",
+                409,
+            )
+
+        pricing_result, pricing_err = resolve_booking_extension_pricing(
+            booking,
+            room,
+            target_check_out,
+        )
+        if pricing_err is not None or pricing_result is None:
+            db.session.rollback()
+            return pricing_err
+
+        existing_payments = lock_booking_payments_for_update(booking.id)
+        previous_total = to_money_decimal(booking.total_amount)
+        _, collected_amount, _, _ = compute_booking_balance(booking, existing_payments)
+        if pricing_result.total_amount < collected_amount:
+            db.session.rollback()
+            return json_error(
+                "total_below_paid_amount",
+                (
+                    f"Extended booking total ({pricing_result.total_amount:.2f}) cannot be less than "
+                    f"net collected payments ({collected_amount:.2f})."
+                ),
+                409,
+            )
+
+        previous_duration_units = booking.duration_units
+        previous_check_out_iso = _format_dt(current_check_out)
+
+        booking.check_out_at = target_check_out
+        booking.duration_units = pricing_result.duration_units
+        booking.unit_rate = pricing_result.unit_rate
+        booking.total_amount = pricing_result.total_amount
+        booking.pricing_rule_id = pricing_result.pricing_rule_id
+        booking.pricing_mode = pricing_result.pricing_mode
+        booking.base_package_price = pricing_result.base_package_price
+        booking.extra_person_count = pricing_result.extra_person_count
+        booking.extra_person_fee_total = pricing_result.extra_person_fee_total
+        booking.pricing_snapshot = pricing_result.pricing_snapshot
+
+        record_admin_audit(
+            actor_user_id=current_user.id,
+            action_type="booking_extended",
+            target_type="booking",
+            target_id=booking.id,
+            branch_id=booking.branch_id,
+            reason=parsed_reason or "Staff same-room stay extension",
+            summary=(
+                f"Extended booking {booking.booking_reference} on Room {room.room_number}: "
+                f"{previous_duration_units} -> {booking.duration_units} "
+                f"({'day' if booking.booking_type == 'full_day' else 'hr'}(s))"
+            ),
+            details={
+                "branch_id": booking.branch_id,
+                "category_id": room.category_id,
+                "room_id": room.id,
+                "room_number": room.room_number,
+                "booking_reference": booking.booking_reference,
+                "previous_value": previous_check_out_iso,
+                "new_value": _format_dt(target_check_out),
+                "previous_check_out_at": previous_check_out_iso,
+                "new_check_out_at": _format_dt(target_check_out),
+                "previous_duration_units": previous_duration_units,
+                "new_duration_units": booking.duration_units,
+                "previous_total_amount": float(previous_total),
+                "new_total_amount": float(booking.total_amount),
+                "preserved_paid_amount": float(collected_amount),
+            },
+        )
+
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        return json_error("booking_conflict", "Could not extend booking due to a conflict.", 409)
+    except ValueError:
+        db.session.rollback()
+        current_app.logger.warning("Validation error extending booking %s", booking_id)
+        return json_error("validation_error", "Provided extension details are invalid.", 400)
+    except SQLAlchemyError:
+        return _database_error_response("extend_booking")
+
+    refreshed, _ = _load_authorized_booking(booking.id, current_user)
+    return (
+        jsonify(
+            {
+                "message": "Stay extended successfully on the same room.",
+                "booking": serialize_booking(refreshed),
+            }
+        ),
+        200,
     )
 
 
@@ -1570,10 +1866,9 @@ def mark_booking_no_show(booking_id: int):
     target_room_id = initial_booking.room_id
     try:
         db.session.rollback()
-        room, booking = lock_room_and_booking(booking_id, target_room_id)
-        if booking is None:
-            db.session.rollback()
-            return json_error("not_found", "Booking was not found.", 404)
+        room, booking, lock_err = _lock_current_room_and_booking(booking_id, target_room_id)
+        if lock_err is not None:
+            return lock_err
 
         if not authorize_branch_access(booking.branch_id, current_user):
             db.session.rollback()

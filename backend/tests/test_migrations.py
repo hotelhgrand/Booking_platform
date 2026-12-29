@@ -1082,7 +1082,7 @@ class TestDay10Migration(unittest.TestCase):
                     upgrade(directory=migrations_dir, revision="head")
                     self.assertEqual(
                         db.session.execute(text("SELECT version_num FROM alembic_version")).scalar_one(),
-                        "e8a3c1d9f4b2",
+                        "c9f1a4b7d208",
                     )
                     self.assertTrue(sa_inspect(db.engine).has_table("booking_idempotency_records"))
                 finally:
@@ -1503,7 +1503,17 @@ class TestDay10Migration(unittest.TestCase):
                     branch_cols_prev = {c["name"] for c in sa_inspect(db.engine).get_columns("branches")}
                     self.assertNotIn("latitude", branch_cols_prev)
                     self.assertNotIn("longitude", branch_cols_prev)
-                    upgrade(directory=migrations_dir, revision="d8b4f1a92e30")
+                    upgrade(directory=migrations_dir, revision="c9f1a4b7d208")
+                    branch_cols_head = {c["name"] for c in sa_inspect(db.engine).get_columns("branches")}
+                    self.assertIn("cleaning_buffer_minutes", branch_cols_head)
+                    downgrade(directory=migrations_dir, revision="e8a3c1d9f4b2")
+                    branch_cols_prev_head = {c["name"] for c in sa_inspect(db.engine).get_columns("branches")}
+                    self.assertNotIn("cleaning_buffer_minutes", branch_cols_prev_head)
+                    upgrade(directory=migrations_dir, revision="head")
+                    self.assertEqual(
+                        db.session.execute(text("SELECT version_num FROM alembic_version")).scalar_one(),
+                        "c9f1a4b7d208",
+                    )
                 finally:
                     db.session.remove()
                     db.engine.dispose()

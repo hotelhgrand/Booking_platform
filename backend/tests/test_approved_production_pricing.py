@@ -989,12 +989,10 @@ class TestApprovedProductionPricing(unittest.TestCase):
             headers=self._auth_headers(self.owner),
             json={"extend_hours": 2},
         )
-        self.assertEqual(ext_res.status_code, 400)
-        self.assertEqual(ext_res.get_json()["error"], "operation_not_supported")
-
+        self.assertEqual(ext_res.status_code, 200)
         persisted_after_ext = db.session.get(Booking, b0["id"])
-        self.assertEqual(persisted_after_ext.duration_units, 2)
-        self.assertEqual(Decimal(str(persisted_after_ext.total_amount)), Decimal("599.00"))
+        self.assertEqual(persisted_after_ext.duration_units, 4)
+        self.assertEqual(Decimal(str(persisted_after_ext.total_amount)), Decimal("999.00"))
 
         co_res = self.client.patch(
             f"/api/bookings/{b0['id']}/check-out",

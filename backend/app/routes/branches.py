@@ -5,7 +5,12 @@ from flask import Blueprint, current_app, jsonify, request
 from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
-from app.auth.decorators import get_current_user, owner_required
+from app.auth.decorators import (
+    authorize_branch_access,
+    get_current_user,
+    owner_required,
+    roles_required,
+)
 from app.auth.validators import validate_email
 from app.extensions import db
 from app.models import (
@@ -34,8 +39,11 @@ from app.routes.helpers import (
     get_json_body,
     json_error,
     parse_bool,
+    parse_int,
     parse_optional_bool_query,
+    resolve_authorized_branch,
 )
+from app.services.availability import MAX_CLEANING_BUFFER_MINUTES
 
 branches_bp = Blueprint("branches", __name__, url_prefix="/api/branches")
 
@@ -161,6 +169,24 @@ def _validate_coordinate(
     return dec.quantize(Decimal("0.0000001"), rounding=ROUND_HALF_UP), None
 
 
+def _parse_cleaning_buffer_minutes(raw_val, *, required: bool) -> tuple[int | None, tuple | None]:
+    parsed, err = parse_int(
+        raw_val,
+        "cleaning_buffer_minutes",
+        required=required,
+        minimum=0,
+    )
+    if err is not None or parsed is None:
+        return parsed, err
+    if parsed > MAX_CLEANING_BUFFER_MINUTES:
+        return None, json_error(
+            "validation_error",
+            f"cleaning_buffer_minutes must not exceed {MAX_CLEANING_BUFFER_MINUTES} minutes.",
+            400,
+        )
+    return parsed, None
+
+
 def _branch_dependency_counts(branch_ids: list[int]) -> dict[int, dict[str, int]]:
     if not branch_ids:
         return {}
@@ -251,6 +277,7 @@ def _serialize_branch_admin(branch: Branch, metrics: dict[str, int] | None = Non
         "latitude": float(branch.latitude) if branch.latitude is not None else None,
         "longitude": float(branch.longitude) if branch.longitude is not None else None,
         "is_active": bool(branch.is_active),
+        "cleaning_buffer_minutes": int(getattr(branch, "cleaning_buffer_minutes", 0) or 0),
         "identity_locked": identity_locked,
         "active_rooms_count": metrics["active_rooms_count"],
         "total_rooms_count": metrics["total_rooms_count"],
@@ -414,6 +441,15 @@ def create_admin_branch():
         if active_err is not None:
             return active_err
 
+    cleaning_buffer_minutes = 0
+    if "cleaning_buffer_minutes" in payload and payload.get("cleaning_buffer_minutes") is not None:
+        cleaning_buffer_minutes, buf_err = _parse_cleaning_buffer_minutes(
+            payload.get("cleaning_buffer_minutes"),
+            required=True,
+        )
+        if buf_err is not None:
+            return buf_err
+
     dup_err = _check_duplicate_branch(code=code, name=name, city=city)
     if dup_err is not None:
         return dup_err
@@ -433,6 +469,7 @@ def create_admin_branch():
         latitude=latitude,
         longitude=longitude,
         is_active=bool(is_active),
+        cleaning_buffer_minutes=cleaning_buffer_minutes,
     )
 
     try:
@@ -458,6 +495,131 @@ def create_admin_branch():
             }
         ),
         201,
+    )
+
+
+@branches_bp.route("/turnaround", methods=["GET"])
+@roles_required("owner", "branch_manager")
+def get_branch_turnaround_settings():
+    """Return branch cleaning/turnaround buffer settings scoped by caller role."""
+    user = get_current_user()
+    branch, branch_err = resolve_authorized_branch(
+        request.args.get("branch_id"),
+        user,
+        required_for_owner=False,
+        allow_inactive_for_owner=True,
+    )
+    if branch_err is not None:
+        return branch_err
+
+    if branch is not None:
+        branches = [branch]
+    else:
+        branches = (
+            db.session.execute(db.select(Branch).order_by(Branch.id.asc()))
+            .scalars()
+            .all()
+        )
+
+    return (
+        jsonify(
+            {
+                "branches": [
+                    {
+                        "id": b.id,
+                        "name": b.name,
+                        "code": b.code,
+                        "city": b.city,
+                        "is_active": bool(b.is_active),
+                        "cleaning_buffer_minutes": int(getattr(b, "cleaning_buffer_minutes", 0) or 0),
+                    }
+                    for b in branches
+                ]
+            }
+        ),
+        200,
+    )
+
+
+@branches_bp.route("/<int:branch_id>/turnaround", methods=["PATCH", "PUT"])
+@roles_required("owner", "branch_manager")
+def update_branch_turnaround(branch_id: int):
+    """Update a branch's cleaning/turnaround buffer (Owner: all branches; Manager: assigned branch)."""
+    user = get_current_user()
+    branch = db.session.get(Branch, branch_id)
+    if branch is None:
+        return json_error("not_found", "Branch was not found.", 404)
+
+    if not authorize_branch_access(branch.id, user):
+        return json_error("forbidden", "You do not have access to this branch.", 403)
+
+    payload, err = get_json_body()
+    if err is not None:
+        return err
+
+    next_minutes, buf_err = _parse_cleaning_buffer_minutes(
+        payload.get("cleaning_buffer_minutes"),
+        required=True,
+    )
+    if buf_err is not None or next_minutes is None:
+        return buf_err
+
+    reason, reason_err = _validate_optional_text(payload.get("reason"), "reason", max_len=500)
+    if reason_err is not None:
+        return reason_err
+
+    prev_minutes = int(getattr(branch, "cleaning_buffer_minutes", 0) or 0)
+    branch.cleaning_buffer_minutes = next_minutes
+
+    if next_minutes != prev_minutes:
+        record_admin_audit(
+            actor_user_id=user.id if user else None,
+            action_type="branch_turnaround_updated",
+            target_type="branch",
+            target_id=branch.id,
+            branch_id=branch.id,
+            reason=reason,
+            summary=(
+                f"Updated turnaround buffer for {branch.name}: "
+                f"{prev_minutes}m -> {next_minutes}m"
+            ),
+            details={
+                "branch_id": branch.id,
+                "branch_name": branch.name,
+                "previous_value": prev_minutes,
+                "new_value": next_minutes,
+                "previous_cleaning_buffer_minutes": prev_minutes,
+                "new_cleaning_buffer_minutes": next_minutes,
+            },
+        )
+
+    try:
+        db.session.commit()
+    except ValueError:
+        db.session.rollback()
+        return json_error("validation_error", "Invalid cleaning_buffer_minutes value.", 400)
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.exception("Database error updating turnaround for branch id=%s", branch_id)
+        return json_error("database_error", "Unable to update branch turnaround settings.", 503)
+
+    return (
+        jsonify(
+            {
+                "message": (
+                    f"Turnaround buffer for {branch.name} set to {branch.cleaning_buffer_minutes} minute(s)."
+                ),
+                "branch": {
+                    "id": branch.id,
+                    "name": branch.name,
+                    "code": branch.code,
+                    "city": branch.city,
+                    "is_active": bool(branch.is_active),
+                    "cleaning_buffer_minutes": int(branch.cleaning_buffer_minutes or 0),
+                },
+            }
+        ),
+        200,
     )
 
 
@@ -593,6 +755,16 @@ def update_admin_branch(branch_id: int):
         if lng_err is not None:
             return lng_err
 
+    prev_cleaning_buffer = int(getattr(branch, "cleaning_buffer_minutes", 0) or 0)
+    next_cleaning_buffer = prev_cleaning_buffer
+    if "cleaning_buffer_minutes" in payload:
+        next_cleaning_buffer, buf_err = _parse_cleaning_buffer_minutes(
+            payload.get("cleaning_buffer_minutes"),
+            required=True,
+        )
+        if buf_err is not None:
+            return buf_err
+
     dup_err = _check_duplicate_branch(
         code=next_code, name=next_name, city=next_city, exclude_id=branch.id
     )
@@ -612,6 +784,29 @@ def update_admin_branch(branch_id: int):
     branch.google_maps_url = next_maps
     branch.latitude = next_lat
     branch.longitude = next_lng
+    branch.cleaning_buffer_minutes = next_cleaning_buffer
+
+    if next_cleaning_buffer != prev_cleaning_buffer:
+        actor = get_current_user()
+        record_admin_audit(
+            actor_user_id=actor.id if actor else None,
+            action_type="branch_turnaround_updated",
+            target_type="branch",
+            target_id=branch.id,
+            branch_id=branch.id,
+            summary=(
+                f"Updated turnaround buffer for {branch.name}: "
+                f"{prev_cleaning_buffer}m -> {next_cleaning_buffer}m"
+            ),
+            details={
+                "branch_id": branch.id,
+                "branch_name": branch.name,
+                "previous_value": prev_cleaning_buffer,
+                "new_value": next_cleaning_buffer,
+                "previous_cleaning_buffer_minutes": prev_cleaning_buffer,
+                "new_cleaning_buffer_minutes": next_cleaning_buffer,
+            },
+        )
 
     try:
         db.session.commit()

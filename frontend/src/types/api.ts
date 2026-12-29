@@ -58,6 +58,7 @@ export interface AuthBranchSummary {
   name: string;
   city: string;
   is_active?: boolean;
+  cleaning_buffer_minutes?: number;
 }
 
 export interface AuthUser {
@@ -173,6 +174,7 @@ export interface PublicCategoryBranchSummary {
   name: string;
   code?: string;
   city: string;
+  cleaning_buffer_minutes?: number;
 }
 
 export interface PublicPricingPackage {
@@ -219,6 +221,9 @@ export interface PublicCategoryOption {
   is_bookable: boolean;
   meets_occupancy: boolean;
   meets_min_duration: boolean;
+  cleaning_buffer_minutes?: number;
+  unavailability_reason?: string | null;
+  unavailability_message?: string | null;
   booking_type: BookingType | null;
   duration_units: number | null;
   unit_rate: number | null;
@@ -1244,11 +1249,22 @@ export interface ChangeOwnerPasswordResponse {
 export interface RoomInventorySummaryItem {
   branch_id: number;
   branch_name: string | null;
+  cleaning_buffer_minutes?: number;
   category_id: number;
   category_name: string | null;
   is_category_active: boolean;
+  total_physical_rooms?: number;
   active_rooms_total: number;
   inactive_rooms_total: number;
+  available_rooms_total?: number;
+  occupied_rooms_total?: number;
+  cleaning_rooms_total?: number;
+  maintenance_rooms_total?: number;
+  out_of_service_rooms_total?: number;
+  upcoming_reserved_rooms_total?: number;
+  window_available_rooms_total?: number;
+  window_available_ac_rooms?: number;
+  window_available_non_ac_rooms?: number;
   active_ac_rooms: number;
   active_non_ac_rooms: number;
   available_ac_rooms: number;
@@ -1266,8 +1282,16 @@ export interface RoomInventorySummaryItem {
 }
 
 export interface RoomInventorySummaryTotals {
+  total_physical_rooms?: number;
   active_rooms: number;
   inactive_rooms: number;
+  available_rooms?: number;
+  occupied_rooms?: number;
+  cleaning_rooms?: number;
+  maintenance_rooms?: number;
+  out_of_service_rooms?: number;
+  upcoming_reserved_rooms?: number;
+  window_available_rooms?: number;
   active_ac_rooms: number;
   active_non_ac_rooms: number;
   available_ac_rooms: number;
@@ -1301,6 +1325,9 @@ export interface RoomBookingHistoryResponse {
 export interface RoomInventorySummaryResponse {
   summary: RoomInventorySummaryItem[];
   totals: RoomInventorySummaryTotals;
+  window_checked?: boolean;
+  check_in_at?: string | null;
+  check_out_at?: string | null;
 }
 
 export interface BranchPricingRule {
@@ -1658,6 +1685,7 @@ export interface AdminBranchRecord {
   latitude?: number | null;
   longitude?: number | null;
   is_active: boolean;
+  cleaning_buffer_minutes?: number;
   identity_locked: boolean;
   active_rooms_count: number;
   total_rooms_count: number;
@@ -1687,6 +1715,7 @@ export interface CreateBranchPayload {
   latitude?: number | null;
   longitude?: number | null;
   is_active?: boolean;
+  cleaning_buffer_minutes?: number;
 }
 
 export interface UpdateBranchPayload {
@@ -1703,6 +1732,7 @@ export interface UpdateBranchPayload {
   google_maps_url?: string | null;
   latitude?: number | null;
   longitude?: number | null;
+  cleaning_buffer_minutes?: number;
 }
 
 export interface UpdateBranchStatusPayload {
@@ -2035,4 +2065,75 @@ export interface PublicOffersResponse {
   today_ist: string;
   weekday_ist: number;
   as_of_ist: string;
+}
+
+export interface BranchTurnaroundSetting {
+  id: number;
+  name: string;
+  code: string;
+  city: string;
+  is_active: boolean;
+  cleaning_buffer_minutes: number;
+}
+
+export interface RoomInventoryAdjustPayload {
+  branch_id?: number;
+  category_id: number;
+  is_ac?: boolean | null;
+  target_available_count?: number;
+  block_status?: "maintenance" | "out_of_service";
+  room_ids?: number[];
+  action?: "block" | "restore";
+  status?: "maintenance" | "out_of_service";
+  reason?: string | null;
+}
+
+export interface RoomInventoryAdjustResponse {
+  message: string;
+  branch_id: number;
+  category_id: number;
+  active_physical_count: number;
+  previous_available_count: number;
+  new_available_count: number;
+  updated_rooms: Array<{
+    id: number;
+    room_number: string;
+    previous_status: RoomStatus;
+    status: RoomStatus;
+  }>;
+}
+
+export interface InventoryAuditLogEntry {
+  id: number;
+  action: string;
+  action_type: string;
+  target_type: string;
+  target_id: string | null;
+  target_label: string | null;
+  branch_id: number | null;
+  reason: string | null;
+  summary: string;
+  details: Record<string, unknown> | null;
+  actor_user_id: number | null;
+  actor_email: string | null;
+  actor_user?: {
+    id: number;
+    full_name: string;
+    email: string;
+    role: string;
+  } | null;
+  created_at: string | null;
+  created_at_ist: string | null;
+}
+
+export interface InventoryAuditLogsResponse {
+  audit_logs: InventoryAuditLogEntry[];
+  pagination: PaginationMeta;
+}
+
+export interface ExtendBookingPayload {
+  extend_hours?: number;
+  extend_days?: number;
+  new_check_out_at?: string;
+  reason?: string;
 }

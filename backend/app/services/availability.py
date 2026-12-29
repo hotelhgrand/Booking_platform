@@ -15,7 +15,7 @@ from app.models import (
     Room,
     RoomCategory,
 )
-from app.models.base import utcnow
+from app.models.base import ensure_utc, utcnow
 from app.services.pricing_service import (
     ResolvedBookingPricing,
     compute_package_quote,
@@ -33,6 +33,8 @@ SUPPORTED_CURRENCY = "INR"
 SUCCESSFUL_PAYMENT_STATUSES = ("completed", "partially_refunded", "refunded")
 BLOCKING_BOOKING_STATUSES = ("confirmed", "checked_in")
 UNBOOKABLE_ROOM_STATUSES = ("cleaning", "maintenance", "out_of_service")
+MAX_CLEANING_BUFFER_MINUTES = 1440
+PROPERTY_TIMEZONE = timezone(timedelta(hours=5, minutes=30))
 
 
 def sanitize_public_category_description(raw_description: str | None) -> str | None:
@@ -483,6 +485,7 @@ def lock_room_and_booking(
             .options(
                 selectinload(Booking.branch),
                 selectinload(Booking.room).selectinload(Room.category),
+                selectinload(Booking.room).selectinload(Room.branch),
                 selectinload(Booking.customer),
                 selectinload(Booking.payments),
             )
@@ -493,6 +496,278 @@ def lock_room_and_booking(
         .scalar_one_or_none()
     )
     return room, booking
+
+
+def get_branch_cleaning_buffer_minutes(
+    branch_id: int | None = None,
+    *,
+    branch: Branch | None = None,
+) -> int:
+    """Resolve non-negative branch cleaning/turnaround buffer duration in minutes."""
+    target_branch = branch
+    if target_branch is None and branch_id is not None:
+        target_branch = db.session.get(Branch, branch_id)
+    if target_branch is None:
+        return 0
+    raw = getattr(target_branch, "cleaning_buffer_minutes", 0)
+    try:
+        minutes = int(raw or 0)
+    except (TypeError, ValueError):
+        return 0
+    return max(0, min(MAX_CLEANING_BUFFER_MINUTES, minutes))
+
+
+def get_branch_cleaning_buffer_delta(
+    branch_id: int | None = None,
+    *,
+    branch: Branch | None = None,
+) -> timedelta:
+    """Return branch cleaning/turnaround buffer as a non-negative timedelta."""
+    return timedelta(minutes=get_branch_cleaning_buffer_minutes(branch_id, branch=branch))
+
+
+def _format_ist_timestamp_label(dt_utc: datetime) -> str:
+    ist = ensure_utc(dt_utc).astimezone(PROPERTY_TIMEZONE)
+    return ist.strftime("%d %b %Y, %I:%M %p IST")
+
+
+def booking_overlaps_with_buffer(
+    booking: Booking,
+    req_start: datetime,
+    req_end: datetime,
+    *,
+    buffer_delta: timedelta,
+    now_utc: datetime,
+) -> bool:
+    """Evaluate exact overlap against active bookings and post-checkout turnaround."""
+    req_in = ensure_utc(req_start)
+    req_out = ensure_utc(req_end)
+
+    if booking.status == "checked_out":
+        if buffer_delta <= timedelta(0) or booking.actual_check_out_at is None:
+            return False
+        actual_out = ensure_utc(booking.actual_check_out_at)
+        turnaround_end = actual_out + buffer_delta
+        return actual_out < req_out and turnaround_end > req_in
+
+    b_start = ensure_utc(booking.check_in_at)
+    b_end = ensure_utc(booking.check_out_at)
+    if booking.status == "checked_in" and now_utc > b_end:
+        b_end = now_utc
+
+    return b_start < (req_out + buffer_delta) and (b_end + buffer_delta) > req_in
+
+
+def get_room_active_turnaround_until(
+    room_id: int,
+    *,
+    buffer_delta: timedelta,
+    now_utc: datetime | None = None,
+) -> datetime | None:
+    """Return UTC end timestamp if a checked-out booking is still in active turnaround."""
+    if buffer_delta <= timedelta(0):
+        return None
+    ref_now = ensure_utc(now_utc or utcnow())
+    latest_checkout = (
+        db.session.execute(
+            db.select(Booking.actual_check_out_at)
+            .where(
+                Booking.room_id == room_id,
+                Booking.status == "checked_out",
+                Booking.actual_check_out_at.isnot(None),
+            )
+            .order_by(Booking.actual_check_out_at.desc(), Booking.id.desc())
+            .limit(1)
+        ).scalar_one_or_none()
+    )
+    if latest_checkout is None:
+        return None
+    turnaround_until = ensure_utc(latest_checkout) + buffer_delta
+    if turnaround_until > ref_now:
+        return turnaround_until
+    return None
+
+
+def resolve_booking_extension_pricing(
+    booking: Booking,
+    room: Room,
+    new_check_out_at: datetime,
+    *,
+    prefetched_pricing_rules=None,
+) -> tuple[ResolvedBookingPricing | None, tuple | None]:
+    """Recalculate booking total for an extended stay using existing branch/room pricing rules."""
+    current_check_in = ensure_utc(booking.check_in_at)
+    current_check_out = ensure_utc(booking.check_out_at)
+    target_check_out = ensure_utc(new_check_out_at)
+
+    if target_check_out <= current_check_out:
+        return None, json_error(
+            "validation_error",
+            "New check-out time must be strictly after the current check-out time.",
+            400,
+        )
+
+    rules = (
+        prefetched_pricing_rules
+        if prefetched_pricing_rules is not None
+        else prefetch_branch_pricing_rules([room.branch_id])
+    )
+    direct_result, direct_err = resolve_room_booking_pricing(
+        booking.booking_type,
+        current_check_in,
+        target_check_out,
+        room,
+        guest_count=booking.guest_count,
+        prefetched_pricing_rules=rules,
+    )
+    if direct_err is None and direct_result is not None:
+        return direct_result, None
+
+    if not has_active_package_rules_for_option(
+        branch_id=room.branch_id,
+        category_id=room.category_id,
+        is_ac=bool(room.is_ac),
+        prefetched_rules=rules,
+    ):
+        return None, direct_err
+
+    # Package-priced properties configure fixed tiers (e.g. up to 24h). When extending
+    # a full-day stay across multiple days (e.g. 24h -> 48h), price added days using
+    # the active 24-hour rule (or matching extension increment rule) cleanly.
+    total_delta = target_check_out - current_check_in
+    added_delta = target_check_out - current_check_out
+    if booking.booking_type == "full_day":
+        if added_delta % timedelta(days=1) != timedelta(0):
+            return None, direct_err
+        total_days = total_delta // timedelta(days=1)
+        added_days = added_delta // timedelta(days=1)
+        day_rule = find_matching_pricing_rule(
+            branch_id=room.branch_id,
+            category_id=room.category_id,
+            is_ac=bool(room.is_ac),
+            duration_hours=24,
+            check_in_at=current_check_out,
+            prefetched_rules=rules,
+        )
+        if day_rule is None:
+            return None, direct_err
+        day_quote, day_err = compute_package_quote(
+            rule=day_rule,
+            duration_units=1,
+            guest_count=booking.guest_count,
+            room_or_category_max_occ=room.effective_max_occupancy,
+        )
+        if day_err is not None or day_quote is None:
+            return None, day_err
+        current_total = to_money_decimal(booking.total_amount)
+        added_total = (day_quote.total_amount * Decimal(added_days)).quantize(CENT)
+        combined_total = (current_total + added_total).quantize(CENT)
+        if combined_total > MAX_CURRENCY_AMOUNT:
+            return None, json_error(
+                "validation_error",
+                f"total_amount must not exceed {MAX_CURRENCY_AMOUNT}.",
+                400,
+            )
+        current_base = (
+            to_money_decimal(booking.base_package_price)
+            if booking.base_package_price is not None
+            else (current_total - to_money_decimal(booking.extra_person_fee_total)).quantize(CENT)
+        )
+        combined_base = (
+            current_base + (day_quote.unit_rate * Decimal(added_days))
+        ).quantize(CENT)
+        combined_extra_fee = (
+            to_money_decimal(booking.extra_person_fee_total)
+            + (day_quote.extra_person_fee_total * Decimal(added_days))
+        ).quantize(CENT)
+        return (
+            ResolvedBookingPricing(
+                pricing_mode="package",
+                duration_units=total_days,
+                unit_rate=day_quote.unit_rate,
+                total_amount=combined_total,
+                pricing_rule_id=day_quote.pricing_rule_id,
+                base_package_price=combined_base,
+                extra_person_count=day_quote.extra_person_count,
+                extra_person_fee_total=combined_extra_fee,
+                effective_max_occupancy=day_quote.effective_max_occupancy,
+                pricing_snapshot={
+                    **(day_quote.pricing_snapshot or {}),
+                    "extension_mode": "multi_day_package_increment",
+                    "previous_total_amount": float(current_total),
+                    "added_days": added_days,
+                    "added_amount": float(added_total),
+                    "total_duration_days": total_days,
+                    "total_amount": float(combined_total),
+                },
+            ),
+            None,
+        )
+
+    if added_delta % timedelta(hours=1) == timedelta(0):
+        total_hours = total_delta // timedelta(hours=1)
+        added_hours = added_delta // timedelta(hours=1)
+        inc_rule = find_matching_pricing_rule(
+            branch_id=room.branch_id,
+            category_id=room.category_id,
+            is_ac=bool(room.is_ac),
+            duration_hours=added_hours,
+            check_in_at=current_check_out,
+            prefetched_rules=rules,
+        )
+        if inc_rule is not None:
+            inc_quote, inc_err = compute_package_quote(
+                rule=inc_rule,
+                duration_units=added_hours,
+                guest_count=booking.guest_count,
+                room_or_category_max_occ=room.effective_max_occupancy,
+            )
+            if inc_err is not None or inc_quote is None:
+                return None, inc_err
+            current_total = to_money_decimal(booking.total_amount)
+            combined_total = (current_total + inc_quote.total_amount).quantize(CENT)
+            if combined_total > MAX_CURRENCY_AMOUNT:
+                return None, json_error(
+                    "validation_error",
+                    f"total_amount must not exceed {MAX_CURRENCY_AMOUNT}.",
+                    400,
+                )
+            current_base = (
+                to_money_decimal(booking.base_package_price)
+                if booking.base_package_price is not None
+                else (current_total - to_money_decimal(booking.extra_person_fee_total)).quantize(CENT)
+            )
+            combined_base = (
+                current_base + inc_quote.unit_rate
+            ).quantize(CENT)
+            combined_extra_fee = (
+                to_money_decimal(booking.extra_person_fee_total) + inc_quote.extra_person_fee_total
+            ).quantize(CENT)
+            return (
+                ResolvedBookingPricing(
+                    pricing_mode="package",
+                    duration_units=total_hours,
+                    unit_rate=inc_quote.unit_rate,
+                    total_amount=combined_total,
+                    pricing_rule_id=inc_quote.pricing_rule_id,
+                    base_package_price=combined_base,
+                    extra_person_count=inc_quote.extra_person_count,
+                    extra_person_fee_total=combined_extra_fee,
+                    effective_max_occupancy=inc_quote.effective_max_occupancy,
+                    pricing_snapshot={
+                        **(inc_quote.pricing_snapshot or {}),
+                        "extension_mode": "hourly_package_increment",
+                        "previous_total_amount": float(current_total),
+                        "added_hours": added_hours,
+                        "added_amount": float(inc_quote.total_amount),
+                        "total_duration_hours": total_hours,
+                        "total_amount": float(combined_total),
+                    },
+                ),
+                None,
+            )
+
+    return None, direct_err
 
 
 def blocking_booking_clause():
@@ -514,24 +789,65 @@ def has_overlapping_blocking_booking(
     *,
     exclude_booking_id: int | None = None,
     lock_rows: bool = False,
+    branch: Branch | None = None,
+    branch_id: int | None = None,
+    buffer_minutes: int | None = None,
 ) -> bool:
-    """Check if confirmed, checked_in, or pending online bookings overlap [check_in_at, check_out_at).
+    """Check if blocking bookings or post-checkout turnaround overlap [check_in_at, check_out_at).
 
     Writes serialize per room via ``lock_room_for_update(room_id)`` after ending any
-    prior read transaction. Range-level ``FOR UPDATE`` is intentionally avoided so
-    InnoDB ``REPEATABLE READ`` does not acquire cross-room gap/next-key locks on
-    ``ix_bookings_room_schedule``.
+    prior read transaction.
     """
-    stmt = db.select(Booking.id).where(
-        Booking.room_id == room_id,
+    req_in = ensure_utc(check_in_at)
+    req_out = ensure_utc(check_out_at)
+    if buffer_minutes is not None:
+        buf = timedelta(minutes=max(0, min(MAX_CLEANING_BUFFER_MINUTES, int(buffer_minutes))))
+    elif branch is not None or branch_id is not None:
+        buf = get_branch_cleaning_buffer_delta(branch_id=branch_id, branch=branch)
+    else:
+        resolved_branch_id = db.session.execute(
+            db.select(Room.branch_id).where(Room.id == room_id)
+        ).scalar_one_or_none()
+        buf = get_branch_cleaning_buffer_delta(branch_id=resolved_branch_id)
+
+    now_utc = utcnow()
+    active_overlap = db.and_(
         blocking_booking_clause(),
-        Booking.check_in_at < check_out_at,
-        Booking.check_out_at > check_in_at,
+        Booking.check_in_at < (req_out + buf),
+        db.or_(
+            Booking.check_out_at > (req_in - buf),
+            Booking.status == "checked_in",
+        ),
+    )
+    if buf > timedelta(0):
+        turnaround_overlap = db.and_(
+            Booking.status == "checked_out",
+            Booking.actual_check_out_at.isnot(None),
+            Booking.actual_check_out_at > (req_in - buf),
+            Booking.actual_check_out_at < req_out,
+        )
+        candidate_clause = db.or_(active_overlap, turnaround_overlap)
+    else:
+        candidate_clause = active_overlap
+
+    stmt = db.select(Booking).where(
+        Booking.room_id == room_id,
+        candidate_clause,
     )
     if exclude_booking_id is not None:
         stmt = stmt.where(Booking.id != exclude_booking_id)
 
-    return db.session.execute(stmt.limit(1)).scalar_one_or_none() is not None
+    candidates = db.session.execute(stmt).scalars().all()
+    return any(
+        booking_overlaps_with_buffer(
+            b,
+            req_in,
+            req_out,
+            buffer_delta=buf,
+            now_utc=now_utc,
+        )
+        for b in candidates
+    )
 
 
 def is_room_available(
@@ -542,17 +858,38 @@ def is_room_available(
     exclude_booking_id: int | None = None,
     lock_rows: bool = False,
 ) -> tuple[bool, tuple | None]:
-    """Check bookability and overlap availability for a specific room and interval."""
+    """Check bookability, turnaround cleaning buffer, and overlap availability for a room."""
     bookable_err = validate_room_and_category_bookable(room)
     if bookable_err is not None:
         return False, bookable_err
 
-    if room.status == "occupied" and check_in_at <= utcnow():
+    req_in = ensure_utc(check_in_at)
+    now_utc = utcnow()
+    if room.status == "occupied" and req_in <= now_utc:
         return False, json_error(
             "booking_conflict",
             "Room is currently occupied and cannot be booked for an immediate stay.",
             409,
         )
+
+    buf = get_branch_cleaning_buffer_delta(branch_id=room.branch_id, branch=room.branch)
+    buf_mins = int(buf.total_seconds() // 60)
+
+    if buf > timedelta(0):
+        turnaround_until = get_room_active_turnaround_until(
+            room.id,
+            buffer_delta=buf,
+            now_utc=now_utc,
+        )
+        if turnaround_until is not None and req_in < turnaround_until:
+            return False, json_error(
+                "booking_conflict",
+                (
+                    f"Room is in a {buf_mins}-minute cleaning turnaround until "
+                    f"{_format_ist_timestamp_label(turnaround_until)}."
+                ),
+                409,
+            )
 
     if has_overlapping_blocking_booking(
         room.id,
@@ -560,7 +897,24 @@ def is_room_available(
         check_out_at,
         exclude_booking_id=exclude_booking_id,
         lock_rows=lock_rows,
+        branch=room.branch,
     ):
+        if buf > timedelta(0) and not has_overlapping_blocking_booking(
+            room.id,
+            check_in_at,
+            check_out_at,
+            exclude_booking_id=exclude_booking_id,
+            lock_rows=False,
+            buffer_minutes=0,
+        ):
+            return False, json_error(
+                "booking_conflict",
+                (
+                    f"Room is unavailable because the branch requires a {buf_mins}-minute "
+                    "cleaning turnaround buffer between bookings."
+                ),
+                409,
+            )
         return False, json_error(
             "booking_conflict",
             "Room is not available for the requested time slot.",
@@ -632,6 +986,23 @@ def validate_room_booking_consistency(
             409,
         )
 
+    if target_status == "available":
+        room_obj = db.session.get(Room, room_id)
+        branch_id = room_obj.branch_id if room_obj is not None else None
+        buf = get_branch_cleaning_buffer_delta(branch_id=branch_id)
+        if buf > timedelta(0):
+            turnaround_until = get_room_active_turnaround_until(room_id, buffer_delta=buf)
+            if turnaround_until is not None:
+                buf_mins = int(buf.total_seconds() // 60)
+                return json_error(
+                    "turnaround_active",
+                    (
+                        f"Cannot mark room available while the {buf_mins}-minute cleaning turnaround "
+                        f"is active until {_format_ist_timestamp_label(turnaround_until)}."
+                    ),
+                    409,
+                )
+
     return None
 
 
@@ -648,17 +1019,10 @@ def find_available_rooms(
     is_ac: bool | None = None,
     exclude_booking_id: int | None = None,
 ) -> list[Room]:
-    """Query all bookable rooms without overlapping blocking bookings in [check_in_at, check_out_at)."""
-    overlap_conditions = [
-        Booking.room_id == Room.id,
-        blocking_booking_clause(),
-        Booking.check_in_at < check_out_at,
-        Booking.check_out_at > check_in_at,
-    ]
-    if exclude_booking_id is not None:
-        overlap_conditions.append(Booking.id != exclude_booking_id)
-
-    overlapping_subq = db.select(Booking.id).where(*overlap_conditions).exists()
+    """Query all bookable rooms free of overlapping bookings and branch turnaround buffers."""
+    req_in = ensure_utc(check_in_at)
+    req_out = ensure_utc(check_out_at)
+    now_utc = utcnow()
 
     stmt = (
         db.select(Room)
@@ -671,14 +1035,13 @@ def find_available_rooms(
             Room.status.notin_(UNBOOKABLE_ROOM_STATUSES),
             RoomCategory.is_active.is_(True),
             RoomCategory.branch_id == Room.branch_id,
-            ~overlapping_subq,
         )
         .order_by(Room.branch_id.asc(), Room.room_number.asc(), Room.id.asc())
     )
 
     if branch_id is not None:
         stmt = stmt.where(Room.branch_id == branch_id)
-    if check_in_at <= utcnow():
+    if req_in <= now_utc:
         stmt = stmt.where(Room.status != "occupied")
     if category_id is not None:
         stmt = stmt.where(Room.category_id == category_id)
@@ -693,7 +1056,64 @@ def find_available_rooms(
         effective_max_occ = func.coalesce(Room.max_occupancy, RoomCategory.max_occupancy)
         stmt = stmt.where(effective_max_occ >= guest_count)
 
-    return db.session.execute(stmt).scalars().all()
+    candidate_rooms = list(db.session.execute(stmt).scalars().all())
+    if not candidate_rooms:
+        return []
+
+    room_ids = [r.id for r in candidate_rooms]
+    branch_buffers = {
+        r.branch_id: get_branch_cleaning_buffer_delta(branch=r.branch)
+        for r in candidate_rooms
+    }
+    max_buf = max(branch_buffers.values(), default=timedelta(0))
+
+    active_clause = db.and_(
+        blocking_booking_clause(),
+        Booking.check_in_at < (req_out + max_buf),
+        db.or_(
+            Booking.check_out_at > (req_in - max_buf),
+            Booking.status == "checked_in",
+        ),
+    )
+    if max_buf > timedelta(0):
+        candidate_clause = db.or_(
+            active_clause,
+            db.and_(
+                Booking.status == "checked_out",
+                Booking.actual_check_out_at.isnot(None),
+                Booking.actual_check_out_at > (req_in - max_buf),
+                Booking.actual_check_out_at < req_out,
+            ),
+        )
+    else:
+        candidate_clause = active_clause
+
+    booking_stmt = db.select(Booking).where(
+        Booking.room_id.in_(room_ids),
+        candidate_clause,
+    )
+    if exclude_booking_id is not None:
+        booking_stmt = booking_stmt.where(Booking.id != exclude_booking_id)
+
+    blocked_room_ids: set[int] = set()
+    bookings_by_room: dict[int, list[Booking]] = {}
+    for b in db.session.execute(booking_stmt).scalars().all():
+        bookings_by_room.setdefault(b.room_id, []).append(b)
+
+    for room in candidate_rooms:
+        buf = branch_buffers.get(room.branch_id, timedelta(0))
+        for b in bookings_by_room.get(room.id, []):
+            if booking_overlaps_with_buffer(
+                b,
+                req_in,
+                req_out,
+                buffer_delta=buf,
+                now_utc=now_utc,
+            ):
+                blocked_room_ids.add(room.id)
+                break
+
+    return [r for r in candidate_rooms if r.id not in blocked_room_ids]
 
 
 def resolve_public_room_availability_pricing(
@@ -778,13 +1198,37 @@ def find_free_category_candidate_ids(
     *,
     is_ac: bool | None = None,
 ) -> list[int]:
-    """Pre-filter active, status='available' rooms with no blocking overlap in one query."""
+    """Pre-filter active, status='available' rooms free of overlaps and turnaround buffer."""
+    req_in = ensure_utc(check_in_at)
+    req_out = ensure_utc(check_out_at)
+    now_utc = utcnow()
+    buf = get_branch_cleaning_buffer_delta(branch_id=branch_id)
+
+    active_overlap_clause = db.and_(
+        blocking_booking_clause(),
+        Booking.check_in_at < (req_out + buf),
+        db.or_(
+            Booking.check_out_at > (req_in - buf),
+            db.and_(Booking.status == "checked_in", now_utc + buf > req_in),
+        ),
+    )
+    if buf > timedelta(0):
+        overlap_where = db.or_(
+            active_overlap_clause,
+            db.and_(
+                Booking.status == "checked_out",
+                Booking.actual_check_out_at.isnot(None),
+                Booking.actual_check_out_at > (req_in - buf),
+                Booking.actual_check_out_at < req_out,
+            ),
+        )
+    else:
+        overlap_where = active_overlap_clause
+
     overlap_exists = db.exists(
         db.select(Booking.id).where(
             Booking.room_id == Room.id,
-            blocking_booking_clause(),
-            Booking.check_in_at < check_out_at,
-            Booking.check_out_at > check_in_at,
+            overlap_where,
         )
     )
     stmt = (
@@ -906,19 +1350,62 @@ def find_public_category_options(
         rooms_by_cat.setdefault(room.category_id, []).append(room)
 
     overlapping_room_ids: set[int] = set()
+    turnaround_room_ids: set[int] = set()
+    now_utc = utcnow()
+    branch_buffers = {
+        c.branch_id: get_branch_cleaning_buffer_delta(branch_id=c.branch_id, branch=c.branch)
+        for c in categories
+    }
     if check_in_at is not None and check_out_at is not None and rooms:
+        req_in = ensure_utc(check_in_at)
+        req_out = ensure_utc(check_out_at)
         room_ids = [r.id for r in rooms]
-        overlap_stmt = (
-            db.select(Booking.room_id)
-            .where(
-                Booking.room_id.in_(room_ids),
-                blocking_booking_clause(),
-                Booking.check_in_at < check_out_at,
-                Booking.check_out_at > check_in_at,
-            )
-            .distinct()
+        room_branch_map = {r.id: r.branch_id for r in rooms}
+        max_buf = max(branch_buffers.values(), default=timedelta(0))
+
+        active_overlap = db.and_(
+            blocking_booking_clause(),
+            Booking.check_in_at < (req_out + max_buf),
+            db.or_(
+                Booking.check_out_at > (req_in - max_buf),
+                Booking.status == "checked_in",
+            ),
         )
-        overlapping_room_ids = set(db.session.execute(overlap_stmt).scalars().all())
+        if max_buf > timedelta(0):
+            overlap_clause = db.or_(
+                active_overlap,
+                db.and_(
+                    Booking.status == "checked_out",
+                    Booking.actual_check_out_at.isnot(None),
+                    Booking.actual_check_out_at > (req_in - max_buf),
+                    Booking.actual_check_out_at < req_out,
+                ),
+            )
+        else:
+            overlap_clause = active_overlap
+
+        overlap_stmt = db.select(Booking).where(
+            Booking.room_id.in_(room_ids),
+            overlap_clause,
+        )
+        for b in db.session.execute(overlap_stmt).scalars().all():
+            b_buf = branch_buffers.get(room_branch_map.get(b.room_id, 0), timedelta(0))
+            if booking_overlaps_with_buffer(
+                b,
+                req_in,
+                req_out,
+                buffer_delta=b_buf,
+                now_utc=now_utc,
+            ):
+                overlapping_room_ids.add(b.room_id)
+                if b_buf > timedelta(0) and not booking_overlaps_with_buffer(
+                    b,
+                    req_in,
+                    req_out,
+                    buffer_delta=timedelta(0),
+                    now_utc=now_utc,
+                ):
+                    turnaround_room_ids.add(b.room_id)
 
     prefetched_pricing_rules = prefetch_branch_pricing_rules(c.branch_id for c in categories)
 
@@ -1158,6 +1645,71 @@ def find_public_category_options(
             ac_label = "AC" if ac_flag is True else ("Non-AC" if ac_flag is False else None)
 
             branch_obj = category.branch
+            buf_minutes = get_branch_cleaning_buffer_minutes(
+                category.branch_id,
+                branch=branch_obj,
+            )
+            unavailability_reason: str | None = None
+            unavailability_message: str | None = None
+            if not is_bookable:
+                if not is_price_configured:
+                    unavailability_reason = "pricing_not_configured"
+                    unavailability_message = "Pricing is not configured for this stay option."
+                elif not meets_occupancy:
+                    unavailability_reason = "occupancy_exceeded"
+                    unavailability_message = (
+                        f"Selected guest count exceeds maximum occupancy ({max_occupancy})."
+                    )
+                elif not meets_min_duration:
+                    unavailability_reason = "min_duration_not_met"
+                    unavailability_message = (
+                        f"Minimum stay for this option is {min_booking_hours} hour(s)."
+                    )
+                elif check_in_at is not None and check_out_at is not None:
+                    cap_turnaround = [r for r in cap_rooms if r.id in turnaround_room_ids]
+                    cap_overlap = [r for r in cap_rooms if r.id in overlapping_room_ids]
+                    if cap_turnaround and len(cap_turnaround) == len(cap_overlap):
+                        unavailability_reason = "turnaround"
+                        unavailability_message = (
+                            f"Rooms in this option are within the {buf_minutes}-minute cleaning "
+                            "turnaround window around the selected time."
+                        )
+                    elif cap_overlap:
+                        unavailability_reason = "booking_conflict"
+                        unavailability_message = (
+                            "All rooms for this option are already reserved during the selected time slot."
+                        )
+                    elif any(r.status == "cleaning" for r in variant_rooms):
+                        unavailability_reason = "cleaning"
+                        unavailability_message = (
+                            "Rooms in this option are currently undergoing housekeeping turnaround."
+                        )
+                    elif any(r.status in ("maintenance", "out_of_service") for r in variant_rooms):
+                        unavailability_reason = "maintenance"
+                        unavailability_message = (
+                            "Rooms in this option are currently closed for maintenance or out of service."
+                        )
+                    else:
+                        unavailability_reason = "unavailable"
+                        unavailability_message = (
+                            "No rooms in this option are available for the selected slot."
+                        )
+                else:
+                    if not op_rooms and variant_rooms:
+                        if any(r.status == "cleaning" for r in variant_rooms):
+                            unavailability_reason = "cleaning"
+                            unavailability_message = (
+                                "Rooms in this option are currently undergoing housekeeping."
+                            )
+                        else:
+                            unavailability_reason = "maintenance"
+                            unavailability_message = (
+                                "Rooms in this option are currently closed for maintenance or out of service."
+                            )
+                    else:
+                        unavailability_reason = "unavailable"
+                        unavailability_message = "No rooms are currently available in this option."
+
             options.append(
                 {
                     "option_key": f"{category.id}:{ac_key}",
@@ -1183,6 +1735,9 @@ def find_public_category_options(
                     "is_bookable": is_bookable,
                     "meets_occupancy": meets_occupancy,
                     "meets_min_duration": meets_min_duration,
+                    "cleaning_buffer_minutes": buf_minutes,
+                    "unavailability_reason": unavailability_reason,
+                    "unavailability_message": unavailability_message,
                     "booking_type": booking_type if duration_units is not None else None,
                     "duration_units": duration_units,
                     "unit_rate": unit_rate_float,
@@ -1193,6 +1748,7 @@ def find_public_category_options(
                             "name": branch_obj.name,
                             "code": branch_obj.code,
                             "city": branch_obj.city,
+                            "cleaning_buffer_minutes": buf_minutes,
                         }
                         if branch_obj is not None
                         else None

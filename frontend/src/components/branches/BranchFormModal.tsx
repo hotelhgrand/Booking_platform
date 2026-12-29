@@ -71,6 +71,7 @@ export function BranchFormModal({ isOpen, branch, onClose, onSaved }: BranchForm
           google_maps_url: values.google_maps_url.trim() || null,
           latitude: (values.latitude ?? "").trim() ? Number(values.latitude.trim()) : null,
           longitude: (values.longitude ?? "").trim() ? Number(values.longitude.trim()) : null,
+          cleaning_buffer_minutes: Number((values.cleaning_buffer_minutes ?? "").trim() || "0"),
         });
         onSaved(res.branch, res.message);
       } else {
@@ -88,6 +89,7 @@ export function BranchFormModal({ isOpen, branch, onClose, onSaved }: BranchForm
           google_maps_url: values.google_maps_url.trim() || null,
           latitude: (values.latitude ?? "").trim() ? Number(values.latitude.trim()) : null,
           longitude: (values.longitude ?? "").trim() ? Number(values.longitude.trim()) : null,
+          cleaning_buffer_minutes: Number((values.cleaning_buffer_minutes ?? "").trim() || "0"),
         });
         onSaved(res.branch, res.message);
       }
@@ -271,6 +273,31 @@ export function BranchFormModal({ isOpen, branch, onClose, onSaved }: BranchForm
                 onChange={(e) => setValues({ ...values, longitude: e.target.value })}
               />
               {errors.longitude ? <span className="field-error">{errors.longitude}</span> : null}
+            </div>
+
+            <div className="field-group">
+              <label htmlFor="branch-form-cleaning-buffer" className="field-label">
+                Cleaning Turnaround Buffer (minutes)
+              </label>
+              <input
+                id="branch-form-cleaning-buffer"
+                type="number"
+                min={0}
+                max={1440}
+                step={5}
+                className="input"
+                placeholder="e.g. 30"
+                value={values.cleaning_buffer_minutes ?? "0"}
+                onChange={(e) =>
+                  setValues({ ...values, cleaning_buffer_minutes: e.target.value })
+                }
+              />
+              <span className="field-hint">
+                Minimum gap after checkout before the same room can be allocated again (0–1440 min).
+              </span>
+              {errors.cleaning_buffer_minutes ? (
+                <span className="field-error">{errors.cleaning_buffer_minutes}</span>
+              ) : null}
             </div>
           </div>
 

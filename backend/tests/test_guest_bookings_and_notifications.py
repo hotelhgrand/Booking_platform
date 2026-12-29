@@ -1202,6 +1202,8 @@ class TestGuestBookingsAndNotifications(unittest.TestCase):
                 if serialize_lock.locked():
                     serialize_lock.release()
 
+            future_booking_date = (datetime.now(timezone.utc) + timedelta(days=5)).strftime("%Y-%m-%d")
+
             def worker(idx: int):
                 client = concurrent_app.test_client()
                 barrier.wait(timeout=5)
@@ -1216,7 +1218,7 @@ class TestGuestBookingsAndNotifications(unittest.TestCase):
                                 "branch_id": branch_id,
                                 "room_id": room_id,
                                 "booking_type": "hourly",
-                                "booking_date": "2026-12-29",
+                                "booking_date": future_booking_date,
                                 "start_time": "10:00",
                                 "duration": 2,
                             },

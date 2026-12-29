@@ -18,6 +18,7 @@ import { useSearchParams } from "react-router-dom";
 import { Button, ButtonLink } from "../components/common/Button";
 import { ErrorState, LoadingState } from "../components/common/StateFeedback";
 import { BookingEditModal } from "../components/operations/BookingEditModal";
+import { BookingExtensionModal } from "../components/operations/BookingExtensionModal";
 import { BookingInspectModal } from "../components/operations/BookingInspectModal";
 import { StaffBookingCreateModal } from "../components/operations/StaffBookingCreateModal";
 import {
@@ -69,6 +70,7 @@ import {
   createBooking,
   createPayment,
   downloadCustomersExcelExport,
+  extendBooking,
   fetchBooking,
   fetchBookingPayments,
   fetchBookings,
@@ -95,6 +97,7 @@ import type {
   CustomerSummary,
   DashboardNotificationRecord,
   DashboardNotificationType,
+  ExtendBookingPayload,
   OwnerFeedbackListResponse,
   OwnerFeedbackSummaryResponse,
   PaymentRecord,
@@ -120,6 +123,7 @@ import {
   getCompletePendingPaymentBlockReason,
   getConfirmBookingBlockReason,
   getEditBookingBlockReason,
+  getExtendBookingBlockReason,
   getMarkNoShowBlockReason,
   getPaymentMethodLabel,
   getPaymentStatusLabel,
@@ -1875,6 +1879,7 @@ export interface OperationsDashboardViewProps {
   onCheckOutBooking?: (bookingId: number) => void | Promise<void>;
   onConfirmBooking?: (bookingId: number) => void | Promise<void>;
   onEditBooking?: (booking: StaffBooking) => void;
+  onExtendBooking?: (booking: StaffBooking) => void;
   onCancelBooking?: (bookingId: number, cancellationReason?: string | null) => void | Promise<void>;
   onMarkNoShowBooking?: (bookingId: number) => void | Promise<void>;
   editingBooking?: StaffBooking | null;
@@ -1882,6 +1887,11 @@ export interface OperationsDashboardViewProps {
   onSubmitBookingEdit?: (bookingId: number, payload: UpdateBookingPayload) => void | Promise<void>;
   bookingEditError?: string | null;
   onDismissBookingEditError?: () => void;
+  extendingBooking?: StaffBooking | null;
+  onCloseExtendBooking?: () => void;
+  onSubmitBookingExtend?: (bookingId: number, payload: ExtendBookingPayload) => void | Promise<void>;
+  bookingExtendError?: string | null;
+  onDismissBookingExtendError?: () => void;
   onDismissLifecycleSuccess?: () => void;
   onDismissLifecycleError?: () => void;
   bookingPayments?: BookingPaymentsResponse | null;
@@ -2017,6 +2027,7 @@ export function OperationsDashboardView({
   onCheckOutBooking,
   onConfirmBooking,
   onEditBooking,
+  onExtendBooking,
   onCancelBooking,
   onMarkNoShowBooking,
   editingBooking = null,
@@ -2024,6 +2035,11 @@ export function OperationsDashboardView({
   onSubmitBookingEdit,
   bookingEditError = null,
   onDismissBookingEditError,
+  extendingBooking = null,
+  onCloseExtendBooking,
+  onSubmitBookingExtend,
+  bookingExtendError = null,
+  onDismissBookingExtendError,
   onDismissLifecycleSuccess,
   onDismissLifecycleError,
   bookingPayments = null,
@@ -2755,6 +2771,7 @@ export function OperationsDashboardView({
                   onCheckOut={onCheckOutBooking ?? (() => {})}
                   onConfirm={onConfirmBooking}
                   onEdit={onEditBooking}
+                  onExtend={onExtendBooking}
                   onCancel={onCancelBooking}
                   onMarkNoShow={onMarkNoShowBooking}
                   successMessage={displayedLifecycleSuccess}
@@ -2840,6 +2857,7 @@ export function OperationsDashboardView({
                           onCheckOut={onCheckOutBooking ?? (() => {})}
                           onConfirm={onConfirmBooking}
                           onEdit={onEditBooking}
+                          onExtend={onExtendBooking}
                           onCancel={onCancelBooking}
                           onMarkNoShow={onMarkNoShowBooking}
                           successMessage={displayedLifecycleSuccess}
@@ -3028,6 +3046,7 @@ export function OperationsDashboardView({
                       onCheckOut={onCheckOutBooking ?? (() => {})}
                       onConfirm={onConfirmBooking}
                       onEdit={onEditBooking}
+                      onExtend={onExtendBooking}
                       onCancel={onCancelBooking}
                       onMarkNoShow={onMarkNoShowBooking}
                       successMessage={displayedLifecycleSuccess}
@@ -3121,6 +3140,7 @@ export function OperationsDashboardView({
                         onCheckOut={onCheckOutBooking ?? (() => {})}
                         onConfirm={onConfirmBooking}
                         onEdit={onEditBooking}
+                        onExtend={onExtendBooking}
                         onCancel={onCancelBooking}
                         onMarkNoShow={onMarkNoShowBooking}
                         successMessage={displayedLifecycleSuccess}
@@ -3214,6 +3234,15 @@ export function OperationsDashboardView({
           onSubmit={onSubmitBookingEdit ?? (() => {})}
         />
 
+        <BookingExtensionModal
+          booking={extendingBooking}
+          submitting={Boolean(extendingBooking && busyBookingId === extendingBooking.id)}
+          errorMessage={bookingExtendError}
+          onDismissError={onDismissBookingExtendError}
+          onClose={onCloseExtendBooking ?? (() => {})}
+          onSubmit={onSubmitBookingExtend ?? (() => {})}
+        />
+
         {(scope.isOwner || scope.isBranchManager) && !scope.missingAssignedBranch ? (
           <PromotionalOfferModal
             isOpen={quickOfferModalOpen}
@@ -3284,6 +3313,8 @@ export function OperationsPage() {
   const [availabilityInvalidationNonce, setAvailabilityInvalidationNonce] = useState<number>(0);
   const [editingBooking, setEditingBooking] = useState<StaffBooking | null>(null);
   const [bookingEditError, setBookingEditError] = useState<string | null>(null);
+  const [extendingBooking, setExtendingBooking] = useState<StaffBooking | null>(null);
+  const [bookingExtendError, setBookingExtendError] = useState<string | null>(null);
   const [busyBookingId, setBusyBookingId] = useState<number | null>(null);
   const [lifecycleSuccess, setLifecycleSuccess] = useState<string | null>(null);
   const [lifecycleError, setLifecycleError] = useState<string | null>(null);
@@ -3929,6 +3960,8 @@ export function OperationsPage() {
       setBookingCreateError(null);
       setEditingBooking(null);
       setBookingEditError(null);
+      setExtendingBooking(null);
+      setBookingExtendError(null);
       setLifecycleSuccess(null);
       setLifecycleError(null);
       setBookingPaymentsData(null);
@@ -4186,6 +4219,8 @@ export function OperationsPage() {
       setLifecycleError(null);
       setEditingBooking(null);
       setBookingEditError(null);
+      setExtendingBooking(null);
+      setBookingExtendError(null);
       setPaymentSuccess(null);
       setPaymentError(null);
       void openBookingInspectionModal(booking.id, booking);
@@ -4350,6 +4385,59 @@ export function OperationsPage() {
       busyBookingId,
       reloadLifecycleSyncedData,
     ]
+  );
+
+  const handleExtendBookingClick = useCallback(
+    (booking: StaffBooking) => {
+      const extendBlockReason = getExtendBookingBlockReason(booking, scope);
+      if (extendBlockReason) {
+        setLifecycleSuccess(null);
+        setLifecycleError(extendBlockReason);
+        setExtendingBooking(null);
+        setBookingExtendError(null);
+        return;
+      }
+      setBookingExtendError(null);
+      setExtendingBooking(booking);
+    },
+    [scope]
+  );
+
+  const handleSubmitBookingExtend = useCallback(
+    async (bookingId: number, payload: ExtendBookingPayload) => {
+      if (busyBookingId !== null || lifecycleMutationInFlightRef.current !== null) {
+        return;
+      }
+      lifecycleMutationInFlightRef.current = bookingId;
+      setBusyBookingId(bookingId);
+      setBookingExtendError(null);
+      setLifecycleSuccess(null);
+      setLifecycleError(null);
+      try {
+        const updatedBooking = await extendBooking(bookingId, payload);
+        try {
+          await reloadLifecycleSyncedData();
+        } catch {
+          // Keep updated booking even if background reload hiccups
+        }
+        setSelectedBooking(updatedBooking);
+        setExtendingBooking(null);
+        setBookingExtendError(null);
+        setLifecycleSuccess(
+          `Booking ${updatedBooking.booking_reference} stay extended cleanly on the same room.`
+        );
+      } catch (err) {
+        setBookingExtendError(
+          err instanceof Error && err.message
+            ? err.message
+            : "Unable to extend this booking due to a schedule or pricing conflict."
+        );
+      } finally {
+        lifecycleMutationInFlightRef.current = null;
+        setBusyBookingId(null);
+      }
+    },
+    [busyBookingId, reloadLifecycleSyncedData]
   );
 
   const handleOpenCreateBooking = useCallback(
@@ -4757,6 +4845,7 @@ export function OperationsPage() {
       onCheckOutBooking={handleCheckOutBooking}
       onConfirmBooking={handleConfirmBooking}
       onEditBooking={handleEditBookingClick}
+      onExtendBooking={handleExtendBookingClick}
       onCancelBooking={handleCancelBooking}
       onMarkNoShowBooking={handleMarkNoShowBooking}
       editingBooking={resolvedEditingBooking}
@@ -4767,6 +4856,14 @@ export function OperationsPage() {
       onSubmitBookingEdit={handleUpdateBooking}
       bookingEditError={bookingEditError}
       onDismissBookingEditError={() => setBookingEditError(null)}
+      extendingBooking={extendingBooking}
+      onCloseExtendBooking={() => {
+        setExtendingBooking(null);
+        setBookingExtendError(null);
+      }}
+      onSubmitBookingExtend={handleSubmitBookingExtend}
+      bookingExtendError={bookingExtendError}
+      onDismissBookingExtendError={() => setBookingExtendError(null)}
       onDismissLifecycleSuccess={() => setLifecycleSuccess(null)}
       onDismissLifecycleError={() => setLifecycleError(null)}
       bookingPayments={bookingPaymentsData}

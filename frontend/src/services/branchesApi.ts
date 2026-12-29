@@ -3,6 +3,7 @@ import type {
   AdminBranchesListResponse,
   AdminBranchRecord,
   BranchMutationResponse,
+  BranchTurnaroundSetting,
   CreateBranchPayload,
   UpdateBranchPayload,
   UpdateBranchStatusPayload,
@@ -63,4 +64,29 @@ export async function deleteAdminBranch(
   return apiDelete<{ message: string; deleted_branch_id: number }>(`/branches/${branchId}`, {
     auth: true,
   });
+}
+
+/** Fetch branch cleaning/turnaround buffer settings scoped to Owner or assigned Branch Manager. */
+export async function fetchBranchTurnaroundSettings(
+  branchId?: number | null,
+  signal?: AbortSignal
+): Promise<BranchTurnaroundSetting[]> {
+  const data = await apiGet<{ branches: BranchTurnaroundSetting[] }>("/branches/turnaround", {
+    auth: true,
+    params: { branch_id: branchId },
+    signal,
+  });
+  return data.branches;
+}
+
+/** Update branch cleaning/turnaround buffer in minutes (Owner: all branches; Manager: own branch). */
+export async function updateBranchTurnaround(
+  branchId: number,
+  payload: { cleaning_buffer_minutes: number; reason?: string | null }
+): Promise<{ message: string; branch: BranchTurnaroundSetting }> {
+  return apiPatch<{ message: string; branch: BranchTurnaroundSetting }>(
+    `/branches/${branchId}/turnaround`,
+    payload,
+    { auth: true }
+  );
 }

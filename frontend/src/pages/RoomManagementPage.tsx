@@ -24,13 +24,16 @@ import { Card, CardBody } from "../components/common/Card";
 import { EmptyState, ErrorState, LoadingState } from "../components/common/StateFeedback";
 import { CategoryFormModal } from "../components/inventory/CategoryFormModal";
 import { BranchPricingSection } from "../components/inventory/BranchPricingSection";
+import { BranchTurnaroundPanel } from "../components/inventory/BranchTurnaroundPanel";
 import { RoomDetailModal } from "../components/inventory/RoomDetailModal";
 import { RoomFormModal } from "../components/inventory/RoomFormModal";
 import { useAuth } from "../context/AuthContext";
 import { useAsyncData } from "../hooks/useAsyncData";
 import {
+  adjustRoomInventory,
   bulkDeleteStaffRooms,
   deleteStaffRoom,
+  fetchInventoryAuditLogs,
   fetchRoomInventorySummary,
   fetchStaffCategories,
   fetchStaffRoom,
@@ -41,12 +44,18 @@ import {
 import { fetchPublicBranches } from "../services/publicApi";
 import type {
   AcFilterValue,
+  BookingType,
   RoomCategory,
+  RoomInventorySummaryItem,
   RoomStatus,
   StaffRoom,
 } from "../types/api";
 import { formatOptionalInr } from "../utils/format";
 import { formatBookingDateTime } from "../utils/operations";
+import {
+  addPropertyHoursLocal,
+  parsePropertyDateTimeLocalToDate,
+} from "../utils/propertyTime";
 import { acFilterToQueryParam, getAuthorizedBranchOptions } from "../utils/roomForm";
 
 type InventoryTab = "rooms" | "categories" | "pricing";
@@ -114,6 +123,24 @@ export function RoomManagementPage() {
   const [editingCategory, setEditingCategory] = useState<RoomCategory | null>(null);
   const [categoryDefaultBranchId, setCategoryDefaultBranchId] = useState<number | null>(null);
 
+  const [slotBookingType, setSlotBookingType] = useState<BookingType>("hourly");
+  const [slotCheckInLocal, setSlotCheckInLocal] = useState<string>("");
+  const [slotDurationInput, setSlotDurationInput] = useState<string>("2");
+  const [appliedSlotWindow, setAppliedSlotWindow] = useState<{
+    check_in_at: string;
+    check_out_at: string;
+  } | null>(null);
+  const [slotLookupError, setSlotLookupError] = useState<string | null>(null);
+
+  const [adjustTarget, setAdjustTarget] = useState<RoomInventorySummaryItem | null>(null);
+  const [adjustTargetCount, setAdjustTargetCount] = useState<string>("0");
+  const [adjustBlockStatus, setAdjustBlockStatus] = useState<"maintenance" | "out_of_service">(
+    "maintenance"
+  );
+  const [adjustReason, setAdjustReason] = useState<string>("");
+  const [adjustSubmitting, setAdjustSubmitting] = useState(false);
+  const [adjustError, setAdjustError] = useState<string | null>(null);
+
   const selectedBranchId = useMemo(() => {
     if (!isOwner) {
       return fixedBranchId;
@@ -133,8 +160,21 @@ export function RoomManagementPage() {
 
   const branchesState = useAsyncData((signal) => fetchPublicBranches(signal), []);
   const inventorySummaryState = useAsyncData(
-    (signal) => fetchRoomInventorySummary(selectedBranchId, signal),
-    [selectedBranchId]
+    (signal) =>
+      fetchRoomInventorySummary(
+        selectedBranchId,
+        appliedSlotWindow ?? undefined,
+        signal
+      ),
+    [selectedBranchId, appliedSlotWindow]
+  );
+  const inventoryAuditState = useAsyncData(
+    (signal) =>
+      fetchInventoryAuditLogs(
+        { branch_id: selectedBranchId, category_id: selectedCategoryId, limit: 12 },
+        signal
+      ),
+    [selectedBranchId, selectedCategoryId]
   );
   const categoriesState = useAsyncData(
     (signal) => fetchStaffCategories({ branch_id: selectedBranchId }, signal),
@@ -181,7 +221,8 @@ export function RoomManagementPage() {
     categoriesState.reload();
     roomsState.reload();
     inventorySummaryState.reload();
-  }, [categoriesState, roomsState, inventorySummaryState]);
+    inventoryAuditState.reload();
+  }, [categoriesState, roomsState, inventorySummaryState, inventoryAuditState]);
 
   const resetFilters = () => {
     if (isOwner) {
@@ -247,6 +288,7 @@ export function RoomManagementPage() {
       });
       roomsState.reload();
       inventorySummaryState.reload();
+      inventoryAuditState.reload();
     } catch (err) {
       setFeedbackBanner({
         type: "error",
@@ -279,6 +321,7 @@ export function RoomManagementPage() {
       });
       roomsState.reload();
       inventorySummaryState.reload();
+      inventoryAuditState.reload();
     } catch (err) {
       setBulkDeleteError(err instanceof Error ? err.message : "Could not delete selected rooms.");
     } finally {
@@ -288,12 +331,20 @@ export function RoomManagementPage() {
 
   const handleQuickRoomStatus = async (
     room: StaffRoom,
-    targetStatus: "available" | "cleaning" | "maintenance"
+    targetStatus: "available" | "cleaning" | "maintenance" | "out_of_service"
   ) => {
     setFeedbackBanner(null);
     setBusyRoomId(room.id);
     try {
-      const updated = await patchStaffRoomStatus(room.id, targetStatus);
+      const reason =
+        targetStatus === "maintenance"
+          ? "Blocked for maintenance"
+          : targetStatus === "out_of_service"
+            ? "Marked out of service"
+            : targetStatus === "available" && room.status !== "cleaning"
+              ? "Restored to operational availability"
+              : undefined;
+      const updated = await patchStaffRoomStatus(room.id, targetStatus, undefined, reason);
       setFeedbackBanner({
         type: "success",
         message:
@@ -303,6 +354,7 @@ export function RoomManagementPage() {
       });
       roomsState.reload();
       inventorySummaryState.reload();
+      inventoryAuditState.reload();
     } catch (err) {
       setFeedbackBanner({
         type: "error",
@@ -310,6 +362,65 @@ export function RoomManagementPage() {
       });
     } finally {
       setBusyRoomId(null);
+    }
+  };
+
+  const handleApplySlotLookup = () => {
+    setSlotLookupError(null);
+    if (!slotCheckInLocal.trim()) {
+      setAppliedSlotWindow(null);
+      return;
+    }
+    const startDate = parsePropertyDateTimeLocalToDate(slotCheckInLocal.trim());
+    const parsedDur = Number(slotDurationInput.trim());
+    if (!startDate || !Number.isInteger(parsedDur) || parsedDur < 1) {
+      setSlotLookupError("Select a valid check-in date/time and a whole-number duration.");
+      return;
+    }
+    const hours = slotBookingType === "full_day" ? parsedDur * 24 : parsedDur;
+    const endLocal = addPropertyHoursLocal(slotCheckInLocal.trim(), hours);
+    const endDate = parsePropertyDateTimeLocalToDate(endLocal);
+    if (!endDate || endDate <= startDate) {
+      setSlotLookupError("Calculated check-out time must be after check-in time.");
+      return;
+    }
+    setAppliedSlotWindow({
+      check_in_at: startDate.toISOString(),
+      check_out_at: endDate.toISOString(),
+    });
+  };
+
+  const handleSubmitInventoryAdjust = async () => {
+    if (!adjustTarget) {
+      return;
+    }
+    const targetNum = Number(adjustTargetCount.trim());
+    if (!Number.isInteger(targetNum) || targetNum < 0) {
+      setAdjustError("Target available room count must be a non-negative integer.");
+      return;
+    }
+    setAdjustSubmitting(true);
+    setAdjustError(null);
+    try {
+      const res = await adjustRoomInventory({
+        branch_id: adjustTarget.branch_id,
+        category_id: adjustTarget.category_id,
+        target_available_count: targetNum,
+        block_status: adjustBlockStatus,
+        ...(adjustReason.trim() ? { reason: adjustReason.trim() } : {}),
+      });
+      setAdjustTarget(null);
+      setAdjustReason("");
+      setFeedbackBanner({ type: "success", message: res.message });
+      roomsState.reload();
+      inventorySummaryState.reload();
+      inventoryAuditState.reload();
+    } catch (err) {
+      setAdjustError(
+        err instanceof Error ? err.message : "Could not adjust room inventory."
+      );
+    } finally {
+      setAdjustSubmitting(false);
     }
   };
 
@@ -484,29 +595,186 @@ export function RoomManagementPage() {
         </div>
 
         {(inventorySummaryState.data?.summary?.length ?? 0) > 0 && activeTab === "rooms" ? (
-          <div
-            className="grid grid-3"
-            style={{ marginBottom: "var(--space-4)" }}
-            aria-label="Dynamic branch and category AC/Non-AC inventory summary"
-          >
-            {inventorySummaryState.data!.summary.map((item) => (
-              <Card key={`${item.branch_id}:${item.category_id}`}>
-                <CardBody>
-                  <div className="field-label">
-                    {item.branch_name ?? `Branch #${item.branch_id}`} &middot;{" "}
-                    {item.category_name ?? `Category #${item.category_id}`}
+          <>
+            <BranchTurnaroundPanel
+              selectedBranchId={selectedBranchId}
+              onUpdated={() => {
+                inventorySummaryState.reload();
+                inventoryAuditState.reload();
+              }}
+            />
+
+            <Card style={{ marginBottom: "var(--space-4)" }}>
+              <CardBody>
+                <div className="ops-section-header" style={{ marginBottom: "var(--space-3)" }}>
+                  <div className="ops-section-title-group">
+                    <span className="eyebrow">Real-Time Inventory &amp; Slot Checker</span>
+                    <h2 style={{ fontSize: "1.1rem" }}>
+                      Branch &amp; Category Room Inventory Summary
+                    </h2>
+                    <p className="ops-status-note">
+                      Live physical counts, occupied/cleaning/maintenance breakdown, upcoming reservations,
+                      and date-time availability including turnaround buffers.
+                    </p>
                   </div>
-                  <div className="room-rate-value" style={{ fontSize: "1.05rem", marginTop: "4px" }}>
-                    {item.active_ac_rooms} AC &middot; {item.active_non_ac_rooms} Non-AC
+                  {inventorySummaryState.data?.totals ? (
+                    <div className="ops-inline-badges">
+                      <span className="badge badge-navy">
+                        Physical: {inventorySummaryState.data.totals.total_physical_rooms ?? inventorySummaryState.data.totals.active_rooms}
+                      </span>
+                      <span className="badge badge-success">
+                        Available: {inventorySummaryState.data.totals.available_rooms ?? (inventorySummaryState.data.totals.available_ac_rooms + inventorySummaryState.data.totals.available_non_ac_rooms)}
+                      </span>
+                      <span className="badge badge-gold">
+                        Cleaning: {inventorySummaryState.data.totals.cleaning_rooms ?? 0}
+                      </span>
+                      <span className="badge badge-warning">
+                        Maintenance: {inventorySummaryState.data.totals.maintenance_rooms ?? 0}
+                      </span>
+                    </div>
+                  ) : null}
+                </div>
+
+                <div className="filter-bar" style={{ alignItems: "flex-end", marginBottom: "var(--space-3)" }}>
+                  <div className="field-group">
+                    <label htmlFor="inv-slot-type" className="field-label">Stay Type</label>
+                    <select
+                      id="inv-slot-type"
+                      className="select"
+                      value={slotBookingType}
+                      onChange={(e) => setSlotBookingType(e.target.value as BookingType)}
+                    >
+                      <option value="hourly">Hourly</option>
+                      <option value="full_day">Full Day</option>
+                    </select>
                   </div>
-                  <div className="rate-subtext" style={{ marginTop: "4px" }}>
-                    Available now: {item.available_ac_rooms} AC / {item.available_non_ac_rooms}{" "}
-                    Non-AC · Reserved: {(item.reserved_ac_rooms ?? 0) + (item.reserved_non_ac_rooms ?? 0)} ({item.active_rooms_total} active total)
+                  <div className="field-group">
+                    <label htmlFor="inv-slot-checkin" className="field-label">
+                      Check Availability Date &amp; Time (IST)
+                    </label>
+                    <input
+                      id="inv-slot-checkin"
+                      type="datetime-local"
+                      className="input"
+                      value={slotCheckInLocal}
+                      onChange={(e) => setSlotCheckInLocal(e.target.value)}
+                    />
                   </div>
-                </CardBody>
-              </Card>
-            ))}
-          </div>
+                  <div className="field-group" style={{ width: "120px" }}>
+                    <label htmlFor="inv-slot-duration" className="field-label">
+                      {slotBookingType === "full_day" ? "Days" : "Hours"}
+                    </label>
+                    <input
+                      id="inv-slot-duration"
+                      type="number"
+                      min={1}
+                      max={30}
+                      className="input"
+                      value={slotDurationInput}
+                      onChange={(e) => setSlotDurationInput(e.target.value)}
+                    />
+                  </div>
+                  <Button type="button" variant="primary" size="sm" onClick={handleApplySlotLookup}>
+                    Check Date/Time Slot
+                  </Button>
+                  {appliedSlotWindow ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => {
+                        setSlotCheckInLocal("");
+                        setAppliedSlotWindow(null);
+                        setSlotLookupError(null);
+                      }}
+                    >
+                      Clear Slot
+                    </Button>
+                  ) : null}
+                </div>
+                {slotLookupError ? (
+                  <div className="avail-banner avail-banner-error" role="alert" style={{ marginBottom: "var(--space-3)" }}>
+                    <span>{slotLookupError}</span>
+                  </div>
+                ) : null}
+
+                <div
+                  className="grid grid-3"
+                  aria-label="Dynamic branch and category AC/Non-AC inventory summary"
+                >
+                  {inventorySummaryState.data!.summary.map((item) => {
+                    const occupiedTotal =
+                      item.occupied_rooms_total ??
+                      item.occupied_ac_rooms + item.occupied_non_ac_rooms;
+                    const cleaningTotal =
+                      item.cleaning_rooms_total ??
+                      item.cleaning_ac_rooms + item.cleaning_non_ac_rooms;
+                    const maintenanceTotal =
+                      item.maintenance_rooms_total ??
+                      item.maintenance_ac_rooms + item.maintenance_non_ac_rooms;
+                    const outTotal =
+                      item.out_of_service_rooms_total ??
+                      item.out_of_service_ac_rooms + item.out_of_service_non_ac_rooms;
+                    const availTotal =
+                      item.available_rooms_total ??
+                      item.available_ac_rooms + item.available_non_ac_rooms;
+                    const upcomingTotal =
+                      item.upcoming_reserved_rooms_total ??
+                      (item.reserved_ac_rooms ?? 0) + (item.reserved_non_ac_rooms ?? 0);
+
+                    return (
+                      <Card key={`${item.branch_id}:${item.category_id}`}>
+                        <CardBody>
+                          <div className="override-card-top">
+                            <div className="field-label">
+                              {item.branch_name ?? `Branch #${item.branch_id}`} &middot;{" "}
+                              {item.category_name ?? `Category #${item.category_id}`}
+                            </div>
+                            <span className="badge badge-neutral">
+                              Buffer: {item.cleaning_buffer_minutes ?? 0}m
+                            </span>
+                          </div>
+                          <div className="room-rate-value" style={{ fontSize: "1.05rem", marginTop: "4px" }}>
+                            {item.active_ac_rooms} AC &middot; {item.active_non_ac_rooms} Non-AC{" "}
+                            <span className="rate-subtext">
+                              ({item.total_physical_rooms ?? item.active_rooms_total} physical)
+                            </span>
+                          </div>
+                          <div className="rate-subtext" style={{ marginTop: "4px" }}>
+                            Available: <strong>{availTotal}</strong> ({item.available_ac_rooms} AC / {item.available_non_ac_rooms} Non-AC) &middot; Occupied: <strong>{occupiedTotal}</strong>
+                          </div>
+                          <div className="rate-subtext" style={{ marginTop: "2px" }}>
+                            Cleaning: <strong>{cleaningTotal}</strong> &middot; Maint: <strong>{maintenanceTotal}</strong> &middot; OOS: <strong>{outTotal}</strong> &middot; Upcoming Reserved: <strong>{upcomingTotal}</strong>
+                          </div>
+                          {inventorySummaryState.data?.window_checked ? (
+                            <div className="avail-banner avail-banner-success" style={{ marginTop: "8px", padding: "6px 10px", fontSize: "0.82rem" }}>
+                              Free for selected slot: <strong>{item.window_available_rooms_total ?? 0}</strong> ({item.window_available_ac_rooms ?? 0} AC / {item.window_available_non_ac_rooms ?? 0} Non-AC)
+                            </div>
+                          ) : null}
+                          <div style={{ marginTop: "10px" }}>
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              size="sm"
+                              onClick={() => {
+                                setAdjustTarget(item);
+                                setAdjustTargetCount(String(availTotal));
+                                setAdjustBlockStatus("maintenance");
+                                setAdjustReason("");
+                                setAdjustError(null);
+                              }}
+                            >
+                              Adjust Availability / Block
+                            </Button>
+                          </div>
+                        </CardBody>
+                      </Card>
+                    );
+                  })}
+                </div>
+              </CardBody>
+            </Card>
+          </>
         ) : null}
 
         {feedbackBanner ? (
@@ -1030,6 +1298,16 @@ export function RoomManagementPage() {
                             >
                               Mark Available
                             </Button>
+                          ) : room.status === "available" ? (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              disabled={busyRoomId === room.id}
+                              onClick={() => handleQuickRoomStatus(room, "maintenance")}
+                              aria-label={`Block room ${room.room_number} for maintenance`}
+                            >
+                              Block Maint.
+                            </Button>
                           ) : null}
                           <Button
                             variant="secondary"
@@ -1091,6 +1369,68 @@ export function RoomManagementPage() {
               </div>
               </>
             ) : null}
+
+            <Card style={{ marginTop: "var(--space-5)" }}>
+              <CardBody>
+                <div className="ops-section-header" style={{ marginBottom: "var(--space-3)" }}>
+                  <div className="ops-section-title-group">
+                    <span className="eyebrow">Audit Trail</span>
+                    <h2 style={{ fontSize: "1.1rem" }}>
+                      Inventory, Turnaround &amp; Extension History
+                    </h2>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => inventoryAuditState.reload()}
+                    disabled={inventoryAuditState.loading}
+                  >
+                    Refresh Log
+                  </Button>
+                </div>
+                {inventoryAuditState.loading && !inventoryAuditState.data ? (
+                  <LoadingState label="Loading inventory audit history..." />
+                ) : (inventoryAuditState.data?.audit_logs?.length ?? 0) === 0 ? (
+                  <p className="field-hint" style={{ margin: 0 }}>
+                    No inventory, turnaround buffer, or stay extension updates recorded yet.
+                  </p>
+                ) : (
+                  <div className="ops-table-wrap" tabIndex={0}>
+                    <table className="ops-table ops-table-compact">
+                      <thead>
+                        <tr>
+                          <th scope="col">When</th>
+                          <th scope="col">Staff</th>
+                          <th scope="col">Change</th>
+                          <th scope="col">Prev &rarr; New</th>
+                          <th scope="col">Reason</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {inventoryAuditState.data!.audit_logs.map((log) => {
+                          const prevVal = log.details?.previous_value;
+                          const newVal = log.details?.new_value;
+                          return (
+                            <tr key={log.id}>
+                              <td>{formatBookingDateTime(log.created_at_ist ?? log.created_at)}</td>
+                              <td>{log.actor_user?.full_name ?? log.actor_email ?? "Staff"}</td>
+                              <td>{log.summary}</td>
+                              <td>
+                                {prevVal !== undefined || newVal !== undefined
+                                  ? `${String(prevVal ?? "—")} -> ${String(newVal ?? "—")}`
+                                  : "—"}
+                              </td>
+                              <td>{log.reason || "—"}</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </CardBody>
+            </Card>
           </>
         ) : activeTab === "pricing" ? (
           <BranchPricingSection
@@ -1253,6 +1593,117 @@ export function RoomManagementPage() {
           reloadAll();
         }}
       />
+
+      {adjustTarget ? (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="adjust-inventory-title"
+        >
+          <div className="modal-dialog">
+            <div className="modal-header">
+              <div>
+                <span className="eyebrow">Operational Inventory Guard</span>
+                <h2 id="adjust-inventory-title">
+                  {adjustTarget.branch_name ?? `Branch #${adjustTarget.branch_id}`} &middot;{" "}
+                  {adjustTarget.category_name ?? `Category #${adjustTarget.category_id}`}
+                </h2>
+              </div>
+              <button
+                type="button"
+                className="icon-btn"
+                disabled={adjustSubmitting}
+                onClick={() => setAdjustTarget(null)}
+                aria-label="Close inventory adjustment modal"
+              >
+                <X size={18} aria-hidden="true" />
+              </button>
+            </div>
+            <div className="modal-body">
+              <p className="ops-status-note">
+                Active physical inventory: <strong>{adjustTarget.active_rooms_total}</strong> room(s).
+                Occupied, cleaning, and upcoming confirmed rooms cannot be overridden.
+              </p>
+              {adjustError ? (
+                <div className="avail-banner avail-banner-error" role="alert" style={{ marginTop: "var(--space-2)" }}>
+                  <span>{adjustError}</span>
+                </div>
+              ) : null}
+              <div className="field-group" style={{ marginTop: "var(--space-3)" }}>
+                <label htmlFor="adjust-target-count" className="field-label">
+                  Target Operational Available Rooms *
+                </label>
+                <input
+                  id="adjust-target-count"
+                  type="number"
+                  min={0}
+                  max={adjustTarget.active_rooms_total}
+                  className="input"
+                  value={adjustTargetCount}
+                  disabled={adjustSubmitting}
+                  onChange={(e) => {
+                    setAdjustTargetCount(e.target.value);
+                    setAdjustError(null);
+                  }}
+                />
+              </div>
+              <div className="field-group" style={{ marginTop: "var(--space-3)" }}>
+                <label htmlFor="adjust-block-status" className="field-label">
+                  Block Status (when decreasing availability)
+                </label>
+                <select
+                  id="adjust-block-status"
+                  className="select"
+                  value={adjustBlockStatus}
+                  disabled={adjustSubmitting}
+                  onChange={(e) =>
+                    setAdjustBlockStatus(e.target.value as "maintenance" | "out_of_service")
+                  }
+                >
+                  <option value="maintenance">Maintenance</option>
+                  <option value="out_of_service">Out of Service</option>
+                </select>
+              </div>
+              <div className="field-group" style={{ marginTop: "var(--space-3)" }}>
+                <label htmlFor="adjust-reason-input" className="field-label">
+                  Reason (recorded in audit log)
+                </label>
+                <input
+                  id="adjust-reason-input"
+                  type="text"
+                  maxLength={500}
+                  className="input"
+                  placeholder="e.g. Plumbing check / AC service / Restored after repair"
+                  value={adjustReason}
+                  disabled={adjustSubmitting}
+                  onChange={(e) => setAdjustReason(e.target.value)}
+                />
+              </div>
+              <div className="modal-footer" style={{ marginTop: "var(--space-4)" }}>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  disabled={adjustSubmitting}
+                  onClick={() => setAdjustTarget(null)}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  variant="primary"
+                  disabled={adjustSubmitting}
+                  onClick={() => {
+                    void handleSubmitInventoryAdjust();
+                  }}
+                >
+                  {adjustSubmitting ? "Updating..." : "Apply Inventory Change"}
+                </Button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       {bulkDeleteModalOpen ? (
         <div

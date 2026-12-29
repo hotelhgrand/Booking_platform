@@ -619,7 +619,7 @@ export function CategoryGuestBookingPageView({
           <div className="avail-banner avail-banner-warning" role="alert" style={{ marginBottom: "20px" }}>
             <div className="avail-banner-title">
               <XCircle size={18} aria-hidden="true" />
-              {CATEGORY_UNAVAILABLE_NOTICE}
+              {selectedOption.unavailability_message || CATEGORY_UNAVAILABLE_NOTICE}
             </div>
           </div>
         ) : null}

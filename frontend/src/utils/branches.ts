@@ -14,6 +14,7 @@ export interface BranchFormValues {
   google_maps_url: string;
   latitude: string;
   longitude: string;
+  cleaning_buffer_minutes: string;
 }
 
 export type BranchFormErrors = Partial<Record<keyof BranchFormValues, string>>;
@@ -32,6 +33,7 @@ export const EMPTY_BRANCH_FORM: BranchFormValues = {
   google_maps_url: "",
   latitude: "",
   longitude: "",
+  cleaning_buffer_minutes: "0",
 };
 
 export function branchRecordToFormValues(branch: AdminBranchRecord): BranchFormValues {
@@ -49,6 +51,7 @@ export function branchRecordToFormValues(branch: AdminBranchRecord): BranchFormV
     google_maps_url: branch.google_maps_url ?? "",
     latitude: typeof branch.latitude === "number" ? String(branch.latitude) : "",
     longitude: typeof branch.longitude === "number" ? String(branch.longitude) : "",
+    cleaning_buffer_minutes: String(branch.cleaning_buffer_minutes ?? 0),
   };
 }
 
@@ -140,6 +143,14 @@ export function validateBranchForm(
     const lngNum = Number(lngRaw);
     if (!Number.isFinite(lngNum) || lngNum < -180 || lngNum > 180) {
       errors.longitude = "Longitude must be a valid number between -180 and 180.";
+    }
+  }
+
+  const bufRaw = (values.cleaning_buffer_minutes ?? "").trim();
+  if (bufRaw !== "") {
+    const bufNum = Number(bufRaw);
+    if (!Number.isInteger(bufNum) || bufNum < 0 || bufNum > 1440) {
+      errors.cleaning_buffer_minutes = "Turnaround buffer must be a whole number between 0 and 1440 minutes.";
     }
   }
 

@@ -18,6 +18,7 @@ import type {
   DashboardNotificationRecord,
   DashboardNotificationsListResponse,
   DashboardNotificationType,
+  ExtendBookingPayload,
   NotificationMarkReadResponse,
   PaymentMethod,
   PaymentMutationResponse,
@@ -209,6 +210,18 @@ export async function updateBooking(
   const data = await apiPut<BookingMutationResponse>(`/bookings/${bookingId}`, payload, {
     auth: true,
   });
+  return data.booking;
+}
+
+export async function extendBooking(
+  bookingId: number,
+  payload: ExtendBookingPayload
+): Promise<StaffBooking> {
+  const data = await apiPatch<BookingMutationResponse>(
+    `/bookings/${bookingId}/extend`,
+    payload,
+    { auth: true }
+  );
   return data.booking;
 }
 
