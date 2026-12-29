@@ -285,26 +285,43 @@ class TestRazorpayGatewayIntegration(unittest.TestCase):
         captured_requests = []
 
         def fake_urlopen(req, timeout=10):
+            url = req.full_url
+            method = req.get_method()
             captured_requests.append(
                 {
-                    "method": req.get_method(),
-                    "url": req.full_url,
+                    "method": method,
+                    "url": url,
                     "auth": req.headers.get("Authorization"),
                     "body": json.loads(req.data.decode("utf-8")) if req.data else None,
                 }
             )
-            return FakeHTTPResponse(
-                {
-                    "id": "order_RzpOrder001",
-                    "entity": "order",
-                    "amount": 120050,
-                    "currency": "INR",
-                    "receipt": captured_requests[-1]["body"]["receipt"],
-                    "status": "created",
-                    "attempts": 0,
-                    "notes": captured_requests[-1]["body"]["notes"],
-                }
-            )
+            if method == "POST" and url.endswith("/orders"):
+                return FakeHTTPResponse(
+                    {
+                        "id": "order_RzpOrder001",
+                        "entity": "order",
+                        "amount": 120050,
+                        "currency": "INR",
+                        "receipt": captured_requests[-1]["body"]["receipt"],
+                        "status": "created",
+                        "attempts": 0,
+                        "notes": captured_requests[-1]["body"]["notes"],
+                    }
+                )
+            if method == "GET" and url.endswith("/orders/order_RzpOrder001"):
+                return FakeHTTPResponse(
+                    {
+                        "id": "order_RzpOrder001",
+                        "entity": "order",
+                        "amount": 120050,
+                        "currency": "INR",
+                        "receipt": captured_requests[0]["body"]["receipt"],
+                        "status": "created",
+                    }
+                )
+            if method == "GET" and url.endswith("/orders/order_RzpOrder001/payments"):
+                return FakeHTTPResponse({"entity": "collection", "count": 0, "items": []})
+            raise AssertionError(f"Unexpected HTTP call: {method} {url}")
 
         self._setup_mock_adapter(fake_urlopen)
         booking, guest_token = self._create_online_booking()
@@ -345,7 +362,7 @@ class TestRazorpayGatewayIntegration(unittest.TestCase):
         self.assertEqual(Payment.query.filter_by(booking_id=booking["id"]).count(), 0)
         self.assertEqual(PaymentAttempt.query.filter_by(booking_id=booking["id"]).count(), 1)
 
-        # Calling /order again resumes existing pending order WITHOUT calling Razorpay again
+        # Calling /order again reconciles the existing pending order with Razorpay without creating a 2nd POST /orders
         resp2 = self.client.post(
             f"/api/public/bookings/{booking['booking_reference']}/payments/order",
             headers={"X-Guest-Token": guest_token},
@@ -353,8 +370,9 @@ class TestRazorpayGatewayIntegration(unittest.TestCase):
         self.assertEqual(resp2.status_code, 200)
         data2 = resp2.get_json()
         self.assertTrue(data2["resumed"])
+        self.assertTrue(data2["reconciled"])
         self.assertEqual(data2["attempt"]["attempt_reference"], data["attempt"]["attempt_reference"])
-        self.assertEqual(len(captured_requests), 1)
+        self.assertEqual(sum(1 for r in captured_requests if r["method"] == "POST"), 1)
 
     def test_environment_and_live_mode_guards(self):
         booking, guest_token = self._create_online_booking()
@@ -3671,6 +3689,165 @@ class TestRazorpayGatewayIntegration(unittest.TestCase):
             ).status_code,
             200,
         )
+
+    def test_pending_attempt_reconciles_captured_order_on_resume_concurrently_and_blocks_duplicate_order(self):
+        # 1. Gateway timeout while reconciling a pending attempt preserves 'pending' without misclassifying paid/failed
+        timeout_state = {"timeout_get": True, "post_orders": 0, "order_paid": False}
+
+        def timeout_pending_router(req, timeout=10):
+            url = req.full_url
+            method = req.get_method()
+            if method == "POST" and url.endswith("/orders"):
+                timeout_state["post_orders"] += 1
+                body = json.loads(req.data.decode("utf-8"))
+                return FakeHTTPResponse(
+                    {
+                        "id": "order_PendingSync01",
+                        "entity": "order",
+                        "amount": 120050,
+                        "currency": "INR",
+                        "receipt": body["receipt"],
+                        "status": "created",
+                        "notes": body["notes"],
+                    }
+                )
+            if method == "GET" and "/orders/order_PendingSync01" in url:
+                if timeout_state["timeout_get"]:
+                    raise GatewayTimeoutError("gateway_timeout", "Simulated timeout polling order.")
+                if url.endswith("/payments"):
+                    items = (
+                        [
+                            {
+                                "id": "pay_PendingSync01",
+                                "entity": "payment",
+                                "amount": 120050,
+                                "currency": "INR",
+                                "status": "captured",
+                                "captured": True,
+                                "order_id": "order_PendingSync01",
+                                "method": "upi",
+                            }
+                        ]
+                        if timeout_state["order_paid"]
+                        else []
+                    )
+                    return FakeHTTPResponse({"entity": "collection", "count": len(items), "items": items})
+                return FakeHTTPResponse(
+                    {
+                        "id": "order_PendingSync01",
+                        "entity": "order",
+                        "amount": 120050,
+                        "currency": "INR",
+                        "status": "paid" if timeout_state["order_paid"] else "created",
+                    }
+                )
+            raise AssertionError(f"Unexpected call: {method} {url}")
+
+        self._setup_mock_adapter(timeout_pending_router)
+        booking_t, tok_t = self._create_online_booking(
+            email="pending.timeout@example.com",
+            phone="+91-9876500191",
+            booking_date="2027-04-01",
+        )
+        ref_t = booking_t["booking_reference"]
+        first_ord = self.client.post(
+            f"/api/public/bookings/{ref_t}/payments/order",
+            headers={"X-Guest-Token": tok_t},
+        )
+        self.assertEqual(first_ord.status_code, 201)
+
+        # Resume during gateway timeout -> 503 and pending attempt stays pending (neither failed nor paid)
+        to_resume = self.client.post(
+            f"/api/public/bookings/{ref_t}/payments/order",
+            headers={"X-Guest-Token": tok_t},
+        )
+        self.assertEqual(to_resume.status_code, 503)
+        self.assertEqual(to_resume.get_json()["error"], "payment_reconciliation_required")
+        att_t = PaymentAttempt.query.filter_by(booking_id=booking_t["id"]).one()
+        self.assertEqual(att_t.attempt_status, "pending")
+        self.assertEqual(Payment.query.filter_by(booking_id=booking_t["id"]).count(), 0)
+        self.assertEqual(db.session.get(Booking, booking_t["id"]).status, "pending")
+
+        # Gateway recovers with captured payment -> concurrent POST /payments/order requests reconcile safely once!
+        timeout_state["timeout_get"] = False
+        timeout_state["order_paid"] = True
+        conc_results = []
+
+        def concurrent_resume_call():
+            with self.app.test_client() as c:
+                resp = c.post(
+                    f"/api/public/bookings/{ref_t}/payments/order",
+                    headers={"X-Guest-Token": tok_t},
+                )
+                conc_results.append((resp.status_code, resp.get_json()))
+
+        threads = [threading.Thread(target=concurrent_resume_call) for _ in range(3)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=10)
+
+        self.assertEqual(timeout_state["post_orders"], 1)
+        self.assertEqual(Payment.query.filter_by(booking_id=booking_t["id"]).count(), 1)
+        self.assertEqual(PaymentAttempt.query.filter_by(booking_id=booking_t["id"]).count(), 1)
+        settled_bk = db.session.get(Booking, booking_t["id"])
+        self.assertEqual(settled_bk.status, "confirmed")
+        settled_pay = Payment.query.filter_by(booking_id=booking_t["id"]).one()
+        self.assertEqual(settled_pay.status, "completed")
+        self.assertEqual(settled_pay.transaction_reference, "pay_PendingSync01")
+
+        # No concurrent caller ever receives an already-paid Checkout order
+        for code, body in conc_results:
+            self.assertIn(code, (200, 409))
+            self.assertNotIn("checkout", body)
+            if code == 200:
+                self.assertEqual(body["payment_status"], "paid")
+                self.assertEqual(body["booking_status"], "confirmed")
+            else:
+                self.assertEqual(body["error"], "booking_already_paid")
+
+        # Subsequent request on paid booking is blocked with 409 booking_already_paid
+        paid_again = self.client.post(
+            f"/api/public/bookings/{ref_t}/payments/order",
+            headers={"X-Guest-Token": tok_t},
+        )
+        self.assertEqual(paid_again.status_code, 409)
+        self.assertEqual(paid_again.get_json()["error"], "booking_already_paid")
+
+        # Late payment.failed webhook cannot reverse confirmed booking or completed Payment
+        late_fail_payload = json.dumps(
+            {
+                "event": "payment.failed",
+                "payload": {
+                    "payment": {
+                        "entity": {
+                            "id": "pay_LateFailAfterPaid01",
+                            "order_id": "order_PendingSync01",
+                            "amount": 120050,
+                            "currency": "INR",
+                            "status": "failed",
+                            "captured": False,
+                            "error_code": "BAD_REQUEST_ERROR",
+                            "error_description": "Order already paid.",
+                        }
+                    }
+                },
+            }
+        ).encode("utf-8")
+        wh_res = self.client.post(
+            "/api/webhooks/payments/razorpay",
+            data=late_fail_payload,
+            content_type="application/json",
+            headers={
+                "X-Razorpay-Signature": _razorpay_webhook_sig(self.WEBHOOK_SECRET, late_fail_payload),
+                "X-Razorpay-Event-Id": "evt_late_fail_pending_sync_01",
+            },
+        )
+        self.assertEqual(wh_res.status_code, 200)
+        self.assertEqual(wh_res.get_json()["status"], "ignored_out_of_order")
+        db.session.expire_all()
+        self.assertEqual(db.session.get(Booking, booking_t["id"]).status, "confirmed")
+        self.assertEqual(Payment.query.filter_by(booking_id=booking_t["id"]).one().status, "completed")
 
 
 if __name__ == "__main__":

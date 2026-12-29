@@ -560,12 +560,15 @@ def _apply_verified_capture_locked(
     attempt.gateway_method = mapped_method
 
     if existing_payment is not None:
+        db.session.refresh(booking)
         attempt.payment_id = existing_payment.id
         attempt.gateway_order_id = attempt.gateway_order_id or gw_payment.gateway_order_id
         attempt.gateway_payment_id = gw_payment.gateway_payment_id
         attempt.attempt_status = (
             "late_after_cancellation" if existing_payment.post_cancellation else "succeeded"
         )
+        if not existing_payment.post_cancellation and booking.status == "pending":
+            booking.status = "confirmed"
         attempt.sync_active_slot()
         return existing_payment, bool(existing_payment.post_cancellation)
 
@@ -921,6 +924,7 @@ def _reconcile_attempt_with_gateway(
 
         # If an early webhook already resolved this attempt while we called Razorpay, return idempotently!
         if attempt.attempt_status == "succeeded":
+            db.session.refresh(booking)
             db.session.commit()
             return {
                 "message": "Payment already verified and completed.",
@@ -932,6 +936,7 @@ def _reconcile_attempt_with_gateway(
             }, None
 
         if attempt.attempt_status == "late_after_cancellation":
+            db.session.refresh(booking)
             db.session.commit()
             return None, json_error(
                 "late_payment_after_cancellation",
@@ -1225,6 +1230,24 @@ def _reconcile_attempt_with_gateway(
                 409,
             )
 
+        # Final safety checks before returning an existing unpaid order
+        if attempt.attempt_status in ("failed", "superseded"):
+            db.session.rollback()
+            return None, json_error(
+                "payment_failed",
+                "Payment attempt is no longer active because payment failed at Razorpay.",
+                409,
+            )
+
+        _, _, _, remaining_balance = compute_booking_balance(booking, payments)
+        if remaining_balance <= ZERO_MONEY:
+            db.session.rollback()
+            return None, json_error(
+                "booking_already_paid",
+                "This booking has already been paid in full.",
+                409,
+            )
+
         # Resume existing created/attempted order if not paid yet
         attempt.attempt_status = "pending"
         attempt.reconciliation_status = "reconciled_existing_order"
@@ -1329,17 +1352,6 @@ def initiate_or_resume_guest_order(
         )
 
         if active_attempt is not None:
-            if active_attempt.attempt_status == "pending" and active_attempt.gateway_order_id:
-                resumed_order_body = _build_order_checkout_response(
-                    booking=booking,
-                    attempt=active_attempt,
-                    checkout_cfg=checkout_cfg,
-                    message="Active Razorpay payment order retrieved.",
-                    resumed=True,
-                )
-                db.session.commit()
-                return resumed_order_body, 200, None
-
             if (
                 active_attempt.attempt_status == "reconciling"
                 and active_attempt.reconciliation_status == "manual_review_required"
@@ -1367,10 +1379,12 @@ def initiate_or_resume_guest_order(
                         409,
                     )
 
-            # Ambiguous / timed-out / stale active attempt -> reconcile read-only first
-            active_attempt.attempt_status = "reconciling"
-            active_attempt.reconciliation_status = "pending_lookup"
-            active_attempt.sync_active_slot()
+            # Pending, stale initiating, or pending-lookup reconciling attempt ->
+            # always reconcile read-only with Razorpay before returning any Checkout order.
+            if active_attempt.attempt_status != "pending":
+                active_attempt.attempt_status = "reconciling"
+                active_attempt.reconciliation_status = "pending_lookup"
+                active_attempt.sync_active_slot()
             db.session.commit()
 
             action = "reconcile"

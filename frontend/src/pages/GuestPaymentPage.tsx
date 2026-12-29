@@ -446,7 +446,7 @@ export function GuestPaymentPageView({
                   </div>
                 ) : null}
 
-                {actionError ? (
+                {actionError && uiState !== "paid" ? (
                   <div className="avail-banner avail-banner-error" role="alert">
                     {actionError}
                   </div>
@@ -862,6 +862,8 @@ export function GuestPaymentPage() {
           freshPaymentStatus.payment_status === "paid" &&
           !freshPaymentStatus.late_payment_review
         ) {
+          setActionError(null);
+          setActionNotice(null);
           navigateToConfirmation(freshBooking, freshPaymentStatus);
         }
       } catch (err) {
@@ -925,6 +927,9 @@ export function GuestPaymentPage() {
         if (controller.signal.aborted || bookingRefRef.current !== activeRef) {
           return;
         }
+        if (nextStatus.payment_status === "paid") {
+          setActionError(null);
+        }
         setPaymentStatus(nextStatus);
         setBooking((prev) => mergeBookingWithPaymentStatus(prev, nextStatus));
       },
@@ -942,6 +947,8 @@ export function GuestPaymentPage() {
         if (controller.signal.aborted || bookingRefRef.current !== activeRef) {
           return;
         }
+        setActionError(null);
+        setActionNotice(null);
         setVerificationUnresolved(false);
         if ("currency" in verifiedData) {
           navigateToConfirmation(
@@ -1012,6 +1019,7 @@ export function GuestPaymentPage() {
 
       if (statusSnapshot.payment_status === "paid") {
         setVerificationUnresolved(false);
+        setActionError(null);
         setActionNotice(null);
         try {
           const freshBooking = await fetchPublicGuestBooking(activeRef, guestToken!, signal);

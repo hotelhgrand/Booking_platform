@@ -209,7 +209,9 @@ export async function openRazorpayStandardCheckout({
 
   if (typeof instance.on === "function" && onPaymentFailed) {
     instance.on("payment.failed", (failureEvent) => {
-      onPaymentFailed(failureEvent ?? {});
+      if (!successDelivered) {
+        onPaymentFailed(failureEvent ?? {});
+      }
     });
   }
 

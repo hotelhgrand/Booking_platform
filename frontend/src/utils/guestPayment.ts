@@ -488,6 +488,9 @@ export async function executeGuestPaymentCheckout({
     releaseInFinally = false;
 
     const attemptRef = orderResponse.attempt.attempt_reference;
+    let verificationStartedOrSettled = false;
+    let modalReconcileOutcome: "none" | "paid" | "manual_review" | "failed" = "none";
+    let activeModalStatusPromise: Promise<GuestPaymentStatusResponse | null> | null = null;
 
     const refreshStatusSafely = async (reconcile = false) => {
       try {
@@ -496,6 +499,7 @@ export async function executeGuestPaymentCheckout({
         if (refreshed.late_payment_review) {
           onManualReview?.(refreshed);
         } else if (refreshed.payment_status === "paid") {
+          onErrorChange(null);
           onVerifiedPaid(refreshed);
         }
         return refreshed;
@@ -504,10 +508,20 @@ export async function executeGuestPaymentCheckout({
       }
     };
 
+    const reconcileModalOutcomeSafely = () => {
+      if (!activeModalStatusPromise) {
+        activeModalStatusPromise = refreshStatusSafely(true).finally(() => {
+          activeModalStatusPromise = null;
+        });
+      }
+      return activeModalStatusPromise;
+    };
+
     try {
       await openCheckoutFn({
         descriptor: orderResponse.checkout,
         onSuccess: (rzpPayload) => {
+          verificationStartedOrSettled = true;
           void (async () => {
             if (signal?.aborted) {
               inFlightRef.current = false;
@@ -728,28 +742,73 @@ export async function executeGuestPaymentCheckout({
           })();
         },
         onPaymentFailed: (failureEvent) => {
-          const failureDesc = failureEvent?.error?.description?.trim();
-          onVerificationUnresolvedChange?.(false);
-          onNoticeChange(null);
-          onErrorChange(
-            failureDesc
-              ? `Payment failed: ${failureDesc}`
-              : "Payment failed inside Razorpay Checkout."
-          );
-          void refreshStatusSafely(false);
+          if (signal?.aborted || verificationStartedOrSettled) {
+            return;
+          }
+          void (async () => {
+            const failureDesc = failureEvent?.error?.description?.trim();
+            const refreshed = await reconcileModalOutcomeSafely();
+            if (signal?.aborted || verificationStartedOrSettled) {
+              inFlightRef.current = false;
+              return;
+            }
+            if (refreshed?.payment_status === "paid") {
+              modalReconcileOutcome = "paid";
+              onVerificationUnresolvedChange?.(false);
+              onNoticeChange(null);
+              onErrorChange(null);
+              onPhaseChange("idle");
+              inFlightRef.current = false;
+              return;
+            }
+            if (refreshed?.late_payment_review) {
+              modalReconcileOutcome = "manual_review";
+              onVerificationUnresolvedChange?.(false);
+              onNoticeChange(null);
+              onErrorChange(null);
+              onPhaseChange("idle");
+              inFlightRef.current = false;
+              return;
+            }
+            modalReconcileOutcome = "failed";
+            onVerificationUnresolvedChange?.(false);
+            onNoticeChange(null);
+            onPhaseChange("idle");
+            inFlightRef.current = false;
+            onErrorChange(
+              failureDesc
+                ? `Payment failed: ${failureDesc}`
+                : "Payment failed inside Razorpay Checkout."
+            );
+          })();
         },
         onDismiss: () => {
           void (async () => {
-            if (signal?.aborted) {
+            if (signal?.aborted || verificationStartedOrSettled) {
               inFlightRef.current = false;
               return;
             }
             onModalDismissed?.();
             onPhaseChange("idle");
+            if (modalReconcileOutcome === "paid" || modalReconcileOutcome === "manual_review") {
+              onNoticeChange(null);
+              onErrorChange(null);
+              inFlightRef.current = false;
+              return;
+            }
+            if (modalReconcileOutcome === "failed") {
+              onNoticeChange(null);
+              inFlightRef.current = false;
+              return;
+            }
             onNoticeChange(
               "Razorpay Checkout was closed before completion. Checking authoritative booking payment status..."
             );
-            await refreshStatusSafely(true);
+            const refreshed = await reconcileModalOutcomeSafely();
+            if (refreshed?.payment_status === "paid" || refreshed?.late_payment_review) {
+              onNoticeChange(null);
+              onErrorChange(null);
+            }
             inFlightRef.current = false;
           })();
         },
@@ -769,7 +828,8 @@ export async function executeGuestPaymentCheckout({
   } catch (orderErr) {
     if (
       orderErr instanceof ApiError &&
-      (orderErr.code === "payment_reconciliation_required" ||
+      (orderErr.code === "booking_already_paid" ||
+        orderErr.code === "payment_reconciliation_required" ||
         orderErr.code === "payment_initiation_in_progress" ||
         orderErr.code === "network_error")
     ) {
@@ -780,15 +840,20 @@ export async function executeGuestPaymentCheckout({
       );
       try {
         const refreshed = await fetchStatusFn(bookingReference, guestToken, {
-          reconcile: true,
+          reconcile: orderErr.code !== "booking_already_paid",
           signal,
         });
         onStatusUpdated(refreshed);
         if (refreshed.late_payment_review) {
+          onErrorChange(null);
+          onPhaseChange("idle");
           onManualReview?.(refreshed);
           return false;
         }
         if (refreshed.payment_status === "paid") {
+          onErrorChange(null);
+          onNoticeChange(null);
+          onPhaseChange("idle");
           onVerifiedPaid(refreshed);
           return true;
         }

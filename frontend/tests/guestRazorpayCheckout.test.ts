@@ -1300,3 +1300,241 @@ test("Verified payment fast path synthesizes confirmation status without extra s
   assert.equal((updatedStatus as GuestPaymentStatusResponse).verified_receipt?.transaction_id, "pay_FastPath77");
   assert.equal((capturedVerified as GuestPaymentStatusResponse).payment_status, "paid");
 });
+
+test("Razorpay checkout suppresses post-success payment.failed, reconciles on failure, and never leaves stale errors when paid", async () => {
+  // 1) openRazorpayStandardCheckout ignores payment.failed once success handler has fired
+  let failedCallbackCalled = 0;
+  let successCallbackCalled = 0;
+  const handlers: Record<string, (payload?: unknown) => void> = {};
+
+  class MockRazorpay {
+    private opts: { handler: (resp: { razorpay_order_id: string; razorpay_payment_id: string; razorpay_signature: string }) => void };
+    constructor(opts: { handler: (resp: { razorpay_order_id: string; razorpay_payment_id: string; razorpay_signature: string }) => void }) {
+      this.opts = opts;
+    }
+    on(event: string, cb: (payload?: unknown) => void) {
+      handlers[event] = cb;
+    }
+    open() {
+      this.opts.handler({
+        razorpay_order_id: "order_Rzp001",
+        razorpay_payment_id: "pay_OkGuard1",
+        razorpay_signature: "sig_ok_1",
+      });
+      handlers["payment.failed"]?.({
+        error: {
+          description:
+            "Payment could not be completed as the order is already paid. Please initiate the payment with a new order.",
+        },
+      });
+    }
+  }
+
+  await openRazorpayStandardCheckout({
+    descriptor: buildCreateOrderResponse().checkout!,
+    loadScriptFn: async () => MockRazorpay as unknown as never,
+    onSuccess: () => {
+      successCallbackCalled += 1;
+    },
+    onDismiss: () => {
+      assert.fail("onDismiss must not run after onSuccess");
+    },
+    onPaymentFailed: () => {
+      failedCallbackCalled += 1;
+    },
+  });
+
+  assert.equal(successCallbackCalled, 1);
+  assert.equal(failedCallbackCalled, 0);
+
+  // 2) executeGuestPaymentCheckout ignores late payment.failed after onSuccess (even from direct mock)
+  const lateErrors: Array<string | null> = [];
+  const inFlightLate = { current: false };
+  await executeGuestPaymentCheckout({
+    inFlightRef: inFlightLate,
+    bookingReference: "HGR-PAY77",
+    guestToken: "tok-77",
+    createOrderFn: async () => buildCreateOrderResponse(),
+    openCheckoutFn: async ({ onSuccess, onPaymentFailed }) => {
+      onSuccess({
+        razorpay_order_id: "order_Rzp001",
+        razorpay_payment_id: "pay_OkGuard2",
+        razorpay_signature: "sig_ok_2",
+      });
+      onPaymentFailed?.({
+        error: {
+          description:
+            "Payment could not be completed as the order is already paid. Please initiate the payment with a new order.",
+        },
+      });
+    },
+    verifyPaymentFn: async () => ({
+      message: "Payment verified",
+      booking_reference: "HGR-PAY77",
+      booking_status: "confirmed",
+      payment_status: "paid",
+      late_payment_review: false,
+      attempt: buildAttempt({ attempt_status: "succeeded", payment_id: 401 }),
+      payment_id: 401,
+    }),
+    fetchStatusFn: async () =>
+      buildPaymentStatus({
+        payment_status: "paid",
+        paid_amount: 1200.5,
+        outstanding_balance: 0,
+        latest_attempt: buildAttempt({ attempt_status: "succeeded", payment_id: 401 }),
+      }),
+    onPhaseChange: () => {},
+    onNoticeChange: () => {},
+    onErrorChange: (err) => lateErrors.push(err),
+    onStatusUpdated: () => {},
+    onVerifiedPaid: () => {},
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(lateErrors.some((e) => typeof e === "string" && e.includes("already paid")), false);
+  assert.equal(inFlightLate.current, false);
+
+  // 3) Already-paid resumed order triggering payment.failed reconciles with reconcile=true -> clears error & marks paid
+  const reconcileErrors: Array<string | null> = [];
+  const reconcileCalls: boolean[] = [];
+  const phasesRec: string[] = [];
+  let verifiedFromReconcile = false;
+  const inFlightRec = { current: false };
+
+  await executeGuestPaymentCheckout({
+    inFlightRef: inFlightRec,
+    bookingReference: "HGR-PAY77",
+    guestToken: "tok-77",
+    createOrderFn: async () => buildCreateOrderResponse({ resumed: true }),
+    openCheckoutFn: async ({ onPaymentFailed, onDismiss }) => {
+      onPaymentFailed?.({
+        error: {
+          description:
+            "Payment could not be completed as the order is already paid. Please initiate the payment with a new order.",
+        },
+      });
+      onDismiss();
+    },
+    fetchStatusFn: async (_ref, _tok, opts) => {
+      reconcileCalls.push(Boolean(opts?.reconcile));
+      return buildPaymentStatus({
+        booking_status: "confirmed",
+        payment_status: "paid",
+        paid_amount: 1200.5,
+        outstanding_balance: 0,
+        latest_attempt: buildAttempt({ attempt_status: "succeeded", payment_id: 402 }),
+      });
+    },
+    onPhaseChange: (p) => phasesRec.push(p),
+    onNoticeChange: () => {},
+    onErrorChange: (err) => reconcileErrors.push(err),
+    onStatusUpdated: () => {},
+    onVerifiedPaid: () => {
+      verifiedFromReconcile = true;
+    },
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(reconcileCalls, [true]);
+  assert.equal(verifiedFromReconcile, true);
+  assert.equal(reconcileErrors.at(-1), null);
+  assert.equal(reconcileErrors.some((e) => typeof e === "string" && e.includes("already paid")), false);
+  assert.equal(phasesRec.at(-1), "idle");
+  assert.equal(inFlightRec.current, false);
+
+  // 4) Genuine payment failure (unpaid after reconcile=true) still surfaces error cleanly and resets phase & lock
+  const genuineErrors: Array<string | null> = [];
+  const genuinePhases: string[] = [];
+  const genuineReconcileFlags: boolean[] = [];
+  const inFlightFail = { current: false };
+  let genuineVerified = false;
+
+  await executeGuestPaymentCheckout({
+    inFlightRef: inFlightFail,
+    bookingReference: "HGR-PAY77",
+    guestToken: "tok-77",
+    createOrderFn: async () => buildCreateOrderResponse(),
+    openCheckoutFn: async ({ onPaymentFailed }) => {
+      onPaymentFailed?.({
+        error: {
+          description: "Card declined by issuing bank.",
+        },
+      });
+    },
+    fetchStatusFn: async (_ref, _tok, opts) => {
+      genuineReconcileFlags.push(Boolean(opts?.reconcile));
+      return buildPaymentStatus({
+        payment_status: "unpaid",
+        latest_attempt: buildAttempt({
+          attempt_status: "failed",
+          failure_reason: "Card declined by issuing bank.",
+        }),
+      });
+    },
+    onPhaseChange: (p) => genuinePhases.push(p),
+    onNoticeChange: () => {},
+    onErrorChange: (err) => genuineErrors.push(err),
+    onStatusUpdated: () => {},
+    onVerifiedPaid: () => {
+      genuineVerified = true;
+    },
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(genuineReconcileFlags, [true]);
+  assert.equal(genuineVerified, false);
+  assert.equal(genuineErrors.at(-1), "Payment failed: Card declined by issuing bank.");
+  assert.equal(genuinePhases.at(-1), "idle");
+  assert.equal(inFlightFail.current, false);
+
+  // 5) 409 booking_already_paid from /payments/order transitions to verified paid without error or Checkout popup
+  const alreadyPaidErrors: Array<string | null> = [];
+  let alreadyPaidCheckoutOpened = false;
+  let alreadyPaidVerified = false;
+  const okAlreadyPaid = await executeGuestPaymentCheckout({
+    inFlightRef: { current: false },
+    bookingReference: "HGR-PAY77",
+    guestToken: "tok-77",
+    createOrderFn: async () => {
+      throw new ApiError(409, "booking_already_paid", "This booking has already been paid in full.");
+    },
+    openCheckoutFn: async () => {
+      alreadyPaidCheckoutOpened = true;
+    },
+    fetchStatusFn: async () =>
+      buildPaymentStatus({
+        booking_status: "confirmed",
+        payment_status: "paid",
+        paid_amount: 1200.5,
+        outstanding_balance: 0,
+        latest_attempt: buildAttempt({ attempt_status: "succeeded", payment_id: 403 }),
+      }),
+    onPhaseChange: () => {},
+    onNoticeChange: () => {},
+    onErrorChange: (err) => alreadyPaidErrors.push(err),
+    onStatusUpdated: () => {},
+    onVerifiedPaid: () => {
+      alreadyPaidVerified = true;
+    },
+  });
+  assert.equal(okAlreadyPaid, true);
+  assert.equal(alreadyPaidCheckoutOpened, false);
+  assert.equal(alreadyPaidVerified, true);
+  assert.equal(alreadyPaidErrors.some((e) => typeof e === "string"), false);
+
+  // 6) GuestPaymentPageView hides stale actionError & retry prompts whenever booking is already paid
+  const paidWithStaleErrorHtml = renderPaymentView({
+    booking: buildBooking({ status: "confirmed", payment_status: "paid", paid_amount: 1200.5, outstanding_balance: 0 }),
+    paymentStatus: buildPaymentStatus({
+      booking_status: "confirmed",
+      payment_status: "paid",
+      paid_amount: 1200.5,
+      outstanding_balance: 0,
+      latest_attempt: buildAttempt({ attempt_status: "succeeded", payment_id: 404 }),
+    }),
+    actionError:
+      "Payment failed: Payment could not be completed as the order is already paid. Please initiate the payment with a new order.",
+  });
+  assert.match(paidWithStaleErrorHtml, /Payment Verified/);
+  assert.equal(paidWithStaleErrorHtml.includes("order is already paid"), false);
+  assert.equal(paidWithStaleErrorHtml.includes("Retry Payment"), false);
+  assert.equal(paidWithStaleErrorHtml.includes("Pay Now"), false);
+});
