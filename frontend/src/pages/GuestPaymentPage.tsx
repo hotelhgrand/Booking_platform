@@ -27,6 +27,7 @@ import {
   deriveGuestPaymentUiState,
   evaluateGuestRetryEligibility,
   executeGuestPaymentCheckout,
+  fetchAuthoritativeGuestPaymentStateWithRetry,
   formatGuestPaymentApiError,
   getGuestPaymentUiBadgeMeta,
   pollGuestPaymentStatusWithBackoff,
@@ -698,7 +699,7 @@ export function GuestPaymentPage() {
 
   const [booking, setBooking] = useState<GuestBooking | null>(matchingRouteBooking);
   const [paymentStatus, setPaymentStatus] = useState<GuestPaymentStatusResponse | null>(null);
-  const [loading, setLoading] = useState(!matchingRouteBooking);
+  const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [tokenMissing, setTokenMissing] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -750,7 +751,7 @@ export function GuestPaymentPage() {
         : null;
     setBooking(nextRouteBooking);
     setPaymentStatus(null);
-    setLoading(!nextRouteBooking);
+    setLoading(true);
     setLoadError(null);
     setTokenMissing(false);
     setLocalPhase("idle");
@@ -802,26 +803,26 @@ export function GuestPaymentPage() {
       const reqId = ++activeRequestIdRef.current;
 
       setTokenMissing(false);
-      if (!preloadedRouteBooking) {
-        setLoading(true);
-      }
+      setLoading(true);
       setLoadError(null);
 
+      if (preloadedRouteBooking && routeState?.autoStartCheckout) {
+        void loadRazorpayCheckoutScript().catch(() => {
+          // Non-blocking warmup; handlePayNow will surface checkout script errors if needed.
+        });
+      }
+
       try {
-        const [freshPaymentStatus, freshBooking] = await Promise.all([
-          fetchPublicGuestPaymentStatus(
+        const { paymentStatus: freshPaymentStatus, booking: freshBooking } =
+          await fetchAuthoritativeGuestPaymentStateWithRetry({
             bookingReference,
-            tokenRecord.token,
-            { reconcile, signal: controller.signal }
-          ),
-          preloadedRouteBooking
-            ? Promise.resolve(preloadedRouteBooking)
-            : fetchPublicGuestBooking(
-                bookingReference,
-                tokenRecord.token,
-                controller.signal
-              ),
-        ]);
+            guestToken: tokenRecord.token,
+            reconcile,
+            preloadedBooking: preloadedRouteBooking,
+            fetchStatusFn: (ref, tok, opts) => fetchPublicGuestPaymentStatus(ref, tok, opts),
+            fetchBookingFn: (ref, tok, sig) => fetchPublicGuestBooking(ref, tok, sig),
+            signal: controller.signal,
+          });
         if (controller.signal.aborted || activeRequestIdRef.current !== reqId) {
           return;
         }
@@ -974,21 +975,41 @@ export function GuestPaymentPage() {
   }, [booking, bookingReference, guestToken, navigateToConfirmation]);
 
   useEffect(() => {
+    const attemptStatus = paymentStatus?.latest_attempt?.attempt_status;
     if (
       !bookingReference ||
       !guestToken ||
       !routeState?.autoStartCheckout ||
-      !matchingRouteBooking ||
-      matchingRouteBooking.payment_status === "paid" ||
-      matchingRouteBooking.status === "cancelled" ||
-      matchingRouteBooking.status === "no_show" ||
+      loading ||
+      loadError ||
+      !booking ||
+      !paymentStatus ||
+      paymentStatus.payment_status === "paid" ||
+      !paymentStatus.payments_enabled ||
+      !paymentStatus.gateway_configured ||
+      paymentStatus.late_payment_review ||
+      paymentStatus.booking_status === "cancelled" ||
+      paymentStatus.booking_status === "no_show" ||
+      paymentStatus.reconciliation_pending ||
+      attemptStatus === "reconciling" ||
+      attemptStatus === "initiating" ||
+      (attemptStatus === "pending" && Boolean(paymentStatus.latest_attempt?.gateway_payment_id)) ||
       autoStartRef.current === bookingReference
     ) {
       return;
     }
     autoStartRef.current = bookingReference;
     handlePayNow();
-  }, [bookingReference, guestToken, handlePayNow, matchingRouteBooking, routeState?.autoStartCheckout]);
+  }, [
+    booking,
+    bookingReference,
+    guestToken,
+    handlePayNow,
+    loadError,
+    loading,
+    paymentStatus,
+    routeState?.autoStartCheckout,
+  ]);
 
   const applyCheckStatusTerminalOrPending = useCallback(
     async (

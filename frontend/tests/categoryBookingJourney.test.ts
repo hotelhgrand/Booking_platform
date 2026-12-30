@@ -836,4 +836,6 @@ test("CategoryCard strips placeholder dev description when package pricing is co
   assert.match(categoriesSrc, /id="filter-category"/);
   assert.match(categoriesSrc, /id="filter-ac"/);
   assert.match(categoriesSrc, /category-cards-grid/);
+  // Changing Category or AC filter on /categories filters in-memory without re-fetching /public/categories
+  assert.match(categoriesSrc, /fetchPublicCategories\([\s\S]*\[branchId\]/s);
 });

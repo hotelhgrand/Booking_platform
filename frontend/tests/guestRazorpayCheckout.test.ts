@@ -97,6 +97,7 @@ const {
   deriveGuestPaymentUiState,
   evaluateGuestRetryEligibility,
   executeGuestPaymentCheckout,
+  fetchAuthoritativeGuestPaymentStateWithRetry,
   formatGuestPaymentApiError,
   pollGuestPaymentStatusWithBackoff,
 } = await import("../src/utils/guestPayment.ts");
@@ -1537,4 +1538,103 @@ test("Razorpay checkout suppresses post-success payment.failed, reconciles on fa
   assert.equal(paidWithStaleErrorHtml.includes("order is already paid"), false);
   assert.equal(paidWithStaleErrorHtml.includes("Retry Payment"), false);
   assert.equal(paidWithStaleErrorHtml.includes("Pay Now"), false);
+});
+
+test("Issue 1 regression: GuestPaymentPage shows loading during initial verification, retries transient GET failures safely, and gates autoStartCheckout on verified status", async () => {
+  // 1) Loading with preloaded route booking renders LoadingState, NEVER "Unable to load booking payment details"
+  const loadingPreloadedHtml = renderPaymentView({
+    loading: true,
+    loadError: null,
+    booking: buildBooking({ payment_status: "unpaid" }),
+    paymentStatus: null,
+  });
+  assert.match(loadingPreloadedHtml, /Loading reservation and authoritative payment status/);
+  assert.match(loadingPreloadedHtml, /HGR-PAY77/);
+  assert.equal(loadingPreloadedHtml.includes("Unable to load booking payment details"), false);
+
+  // 2) GuestPaymentPage initializes loading=true even when matchingRouteBooking is present,
+  // calls setLoading(true) unconditionally, and gates autoStartCheckout on !loading && !loadError && paymentStatus
+  const paySrc = fs.readFileSync(path.join(SRC_ROOT, "pages/GuestPaymentPage.tsx"), "utf8");
+  assert.match(paySrc, /const \[loading, setLoading\] = useState\(true\)/);
+  assert.equal(paySrc.includes("if (!preloadedRouteBooking) {\n        setLoading(true);"), false);
+  assert.equal(paySrc.includes("if (!preloadedRouteBooking) {\r\n        setLoading(true);"), false);
+  assert.match(paySrc, /fetchAuthoritativeGuestPaymentStateWithRetry/);
+  assert.match(paySrc, /loading \|\|\s*loadError \|\|\s*!booking \|\|\s*!paymentStatus/);
+
+  // 3) Transient 503 + network_error on read-only status fetch recover via bounded retry
+  let transientCalls = 0;
+  let bookingCalls = 0;
+  const slept: number[] = [];
+  const recovered = await fetchAuthoritativeGuestPaymentStateWithRetry({
+    bookingReference: "HGR-PAY77",
+    guestToken: "tok-77",
+    reconcile: false,
+    preloadedBooking: buildBooking(),
+    retryDelaysMs: [10, 20],
+    sleepFn: async (ms) => {
+      slept.push(ms);
+    },
+    fetchStatusFn: async () => {
+      transientCalls += 1;
+      if (transientCalls === 1) {
+        throw new ApiError(503, "database_error", "Cold start DB busy.");
+      }
+      if (transientCalls === 2) {
+        throw new ApiError(0, "network_error", "Temporary network timeout.");
+      }
+      return buildPaymentStatus({ payment_status: "unpaid" });
+    },
+    fetchBookingFn: async () => {
+      bookingCalls += 1;
+      return buildBooking();
+    },
+  });
+  assert.equal(transientCalls, 3);
+  assert.equal(bookingCalls, 0);
+  assert.deepEqual(slept, [10, 20]);
+  assert.equal(recovered.paymentStatus.payment_status, "unpaid");
+
+  // 4) Non-transient 404/401 errors fail immediately with 0 retries (never hidden behind loading)
+  let nonTransientCalls = 0;
+  await assert.rejects(
+    () =>
+      fetchAuthoritativeGuestPaymentStateWithRetry({
+        bookingReference: "HGR-PAY77",
+        guestToken: "tok-77",
+        reconcile: false,
+        retryDelaysMs: [10, 20],
+        sleepFn: async () => {},
+        fetchStatusFn: async () => {
+          nonTransientCalls += 1;
+          throw new ApiError(404, "not_found", "Booking not found.");
+        },
+        fetchBookingFn: async () => buildBooking(),
+      }),
+    (err: unknown) => err instanceof ApiError && err.status === 404
+  );
+  assert.equal(nonTransientCalls, 1);
+
+  // 5) AbortSignal stops retry loop immediately
+  const abortController = new AbortController();
+  let abortedCalls = 0;
+  await assert.rejects(
+    () =>
+      fetchAuthoritativeGuestPaymentStateWithRetry({
+        bookingReference: "HGR-PAY77",
+        guestToken: "tok-77",
+        reconcile: false,
+        signal: abortController.signal,
+        retryDelaysMs: [50, 50],
+        sleepFn: async () => {
+          abortController.abort();
+        },
+        fetchStatusFn: async () => {
+          abortedCalls += 1;
+          throw new ApiError(503, "database_error", "Busy");
+        },
+        fetchBookingFn: async () => buildBooking(),
+      }),
+    (err: unknown) => err instanceof DOMException && err.name === "AbortError"
+  );
+  assert.equal(abortedCalls, 1);
 });

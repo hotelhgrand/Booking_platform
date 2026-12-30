@@ -388,9 +388,6 @@ def list_public_categories():
     if err is not None:
         return err
 
-    if has_window_query:
-        sweep_expired_unpaid_bookings_safely()
-
     category_id, cat_err = parse_int(
         request.args.get("category_id"),
         "category_id",
@@ -399,6 +396,9 @@ def list_public_categories():
     )
     if cat_err is not None:
         return cat_err
+
+    if has_window_query:
+        sweep_expired_unpaid_bookings_safely()
 
     options, opt_err = find_public_category_options(
         branch_id=parsed["branch_id"],
@@ -450,6 +450,13 @@ def get_public_category(category_id: int):
     if limit_err is not None:
         return limit_err
 
+    parsed, err = _parse_category_query_filters(allow_branch_filter=False)
+    if err is not None:
+        return err
+
+    if has_window_query:
+        sweep_expired_unpaid_bookings_safely()
+
     category = db.session.execute(
         db.select(RoomCategory)
         .join(Branch, RoomCategory.branch_id == Branch.id)
@@ -462,13 +469,6 @@ def get_public_category(category_id: int):
     ).scalar_one_or_none()
     if category is None:
         return json_error("not_found", "Room category was not found.", 404)
-
-    parsed, err = _parse_category_query_filters(allow_branch_filter=False)
-    if err is not None:
-        return err
-
-    if has_window_query:
-        sweep_expired_unpaid_bookings_safely()
 
     variants, opt_err = find_public_category_options(
         branch_id=category.branch_id,
@@ -613,12 +613,7 @@ def get_public_availability():
         parsed_bid, b_err = parse_int(raw_branch_id, "branch_id", required=True, minimum=1)
         if b_err is not None:
             return b_err
-        branch = db.session.get(Branch, parsed_bid)
-        if branch is None:
-            return json_error("branch_not_found", "Target branch was not found.", 404)
-        if not branch.is_active:
-            return json_error("branch_inactive", "Target branch is inactive.", 400)
-        scoped_branch_id = branch.id
+        scoped_branch_id = parsed_bid
 
     check_in_at, ci_err = parse_utc_datetime(request.args.get("check_in_at"), "check_in_at")
     if ci_err is not None:
@@ -634,8 +629,6 @@ def get_public_availability():
             "check_out_at must be strictly after check_in_at.",
             400,
         )
-
-    sweep_expired_unpaid_bookings_safely()
 
     past_err = validate_public_check_in_not_past(check_in_at)
     if past_err is not None:
@@ -697,6 +690,8 @@ def get_public_availability():
     if ac_err is not None:
         return ac_err
 
+    sweep_expired_unpaid_bookings_safely()
+
     candidate_rooms = find_available_rooms(
         check_in_at,
         check_out_at,
@@ -708,6 +703,13 @@ def get_public_availability():
         guest_count=guest_count,
         is_ac=is_ac_filter,
     )
+
+    if not candidate_rooms and scoped_branch_id is not None:
+        branch = db.session.get(Branch, scoped_branch_id)
+        if branch is None:
+            return json_error("branch_not_found", "Target branch was not found.", 404)
+        if not branch.is_active:
+            return json_error("branch_inactive", "Target branch is inactive.", 400)
 
     prefetched_pricing_rules = (
         prefetch_branch_pricing_rules(r.branch_id for r in candidate_rooms)

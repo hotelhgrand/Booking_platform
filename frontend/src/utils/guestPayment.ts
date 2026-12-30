@@ -1,6 +1,7 @@
 import { ApiError } from "../services/api.ts";
 import {
   createPublicGuestPaymentOrder,
+  fetchPublicGuestBooking,
   fetchPublicGuestPaymentStatus,
   verifyPublicGuestPayment,
 } from "../services/publicApi.ts";
@@ -46,6 +47,76 @@ export interface PaymentStatusBadgeMeta {
 }
 
 export const DEFAULT_PAYMENT_POLL_BACKOFF_MS = [1500, 3000, 5000] as const;
+export const DEFAULT_PAYMENT_LOAD_RETRY_DELAYS_MS = [400, 1000] as const;
+
+export function isTransientGuestReadError(err: unknown): boolean {
+  if (!(err instanceof ApiError)) {
+    return false;
+  }
+  return (
+    err.code === "network_error" ||
+    err.status === 502 ||
+    err.status === 503 ||
+    err.status === 504
+  );
+}
+
+export interface LoadAuthoritativeGuestPaymentOptions {
+  bookingReference: string;
+  guestToken: string;
+  reconcile?: boolean;
+  preloadedBooking?: GuestBooking | null;
+  fetchStatusFn?: typeof fetchPublicGuestPaymentStatus;
+  fetchBookingFn?: typeof fetchPublicGuestBooking;
+  retryDelaysMs?: readonly number[];
+  sleepFn?: (ms: number) => Promise<void>;
+  signal?: AbortSignal;
+}
+
+/**
+ * Retrieve authoritative payment status (and booking details if not preloaded),
+ * with safe bounded retries strictly for transient network or 502/503/504 read delays.
+ * Never retries 4xx validation/auth errors or creates bookings/orders.
+ */
+export async function fetchAuthoritativeGuestPaymentStateWithRetry({
+  bookingReference,
+  guestToken,
+  reconcile = true,
+  preloadedBooking = null,
+  fetchStatusFn = fetchPublicGuestPaymentStatus,
+  fetchBookingFn = fetchPublicGuestBooking,
+  retryDelaysMs = DEFAULT_PAYMENT_LOAD_RETRY_DELAYS_MS,
+  sleepFn = defaultSleep,
+  signal,
+}: LoadAuthoritativeGuestPaymentOptions): Promise<{
+  paymentStatus: GuestPaymentStatusResponse;
+  booking: GuestBooking;
+}> {
+  for (let attempt = 0; attempt <= retryDelaysMs.length; attempt += 1) {
+    if (signal?.aborted) {
+      throw new DOMException("Aborted", "AbortError");
+    }
+    try {
+      const [paymentStatus, booking] = await Promise.all([
+        fetchStatusFn(bookingReference, guestToken, { reconcile, signal }),
+        preloadedBooking
+          ? Promise.resolve(preloadedBooking)
+          : fetchBookingFn(bookingReference, guestToken, signal),
+      ]);
+      return { paymentStatus, booking };
+    } catch (err) {
+      if (signal?.aborted || (err instanceof DOMException && err.name === "AbortError")) {
+        throw err;
+      }
+      if (attempt < retryDelaysMs.length && isTransientGuestReadError(err)) {
+        await sleepFn(retryDelaysMs[attempt]);
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw new Error("Authoritative payment state could not be verified.");
+}
 
 /** Evaluate whether a failed attempt may initiate a new online payment order under server policy. */
 export function evaluateGuestRetryEligibility(

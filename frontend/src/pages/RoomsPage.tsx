@@ -36,33 +36,36 @@ export function RoomsPage() {
 
   const branchesState = useAsyncData((signal) => fetchPublicBranches(signal), []);
 
-  // Unfiltered branch-scoped rooms provide stable category options even when category/AC filters are active.
+  // Branch-scoped rooms populate both the category filter options and client-side filtered results
+  // without issuing a second redundant /public/rooms request on category/AC filter selection.
   const branchRoomsState = useAsyncData(
     (signal) => fetchPublicRooms({ branch_id: branchId }, signal),
     [branchId]
   );
 
-  // Filtered query runs whenever a category or AC filter is active.
-  const hasSecondaryFilter = categoryId !== null || isAcParam !== null;
-  const filteredRoomsState = useAsyncData(
-    (signal) =>
-      hasSecondaryFilter
-        ? fetchPublicRooms(
-            { branch_id: branchId, category_id: categoryId, is_ac: isAcParam },
-            signal
-          )
-        : Promise.resolve(null),
-    [branchId, categoryId, isAcParam]
-  );
+  const activeRooms = useMemo(() => {
+    const rooms = branchRoomsState.data;
+    if (!rooms) {
+      return null;
+    }
+    if (categoryId === null && isAcParam === null) {
+      return rooms;
+    }
+    return rooms.filter((room) => {
+      if (categoryId !== null && room.category_id !== categoryId) {
+        return false;
+      }
+      if (isAcParam !== null && room.is_ac !== isAcParam) {
+        return false;
+      }
+      return true;
+    });
+  }, [branchRoomsState.data, categoryId, isAcParam]);
 
-  const activeRooms = hasSecondaryFilter ? filteredRoomsState.data : branchRoomsState.data;
-  const roomsLoading = hasSecondaryFilter ? filteredRoomsState.loading : branchRoomsState.loading;
-  const roomsError = hasSecondaryFilter ? filteredRoomsState.error : branchRoomsState.error;
+  const roomsLoading = branchRoomsState.loading;
+  const roomsError = branchRoomsState.error;
   const reloadRooms = () => {
     branchRoomsState.reload();
-    if (hasSecondaryFilter) {
-      filteredRoomsState.reload();
-    }
   };
 
   const categoryOptions = useMemo(() => {
@@ -72,18 +75,13 @@ export function RoomsPage() {
         map.set(room.category.id, room.category.name);
       }
     }
-    for (const room of filteredRoomsState.data ?? []) {
-      if (room.category && !map.has(room.category.id)) {
-        map.set(room.category.id, room.category.name);
-      }
-    }
     if (categoryId !== null && !map.has(categoryId)) {
       map.set(categoryId, `Category #${categoryId}`);
     }
     return Array.from(map.entries())
       .map(([id, name]) => ({ id, name }))
       .sort((a, b) => a.name.localeCompare(b.name));
-  }, [branchRoomsState.data, filteredRoomsState.data, categoryId]);
+  }, [branchRoomsState.data, categoryId]);
 
   const selectedBranch = useMemo(
     () => (branchId !== null ? branchesState.data?.find((b) => b.id === branchId) ?? null : null),

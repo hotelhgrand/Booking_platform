@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 from sqlalchemy import func
-from sqlalchemy.orm import contains_eager, joinedload, selectinload
+from sqlalchemy.orm import contains_eager, joinedload, load_only, selectinload
 
 from app.auth.decorators import _error_response as json_error
 from app.extensions import db
@@ -1088,7 +1088,13 @@ def find_available_rooms(
     else:
         candidate_clause = active_clause
 
-    booking_stmt = db.select(Booking).where(
+    booking_stmt = db.select(
+        Booking.room_id,
+        Booking.status,
+        Booking.check_in_at,
+        Booking.check_out_at,
+        Booking.actual_check_out_at,
+    ).where(
         Booking.room_id.in_(room_ids),
         candidate_clause,
     )
@@ -1096,8 +1102,8 @@ def find_available_rooms(
         booking_stmt = booking_stmt.where(Booking.id != exclude_booking_id)
 
     blocked_room_ids: set[int] = set()
-    bookings_by_room: dict[int, list[Booking]] = {}
-    for b in db.session.execute(booking_stmt).scalars().all():
+    bookings_by_room: dict[int, list] = {}
+    for b in db.session.execute(booking_stmt).all():
         bookings_by_room.setdefault(b.room_id, []).append(b)
 
     for room in candidate_rooms:
@@ -1335,6 +1341,21 @@ def find_public_category_options(
     cat_ids = [c.id for c in categories]
     rooms_stmt = (
         db.select(Room)
+        .options(
+            load_only(
+                Room.id,
+                Room.branch_id,
+                Room.category_id,
+                Room.is_active,
+                Room.is_ac,
+                Room.status,
+                Room.amenities,
+                Room.hourly_rate,
+                Room.full_day_rate,
+                Room.min_booking_hours,
+                Room.max_occupancy,
+            )
+        )
         .where(
             Room.category_id.in_(cat_ids),
             Room.is_active.is_(True),
@@ -1384,11 +1405,17 @@ def find_public_category_options(
         else:
             overlap_clause = active_overlap
 
-        overlap_stmt = db.select(Booking).where(
+        overlap_stmt = db.select(
+            Booking.room_id,
+            Booking.status,
+            Booking.check_in_at,
+            Booking.check_out_at,
+            Booking.actual_check_out_at,
+        ).where(
             Booking.room_id.in_(room_ids),
             overlap_clause,
         )
-        for b in db.session.execute(overlap_stmt).scalars().all():
+        for b in db.session.execute(overlap_stmt).all():
             b_buf = branch_buffers.get(room_branch_map.get(b.room_id, 0), timedelta(0))
             if booking_overlaps_with_buffer(
                 b,
@@ -1407,7 +1434,10 @@ def find_public_category_options(
                 ):
                     turnaround_room_ids.add(b.room_id)
 
-    prefetched_pricing_rules = prefetch_branch_pricing_rules(c.branch_id for c in categories)
+    prefetched_pricing_rules = prefetch_branch_pricing_rules(
+        (c.branch_id for c in categories),
+        reference_time=now_utc,
+    )
 
     options: list[dict] = []
     for category in categories:
@@ -1436,6 +1466,7 @@ def find_public_category_options(
                     branch_id=category.branch_id,
                     category_id=category.id,
                     is_ac=bool(ac_flag),
+                    reference_time=now_utc,
                     prefetched_rules=prefetched_pricing_rules,
                 )
             )
@@ -1447,6 +1478,7 @@ def find_public_category_options(
                     check_in_at=check_in_at,
                     guest_count=guest_count or 1,
                     fallback_max_occupancy=category.max_occupancy,
+                    reference_time=now_utc,
                     prefetched_rules=prefetched_pricing_rules,
                 )
                 if has_pkg_mode and ac_flag is not None
@@ -1459,6 +1491,7 @@ def find_public_category_options(
                     is_ac=bool(ac_flag),
                     guest_count=guest_count or 1,
                     fallback_max_occupancy=category.max_occupancy,
+                    reference_time=now_utc,
                     prefetched_rules=prefetched_pricing_rules,
                 )
                 if has_pkg_mode and ac_flag is not None
@@ -1497,7 +1530,7 @@ def find_public_category_options(
                     cap_rooms = [
                         r
                         for r in op_rooms
-                        if (r.effective_max_occupancy or category.max_occupancy) >= guest_count
+                        if (r.max_occupancy if r.max_occupancy is not None else category.max_occupancy) >= guest_count
                     ]
             else:
                 cap_rooms = op_rooms
@@ -1517,25 +1550,25 @@ def find_public_category_options(
                 duration_eligible_rooms = [
                     r
                     for r in slot_rooms
-                    if (r.effective_min_booking_hours or category.min_booking_hours) <= duration_units
+                    if (r.min_booking_hours if r.min_booking_hours is not None else category.min_booking_hours) <= duration_units
                 ]
             else:
                 duration_eligible_rooms = slot_rooms
 
             hourly_rate_dec = _select_positive_rate(
-                [r.effective_hourly_rate for r in op_rooms]
+                [(r.hourly_rate if r.hourly_rate is not None else category.base_hourly_rate) for r in op_rooms]
                 if op_rooms
                 else (
-                    [r.effective_hourly_rate for r in variant_rooms]
+                    [(r.hourly_rate if r.hourly_rate is not None else category.base_hourly_rate) for r in variant_rooms]
                     if variant_rooms
                     else [category.base_hourly_rate]
                 )
             )
             full_day_rate_dec = _select_positive_rate(
-                [r.effective_full_day_rate for r in op_rooms]
+                [(r.full_day_rate if r.full_day_rate is not None else category.base_full_day_rate) for r in op_rooms]
                 if op_rooms
                 else (
-                    [r.effective_full_day_rate for r in variant_rooms]
+                    [(r.full_day_rate if r.full_day_rate is not None else category.base_full_day_rate) for r in variant_rooms]
                     if variant_rooms
                     else [category.base_full_day_rate]
                 )
@@ -1546,7 +1579,7 @@ def find_public_category_options(
             else:
                 min_booking_hours = (
                     min(
-                        (r.effective_min_booking_hours or category.min_booking_hours)
+                        (r.min_booking_hours if r.min_booking_hours is not None else category.min_booking_hours)
                         for r in (op_rooms or variant_rooms)
                     )
                     if (op_rooms or variant_rooms)
@@ -1555,7 +1588,7 @@ def find_public_category_options(
 
             room_max_occupancy = (
                 max(
-                    (r.effective_max_occupancy or category.max_occupancy)
+                    (r.max_occupancy if r.max_occupancy is not None else category.max_occupancy)
                     for r in (op_rooms or variant_rooms)
                 )
                 if (op_rooms or variant_rooms)
@@ -1604,13 +1637,15 @@ def find_public_category_options(
                     bookable_rooms = [
                         r
                         for r in duration_eligible_rooms
-                        if r.effective_hourly_rate is not None and to_money_decimal(r.effective_hourly_rate) > ZERO_MONEY
+                        if (r.hourly_rate if r.hourly_rate is not None else category.base_hourly_rate) is not None
+                        and to_money_decimal(r.hourly_rate if r.hourly_rate is not None else category.base_hourly_rate) > ZERO_MONEY
                     ]
                 else:
                     bookable_rooms = [
                         r
                         for r in duration_eligible_rooms
-                        if r.effective_full_day_rate is not None and to_money_decimal(r.effective_full_day_rate) > ZERO_MONEY
+                        if (r.full_day_rate if r.full_day_rate is not None else category.base_full_day_rate) is not None
+                        and to_money_decimal(r.full_day_rate if r.full_day_rate is not None else category.base_full_day_rate) > ZERO_MONEY
                     ]
 
                 estimated_total_float = None

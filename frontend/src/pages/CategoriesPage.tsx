@@ -42,12 +42,10 @@ export function CategoriesPage() {
       fetchPublicCategories(
         {
           branch_id: branchId,
-          category_id: categoryId,
-          is_ac: isAcQuery,
         },
         signal
       ),
-    [branchId, categoryId, isAcQuery]
+    [branchId]
   );
 
   const uniqueCategoryFilterItems = useMemo(() => {
@@ -64,6 +62,19 @@ export function CategoriesPage() {
     }
     return Array.from(map.entries()).map(([id, name]) => ({ id, name }));
   }, [categoriesResponse, branchId]);
+
+  const options = useMemo(() => {
+    const rawOptions = categoriesResponse?.categories ?? [];
+    return rawOptions.filter((opt) => {
+      if (categoryId !== undefined && opt.category_id !== categoryId) {
+        return false;
+      }
+      if (isAcQuery !== undefined && opt.is_ac !== isAcQuery) {
+        return false;
+      }
+      return true;
+    });
+  }, [categoriesResponse, categoryId, isAcQuery]);
 
   const updateParam = (key: string, value: string) => {
     const next = new URLSearchParams(searchParams);
@@ -83,7 +94,6 @@ export function CategoriesPage() {
   };
 
   const selectedBranch = branches?.find((b) => b.id === branchId) ?? null;
-  const options = categoriesResponse?.categories ?? [];
   const totalCount = options.length;
 
   return (

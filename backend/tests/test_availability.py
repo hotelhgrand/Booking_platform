@@ -1075,7 +1075,9 @@ class TestAvailabilityAndDoubleBookingPrevention(unittest.TestCase):
         self.room_hyd_102.status = "cleaning"
         db.session.commit()
 
-        t_in = datetime(2026, 12, 30, 10, 0, tzinfo=timezone.utc)
+        t_in = (datetime.now(timezone.utc) + timedelta(days=3)).replace(
+            hour=10, minute=0, second=0, microsecond=0
+        )
         t_out = t_in + timedelta(hours=2)
 
         # Direct availability search for the cleaning room returns 0
@@ -1221,6 +1223,166 @@ class TestAvailabilityAndDoubleBookingPrevention(unittest.TestCase):
         )
         self.assertEqual(fd_err[1], 400)
         self.assertEqual(fd_err[0].get_json()["error"], "pricing_not_configured")
+
+    def test_public_category_and_availability_queries_stay_bounded_and_respect_overlap_and_buffer(self):
+        from sqlalchemy import event
+        from app.models import BranchPricingRule, User
+
+        extra_branches = []
+        extra_cats = []
+        target_cat = None
+        target_rooms = []
+
+        guest = User(
+            full_name="Perf Audit Guest",
+            email="perf.audit@example.com",
+            phone="+919876543211",
+            role="customer",
+            is_active=True,
+        )
+        db.session.add(guest)
+        db.session.flush()
+
+        for b_idx in range(1, 5):
+            br = Branch(
+                name=f"Perf Branch {b_idx}",
+                code=f"PRF-0{b_idx}",
+                address=f"Plot {b_idx}",
+                city="Hyderabad",
+                state="Telangana",
+                country="India",
+                phone=f"+91401111000{b_idx}",
+                is_active=True,
+                cleaning_buffer_minutes=30,
+            )
+            db.session.add(br)
+            db.session.flush()
+            extra_branches.append(br)
+            for c_idx in range(1, 5):
+                cat = RoomCategory(
+                    branch_id=br.id,
+                    name=f"Perf Cat {c_idx}",
+                    base_hourly_rate=Decimal("500.00"),
+                    base_full_day_rate=Decimal("2000.00"),
+                    max_occupancy=4,
+                    min_booking_hours=2,
+                    is_active=True,
+                )
+                db.session.add(cat)
+                db.session.flush()
+                extra_cats.append(cat)
+                if target_cat is None:
+                    target_cat = cat
+                for r_idx in range(1, 11):
+                    rm = Room(
+                        branch_id=br.id,
+                        category_id=cat.id,
+                        room_number=f"P{b_idx}{c_idx}{r_idx:02d}",
+                        floor=c_idx,
+                        status="available",
+                        is_active=True,
+                        is_ac=(r_idx <= 5),
+                    )
+                    db.session.add(rm)
+                    if cat.id == target_cat.id and rm.is_ac:
+                        target_rooms.append(rm)
+                for dur in (2, 4, 6):
+                    db.session.add(
+                        BranchPricingRule(
+                            branch_id=br.id,
+                            category_id=cat.id,
+                            is_ac=True,
+                            duration_hours=dur,
+                            package_price=Decimal("700.00"),
+                            is_active=True,
+                        )
+                    )
+        db.session.flush()
+
+        slot_in = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0) + timedelta(days=2)
+        slot_out = slot_in + timedelta(hours=2)
+
+        # Book 4 of the 5 AC rooms in target_cat right up to 15 min before slot_in (inside 30-min turnaround buffer!)
+        for idx, rm in enumerate(target_rooms[:4]):
+            db.session.add(
+                Booking(
+                    booking_reference=f"PRF-BK-{idx}",
+                    branch_id=rm.branch_id,
+                    room_id=rm.id,
+                    user_id=guest.id,
+                    booking_type="hourly",
+                    booking_source="online",
+                    status="confirmed",
+                    check_in_at=slot_in - timedelta(hours=2, minutes=15),
+                    check_out_at=slot_in - timedelta(minutes=15),
+                    guest_count=2,
+                    duration_units=2,
+                    unit_rate=Decimal("350.00"),
+                    total_amount=Decimal("700.00"),
+                    guest_name="Perf Guest",
+                    guest_email="perf.audit@example.com",
+                    guest_phone="+919876543211",
+                )
+            )
+        target_cat_id = target_cat.id
+        target_branch_id = extra_branches[0].id
+        expected_free_room_id = target_rooms[4].id
+        db.session.commit()
+        db.session.remove()
+
+        sql_log: list[str] = []
+
+        @event.listens_for(db.engine, "before_cursor_execute")
+        def _count_sql(conn, cursor, statement, parameters, context, executemany):
+            sql_log.append(statement.strip().splitlines()[0])
+
+        try:
+            ci_iso = slot_in.isoformat()
+            co_iso = slot_out.isoformat()
+
+            sql_log.clear()
+            r_all = self.client.get("/api/public/categories")
+            self.assertEqual(r_all.status_code, 200)
+            self.assertLessEqual(len(sql_log), 3)
+
+            sql_log.clear()
+            r_cat_win = self.client.get(
+                f"/api/public/categories/{target_cat_id}",
+                query_string={
+                    "is_ac": "true",
+                    "booking_type": "hourly",
+                    "check_in_at": ci_iso,
+                    "check_out_at": co_iso,
+                    "guest_count": 2,
+                },
+            )
+            self.assertEqual(r_cat_win.status_code, 200)
+            self.assertLessEqual(len(sql_log), 5)
+            cat_variants = r_cat_win.get_json()["variants"]
+            self.assertEqual(len(cat_variants), 1)
+            # Only 1 of the 5 AC rooms is free because 4 are blocked by the 30-minute turnaround buffer
+            self.assertEqual(cat_variants[0]["available_rooms_count"], 1)
+
+            sql_log.clear()
+            r_avail = self.client.get(
+                "/api/public/availability",
+                query_string={
+                    "branch_id": target_branch_id,
+                    "category_id": target_cat_id,
+                    "is_ac": "true",
+                    "booking_type": "hourly",
+                    "check_in_at": ci_iso,
+                    "check_out_at": co_iso,
+                    "guest_count": 2,
+                },
+            )
+            self.assertEqual(r_avail.status_code, 200)
+            self.assertLessEqual(len(sql_log), 4)
+            avail_data = r_avail.get_json()
+            self.assertEqual(avail_data["available_count"], 1)
+            self.assertEqual(avail_data["available_rooms"][0]["id"], expected_free_room_id)
+        finally:
+            event.remove(db.engine, "before_cursor_execute", _count_sql)
 
 
 if __name__ == "__main__":

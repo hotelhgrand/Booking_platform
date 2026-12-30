@@ -420,8 +420,9 @@ def _build_database_engine_options(
     if driver in _SUPPORTED_TEST_DB_DRIVERS:
         return dict(user_options) if user_options else {}
 
-    pool_pre_ping = _parse_bool_env(os.getenv("DB_POOL_PRE_PING"), default=True)
     use_nullpool = _parse_bool_env(os.getenv("DB_POOL_USE_NULLPOOL"), default=False)
+    # NullPool opens a fresh socket on every checkout; skipping redundant pre-ping avoids a wasted SELECT 1 RTT unless explicitly requested.
+    pool_pre_ping = _parse_bool_env(os.getenv("DB_POOL_PRE_PING"), default=not use_nullpool)
     pool_size = _parse_positive_int_env(os.getenv("DB_POOL_SIZE"), default=5)
     max_overflow = _parse_non_negative_int_setting(
         os.getenv("DB_MAX_OVERFLOW"),

@@ -136,6 +136,31 @@ class TestVercelServerlessReadiness(unittest.TestCase):
         with self.assertRaises(RateLimiterError):
             bad_limiter.check_and_record([("ip:1.2.3.4", 10, 60)])
 
+    def test_nullpool_skips_redundant_pre_ping_unless_explicitly_enabled(self):
+        from sqlalchemy.engine.url import make_url
+        from sqlalchemy.pool import NullPool
+        from app import _build_database_engine_options
+
+        pg_url = make_url("postgresql+pg8000://user:pass@aws-0-ap-south-1.pooler.supabase.com:6543/postgres")
+        with patch.dict(os.environ, {"DB_POOL_USE_NULLPOOL": "true"}, clear=False):
+            os.environ.pop("DB_POOL_PRE_PING", None)
+            opts = _build_database_engine_options(pg_url)
+            self.assertIs(opts["poolclass"], NullPool)
+            self.assertIs(opts["pool_pre_ping"], False)
+
+        with patch.dict(
+            os.environ,
+            {"DB_POOL_USE_NULLPOOL": "true", "DB_POOL_PRE_PING": "true"},
+            clear=False,
+        ):
+            opts_explicit = _build_database_engine_options(pg_url)
+            self.assertIs(opts_explicit["pool_pre_ping"], True)
+
+        with patch.dict(os.environ, {"DB_POOL_USE_NULLPOOL": "false"}, clear=False):
+            os.environ.pop("DB_POOL_PRE_PING", None)
+            opts_pooled = _build_database_engine_options(pg_url)
+            self.assertIs(opts_pooled["pool_pre_ping"], True)
+
 
 if __name__ == "__main__":
     unittest.main()

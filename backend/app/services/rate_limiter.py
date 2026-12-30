@@ -1,9 +1,11 @@
 from collections import OrderedDict, deque
+import http.client
 import json
 import math
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 DEFAULT_RATE_LIMIT_MAX_BUCKETS = 20000
@@ -324,24 +326,76 @@ class UpstashRedisSlidingWindowLimiter:
         self._rest_token = cleaned_token
         self._key_prefix = key_prefix
         self._timeout = float(timeout_seconds) if timeout_seconds and timeout_seconds > 0 else DEFAULT_UPSTASH_TIMEOUT_SECONDS
-        self._urlopen = urlopen_fn or urllib.request.urlopen
+        self._urlopen = urlopen_fn
+        self._parsed_url = urllib.parse.urlsplit(cleaned_url)
+        self._conn_local = threading.local()
+
+    def _get_or_create_conn(self) -> http.client.HTTPConnection:
+        conn = getattr(self._conn_local, "conn", None)
+        if conn is not None:
+            return conn
+        host = self._parsed_url.hostname or ""
+        port = self._parsed_url.port
+        if self._parsed_url.scheme == "https":
+            conn = http.client.HTTPSConnection(host, port=port, timeout=self._timeout)
+        else:
+            conn = http.client.HTTPConnection(host, port=port, timeout=self._timeout)
+        self._conn_local.conn = conn
+        return conn
+
+    def _close_conn(self) -> None:
+        conn = getattr(self._conn_local, "conn", None)
+        self._conn_local.conn = None
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
     def _execute_command(self, command: list):
-        payload = json.dumps(command).encode("utf-8")
-        req = urllib.request.Request(
-            self._rest_url,
-            data=payload,
-            method="POST",
-            headers={
-                "Authorization": f"Bearer {self._rest_token}",
-                "Content-Type": "application/json",
-            },
-        )
-        try:
-            with self._urlopen(req, timeout=self._timeout) as resp:
-                raw = resp.read().decode("utf-8")
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            raise RateLimiterError(f"Upstash Redis request failed: {exc}") from exc
+        payload_bytes = json.dumps(command).encode("utf-8")
+        headers = {
+            "Authorization": f"Bearer {self._rest_token}",
+            "Content-Type": "application/json",
+        }
+        if self._urlopen is not None:
+            req = urllib.request.Request(
+                self._rest_url,
+                data=payload_bytes,
+                method="POST",
+                headers=headers,
+            )
+            try:
+                with self._urlopen(req, timeout=self._timeout) as resp:
+                    raw = resp.read().decode("utf-8")
+            except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                raise RateLimiterError(f"Upstash Redis request failed: {exc}") from exc
+        else:
+            path = self._parsed_url.path or "/"
+            if self._parsed_url.query:
+                path = f"{path}?{self._parsed_url.query}"
+            headers["Connection"] = "keep-alive"
+            raw = None
+            for attempt in range(2):
+                had_cached = getattr(self._conn_local, "conn", None) is not None
+                conn = self._get_or_create_conn()
+                try:
+                    conn.request("POST", path, body=payload_bytes, headers=headers)
+                    resp = conn.getresponse()
+                    raw_bytes = resp.read()
+                    if resp.status >= 400:
+                        self._close_conn()
+                        raise RateLimiterError(f"Upstash Redis returned HTTP {resp.status}.")
+                    raw = raw_bytes.decode("utf-8")
+                    break
+                except (http.client.RemoteDisconnected, BrokenPipeError, ConnectionResetError) as exc:
+                    self._close_conn()
+                    if had_cached and attempt == 0:
+                        continue
+                    raise RateLimiterError(f"Upstash Redis request failed: {exc}") from exc
+                except (http.client.HTTPException, TimeoutError, OSError) as exc:
+                    self._close_conn()
+                    raise RateLimiterError(f"Upstash Redis request failed: {exc}") from exc
         try:
             parsed = json.loads(raw)
         except ValueError as exc:
