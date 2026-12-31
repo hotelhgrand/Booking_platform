@@ -100,6 +100,48 @@ function formatGuestCount(guestCount: number | null | undefined): string | null 
   return `${guestCount} guest${guestCount === 1 ? "" : "s"}`;
 }
 
+function renderSplitDateTime(isoTimestamp: string | null | undefined) {
+  const formatted = formatBookingDateTime(isoTimestamp);
+  const commaIdx = formatted.indexOf(",");
+  if (commaIdx === -1) {
+    return <div className="ops-cell-primary ops-cell-nowrap">{formatted}</div>;
+  }
+  const datePart = formatted.slice(0, commaIdx).trim();
+  const timePart = formatted.slice(commaIdx + 1).trim();
+  return (
+    <div className="ops-dt-stack">
+      <div className="ops-cell-primary ops-cell-nowrap">{datePart}</div>
+      <div className="ops-cell-secondary ops-cell-nowrap">{timePart}</div>
+    </div>
+  );
+}
+
+function CancelledStatusBadge({ booking }: { booking: StaffBooking }) {
+  const initiatorLabel = getCancellationInitiatorLabel(
+    resolveEffectiveCancellationInitiator(booking),
+    booking.cancelled_by_user
+  );
+  const cancelledStamp = booking.cancelled_at_ist ?? booking.cancelled_at;
+  const formattedWhen = cancelledStamp ? formatBookingDateTime(cancelledStamp) : null;
+
+  return (
+    <span className="ops-cancel-hover-wrap" tabIndex={0} aria-label="Cancelled — hover or focus to view reason">
+      <span className={`badge ${getBookingStatusBadgeClass(booking.status)} ops-cancel-badge`}>
+        {getBookingStatusLabel(booking.status)}
+      </span>
+      <span className="ops-cancel-popover" role="tooltip">
+        <span className="ops-cancel-popover-meta">
+          By <strong>{initiatorLabel}</strong>
+          {formattedWhen ? ` · ${formattedWhen}` : ""}
+        </span>
+        {booking.cancellation_reason ? (
+          <span className="ops-cancel-popover-reason">{booking.cancellation_reason}</span>
+        ) : null}
+      </span>
+    </span>
+  );
+}
+
 export function buildVisiblePageNumbers(currentPage: number, totalPages: number): number[] {
   if (!Number.isFinite(totalPages) || totalPages < 1) {
     return [1];
@@ -154,7 +196,7 @@ export function BookingOverviewTable({
   const safeTotalPages = pagination ? Math.max(1, pagination.total_pages) : 1;
 
   return (
-    <section className="ops-section-card" aria-labelledby="ops-booking-overview-heading">
+    <section className="ops-section-card ops-overview-table" aria-labelledby="ops-booking-overview-heading">
       <div className="ops-section-header">
         <div className="ops-section-title-group">
           <span className="eyebrow">Reservation Ledger</span>
@@ -253,33 +295,35 @@ export function BookingOverviewTable({
                     return (
                       <tr key={booking.id}>
                         <th scope="row">
-                          <div className="ops-cell-primary ops-cell-mono">
+                          <div className="ops-cell-primary ops-cell-mono ops-cell-nowrap">
                             {booking.booking_reference}
                           </div>
                           {guestLabel ? (
-                            <div className="ops-cell-secondary">{guestLabel}</div>
+                            <div className="ops-cell-secondary ops-cell-nowrap">{guestLabel}</div>
                           ) : null}
                         </th>
-                        <td>
+                        <td className="ops-cell-customer">
                           <div className="ops-cell-primary">{formatCustomerPrimary(booking)}</div>
                           {customerSecondary ? (
-                            <div className="ops-cell-secondary">{customerSecondary}</div>
+                            <div className="ops-cell-secondary ops-cell-ellipsis" title={customerSecondary}>
+                              {customerSecondary}
+                            </div>
                           ) : null}
                         </td>
-                        <td>
-                          <div className="ops-cell-primary">{formatRoomPrimary(booking)}</div>
+                        <td className="ops-cell-room">
+                          <div className="ops-cell-primary ops-cell-nowrap">{formatRoomPrimary(booking)}</div>
                           {roomSecondary ? (
-                            <div className="ops-cell-secondary">{roomSecondary}</div>
+                            <div className="ops-cell-secondary ops-cell-nowrap">{roomSecondary}</div>
                           ) : null}
                         </td>
-                        <td>
+                        <td className="ops-cell-nowrap">
                           <span
                             className={`badge ${getBookingSourceBadgeClass(booking.booking_source)}`}
                           >
                             {getBookingSourceLabel(booking.booking_source)}
                           </span>
                         </td>
-                        <td>
+                        <td className="ops-cell-nowrap">
                           <span
                             className={`badge ${getBookingTypeBadgeClass(booking.booking_type)}`}
                           >
@@ -288,54 +332,33 @@ export function BookingOverviewTable({
                           <div className="ops-cell-secondary">{durationLabel}</div>
                         </td>
                         <td>
-                          <div className="ops-cell-primary">
-                            {formatBookingDateTime(booking.check_in_at)}
-                          </div>
+                          {renderSplitDateTime(booking.check_in_at)}
                           {booking.actual_check_in_at ? (
-                            <div className="ops-cell-secondary">
+                            <div className="ops-cell-secondary ops-cell-nowrap">
                               Actual: {formatBookingDateTime(booking.actual_check_in_at)}
                             </div>
                           ) : null}
                         </td>
                         <td>
-                          <div className="ops-cell-primary">
-                            {formatBookingDateTime(booking.check_out_at)}
-                          </div>
+                          {renderSplitDateTime(booking.check_out_at)}
                           {booking.actual_check_out_at ? (
-                            <div className="ops-cell-secondary">
+                            <div className="ops-cell-secondary ops-cell-nowrap">
                               Actual: {formatBookingDateTime(booking.actual_check_out_at)}
                             </div>
                           ) : null}
                         </td>
-                        <td>
-                          <span className={`badge ${getBookingStatusBadgeClass(booking.status)}`}>
-                            {getBookingStatusLabel(booking.status)}
-                          </span>
+                        <td className="ops-cell-status">
                           {booking.status === "cancelled" ? (
-                            <div className="ops-cell-secondary" style={{ marginTop: "4px", maxWidth: "240px" }}>
-                              <div>
-                                By{" "}
-                                <strong>
-                                  {getCancellationInitiatorLabel(
-                                    resolveEffectiveCancellationInitiator(booking),
-                                    booking.cancelled_by_user
-                                  )}
-                                </strong>
-                                {booking.cancelled_at_ist || booking.cancelled_at
-                                  ? ` · ${formatBookingDateTime(
-                                      booking.cancelled_at_ist ?? booking.cancelled_at
-                                    )}`
-                                  : ""}
-                              </div>
-                              {booking.cancellation_reason ? (
-                                <div title={booking.cancellation_reason}>
-                                  {booking.cancellation_reason}
-                                </div>
-                              ) : null}
-                            </div>
-                          ) : null}
+                            <CancelledStatusBadge booking={booking} />
+                          ) : (
+                            <span className={`badge ${getBookingStatusBadgeClass(booking.status)}`}>
+                              {getBookingStatusLabel(booking.status)}
+                            </span>
+                          )}
                         </td>
-                        <td className="ops-cell-num">{formatOptionalInr(booking.total_amount)}</td>
+                        <td className="ops-cell-num ops-cell-amount">
+                          {formatOptionalInr(booking.total_amount)}
+                        </td>
                         {onSelectBooking ? (
                           <td className="ops-cell-num">
                             <Button
@@ -386,9 +409,13 @@ export function BookingOverviewTable({
                     </div>
 
                     <div className="ops-inline-badges">
-                      <span className={`badge ${getBookingStatusBadgeClass(booking.status)}`}>
-                        {getBookingStatusLabel(booking.status)}
-                      </span>
+                      {booking.status === "cancelled" ? (
+                        <CancelledStatusBadge booking={booking} />
+                      ) : (
+                        <span className={`badge ${getBookingStatusBadgeClass(booking.status)}`}>
+                          {getBookingStatusLabel(booking.status)}
+                        </span>
+                      )}
                       {onSelectBooking ? (
                         <Button
                           variant={isSelected ? "gold" : "secondary"}
@@ -401,22 +428,6 @@ export function BookingOverviewTable({
                       ) : null}
                     </div>
                   </div>
-                  {booking.status === "cancelled" ? (
-                    <div className="ops-cell-secondary">
-                      <strong>
-                        {getCancellationInitiatorLabel(
-                          resolveEffectiveCancellationInitiator(booking),
-                          booking.cancelled_by_user
-                        )}
-                      </strong>
-                      {booking.cancelled_at_ist || booking.cancelled_at
-                        ? ` · ${formatBookingDateTime(
-                            booking.cancelled_at_ist ?? booking.cancelled_at
-                          )}`
-                        : ""}
-                      {booking.cancellation_reason ? ` — ${booking.cancellation_reason}` : ""}
-                    </div>
-                  ) : null}
 
                   <div className="ops-inline-badges">
                     <span className={`badge ${getBookingSourceBadgeClass(booking.booking_source)}`}>

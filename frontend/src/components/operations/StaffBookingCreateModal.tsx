@@ -1291,23 +1291,31 @@ export function StaffBookingCreateModalView({
                         </div>
                       </div>
                     ) : !customerSearchApiError && customerSearchQuery.trim() ? (
-                      <div className="avail-banner" style={{ border: "1px solid var(--color-border)" }}>
-                        <div className="override-card-top" style={{ flexWrap: "wrap", gap: "8px" }}>
+                      customerSearchQuery.trim().length < 2 ? (
+                        <div className="avail-banner" style={{ border: "1px solid var(--color-border)" }}>
                           <span>
-                            No existing customer found matching &ldquo;{customerSearchQuery.trim()}&rdquo;.
+                            Enter at least 2 characters (name, mobile number, or email) to search existing customers.
                           </span>
-                          <Button
-                            type="button"
-                            variant="gold"
-                            size="sm"
-                            disabled={isBusy || walkInSubmitting}
-                            onClick={() => onToggleWalkIn(true)}
-                          >
-                            <UserPlus size={14} aria-hidden="true" />
-                            Register New Customer
-                          </Button>
                         </div>
-                      </div>
+                      ) : (
+                        <div className="avail-banner" style={{ border: "1px solid var(--color-border)" }}>
+                          <div className="override-card-top" style={{ flexWrap: "wrap", gap: "8px" }}>
+                            <span>
+                              No existing customer found matching &ldquo;{customerSearchQuery.trim()}&rdquo;.
+                            </span>
+                            <Button
+                              type="button"
+                              variant="gold"
+                              size="sm"
+                              disabled={isBusy || walkInSubmitting}
+                              onClick={() => onToggleWalkIn(true)}
+                            >
+                              <UserPlus size={14} aria-hidden="true" />
+                              Register New Customer
+                            </Button>
+                          </div>
+                        </div>
+                      )
                     ) : null}
                   </>
                 ) : (
@@ -1336,7 +1344,18 @@ export function StaffBookingCreateModalView({
                               type="button"
                               variant="secondary"
                               size="sm"
-                              onClick={() => onToggleWalkIn(false)}
+                              onClick={() => {
+                                const prefersEmail =
+                                  walkInError.toLowerCase().includes("email") &&
+                                  walkInForm.email.trim().length >= 2;
+                                const prefill = prefersEmail
+                                  ? walkInForm.email.trim()
+                                  : walkInForm.phone.trim();
+                                if (prefill.length >= 2) {
+                                  onCustomerSearchQueryChange(prefill);
+                                }
+                                onToggleWalkIn(false);
+                              }}
                             >
                               Search Existing Customer
                             </Button>
@@ -2590,6 +2609,16 @@ export function StaffBookingCreateModal(props: StaffBookingCreateModalProps) {
         return;
       }
 
+      if (check.value.length < 2) {
+        searchAbortRef.current?.abort();
+        searchSeqRef.current += 1;
+        setCustomerSearching(false);
+        setCustomerSearchApiError(null);
+        setCustomerResults([]);
+        setCustomerPaginationTotal(null);
+        return;
+      }
+
       searchAbortRef.current?.abort();
       const controller = new AbortController();
       searchAbortRef.current = controller;
@@ -2638,7 +2667,11 @@ export function StaffBookingCreateModal(props: StaffBookingCreateModalProps) {
       return;
     }
     const check = validateCustomerSearchQuery(customerSearchQuery);
-    if (!check.valid) {
+    if (!check.valid || check.value.length < 2) {
+      searchAbortRef.current?.abort();
+      setCustomerSearching(false);
+      setCustomerResults([]);
+      setCustomerPaginationTotal(null);
       return;
     }
     const timer = setTimeout(() => {

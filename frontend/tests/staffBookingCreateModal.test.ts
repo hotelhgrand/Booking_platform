@@ -95,6 +95,7 @@ const {
   isAvailabilityCriterionField,
   resolveEffectiveStaffBookingBranchId,
 } = await import("../src/components/operations/StaffBookingCreateModal.tsx");
+const { isAvailableRoomPricedForBookingType } = await import("../src/utils/operations.ts");
 
 function collectElements(
   node: React.ReactNode,
@@ -2114,4 +2115,66 @@ test("Walk-in and Offline booking validation handles missing customer, duplicate
   assert.equal(offlineBuilt.payload?.booking_source, "offline");
   assert.equal(offlineBuilt.payload?.confirm, true);
   assert.equal(offlineBuilt.payload?.initial_payment?.amount_paid, 300);
+});
+
+test("Walk-in modal blocks submission when server returns pricing_error despite fallback effective_hourly_rate", () => {
+  const unpricedPackageRoom: PublicAvailableRoom = {
+    id: 101,
+    branch_id: 1,
+    category_id: 1,
+    room_number: "101",
+    floor: "1",
+    status: "available",
+    is_active: true,
+    is_ac: true,
+    amenities: [],
+    effective_hourly_rate: 499,
+    effective_full_day_rate: 1999,
+    effective_min_booking_hours: 1,
+    effective_max_occupancy: 4,
+    booking_type: "hourly",
+    pricing_error_code: "pricing_not_configured",
+    pricing_error: "No active pricing package is configured for a 3-hour stay on this room option.",
+    category: {
+      id: 1,
+      name: "Standard",
+      base_hourly_rate: 499,
+      base_full_day_rate: 1999,
+      max_occupancy: 4,
+      min_booking_hours: 1,
+    },
+  };
+
+  assert.equal(isAvailableRoomPricedForBookingType(unpricedPackageRoom, "hourly"), false);
+
+  const form = {
+    ...createInitialStaffBookingCreateFormState(HYD_MANAGER_SCOPE, [SAMPLE_BRANCHES[0]]),
+    bookingSource: "walk_in" as const,
+    bookingType: "hourly" as const,
+    checkInLocal: "2027-01-10T10:00",
+    checkOutLocal: "2027-01-10T13:00",
+    guestCount: "2",
+    selectedRoomId: 101,
+  };
+
+  const evaluation = evaluateStaffBookingCreateForm({
+    scope: HYD_MANAGER_SCOPE,
+    form,
+    selectedCustomer: SAMPLE_CUSTOMER,
+    customerSearchQuery: "",
+    walkInForm: createInitialWalkInFormState(),
+    availabilityResult: {
+      check_in_at: "2027-01-10T04:30:00+00:00",
+      check_out_at: "2027-01-10T07:30:00+00:00",
+      branch_id: 1,
+      booking_type: "hourly",
+      available_count: 1,
+      available_rooms: [unpricedPackageRoom],
+    },
+    availabilityChecking: false,
+    availabilityError: null,
+  });
+
+  assert.equal(evaluation.isReadyToSubmit, false);
+  assert.match(evaluation.fieldErrors.roomId ?? "", /3-hour stay/i);
 });

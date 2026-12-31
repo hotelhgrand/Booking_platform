@@ -646,10 +646,60 @@ test("OperationsDashboardView renders Owner portfolio view, Branch Manager scope
   assert.match(ownerHtml, /Room 201/);
   assert.match(ownerHtml, /Complete Cleaning/);
   assert.match(ownerHtml, /Room 201 cleaning completed\./);
-  assert.match(ownerHtml, /HGR-OPS501/);
-  assert.match(ownerHtml, /Showing 1–20 of 42 bookings · Page 1 of 3/);
+  assert.equal(ownerHtml.includes("HGR-OPS501"), false);
   assert.match(ownerHtml, /href="\/manage\/rooms"/);
   assert.match(ownerHtml, /Post Offer/);
+
+  const ownerBookingsHtml = renderToStaticMarkup(
+    React.createElement(
+      MemoryRouter,
+      null,
+      React.createElement(OperationsDashboardView, {
+        user: ownerUser,
+        scope: ownerScope,
+        activeSection: "bookings",
+        branches: SAMPLE_BRANCHES,
+        branchesLoading: false,
+        branchesError: null,
+        onRetryBranches: () => {},
+        selectedBranchId: null,
+        onBranchChange: () => {},
+        kpiItems: [],
+        kpisLoading: false,
+        kpiWarning: null,
+        comparisonRows: [],
+        comparisonLoading: false,
+        comparisonError: null,
+        comparisonWarning: null,
+        onRetryComparison: () => {},
+        rooms: SAMPLE_ROOMS,
+        roomSummary: ownerRoomSummary,
+        roomsLoading: false,
+        roomsError: null,
+        onRetryRooms: () => {},
+        busyRoomId: null,
+        roomStatusSuccess: null,
+        roomStatusError: null,
+        onUpdateRoomStatus: () => {},
+        onDismissRoomStatusSuccess: () => {},
+        onDismissRoomStatusError: () => {},
+        filters: EMPTY_BOOKING_FILTERS,
+        onFiltersChange: () => {},
+        onResetFilters: () => {},
+        onRefreshBookings: () => {},
+        dateRangeError: null,
+        bookingsData,
+        bookingsLoading: false,
+        bookingsError: null,
+        onRetryBookings: () => {},
+        onPageChange: () => {},
+        onRefreshDashboard: () => {},
+        refreshingAny: false,
+      })
+    )
+  );
+  assert.match(ownerBookingsHtml, /HGR-OPS501/);
+  assert.match(ownerBookingsHtml, /Showing 1–20 of 42 bookings · Page 1 of 3/);
 
   // Branch Manager view: locked to assigned branch, hides selector & comparison table, shows 4-col KPIs
   const managerUser: AuthUser = {
@@ -1924,6 +1974,7 @@ test("executeBookingLifecycleAction and OperationsDashboardView suppress false s
         React.createElement(OperationsDashboardView, {
           user: ownerUser,
           scope: ownerScope,
+          activeSection: "bookings",
           branches: SAMPLE_BRANCHES,
           branchesLoading: false,
           branchesError: null,

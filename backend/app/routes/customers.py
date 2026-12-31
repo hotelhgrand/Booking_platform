@@ -216,17 +216,43 @@ def create_walk_in_customer():
             return json_error("validation_error", password_err, 400)
 
     if email is not None:
-        existing_email = db.session.execute(
-            db.select(User.id).where(func.lower(func.trim(User.email)) == email)
-        ).scalar_one_or_none()
-        if existing_email is not None:
+        existing_email_user = db.session.execute(
+            db.select(User).where(func.lower(func.trim(User.email)) == email)
+        ).scalars().first()
+        if existing_email_user is not None:
+            if existing_email_user.role != "customer":
+                return json_error(
+                    "duplicate_email",
+                    "This email address is registered to a staff account (not a customer). Please use the guest's email address.",
+                    409,
+                )
+            if not existing_email_user.is_active:
+                return json_error(
+                    "duplicate_email",
+                    "This email address belongs to an inactive customer account and cannot be searched or re-registered.",
+                    409,
+                )
             return json_error(
                 "duplicate_email",
                 "An account with this email already exists.",
                 409,
             )
 
-    if find_users_matching_canonical_phone(phone):
+    phone_matches = find_users_matching_canonical_phone(phone)
+    if phone_matches:
+        matched_user = sorted(phone_matches, key=lambda u: u.id)[0]
+        if matched_user.role != "customer":
+            return json_error(
+                "duplicate_phone",
+                "This phone number is registered to a staff account (not a customer). Please use the guest's phone number.",
+                409,
+            )
+        if not matched_user.is_active:
+            return json_error(
+                "duplicate_phone",
+                "This phone number belongs to an inactive customer account and cannot be searched or re-registered.",
+                409,
+            )
         return json_error(
             "duplicate_phone",
             "An account with this phone number already exists.",

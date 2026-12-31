@@ -156,10 +156,14 @@ export function GuestPaymentPageView({
   }
 
   if (loading && (!booking || !paymentStatus)) {
+    const initialLoadingLabel =
+      localPhase === "creating_order"
+        ? "Preparing secure Razorpay checkout..."
+        : "Loading reservation and authoritative payment status...";
     return (
       <section className="section">
         <div className="container detail-main-col">
-          <LoadingState label="Loading reservation and authoritative payment status..." />
+          <LoadingState label={initialLoadingLabel} />
           {booking ? (
             <p className="rate-subtext" style={{ textAlign: "center", marginTop: "12px" }}>
               Reservation <strong>{booking.booking_reference}</strong>
@@ -247,6 +251,14 @@ export function GuestPaymentPageView({
     effectiveBookingStatus !== "cancelled" &&
     effectiveBookingStatus !== "no_show";
 
+  const isOverlayProcessing = localPhase === "verifying" || localPhase === "polling";
+  const isActiveProcessing = localPhase !== "idle" || checkingStatus;
+  const showProcessingBanner =
+    (uiState === "pending" || isActiveProcessing) &&
+    uiState !== "paid" &&
+    uiState !== "cancelled" &&
+    uiState !== "late_payment_review";
+
   const displayStatusLabel = isUnpaidOnlineHold
     ? "Pending Payment"
     : getBookingStatusLabel(effectiveBookingStatus);
@@ -258,6 +270,74 @@ export function GuestPaymentPageView({
 
   return (
     <section className="section">
+      {isOverlayProcessing ? (
+        <div
+          className="payment-processing-overlay"
+          role="status"
+          aria-live="polite"
+          aria-busy="true"
+        >
+          <div className="payment-processing-modal">
+            <div className="payment-loader-orbit" aria-hidden="true">
+              <span className="payment-loader-ring" />
+              <span className="payment-loader-ring-inner" />
+              <span className="payment-loader-core">
+                <ShieldCheck size={22} />
+              </span>
+            </div>
+
+            <div className="payment-processing-meta-pill">
+              <span>{resolvedBooking.booking_reference}</span>
+              <span aria-hidden="true">&middot;</span>
+              <span>{formatInr(authoritativeDue)}</span>
+            </div>
+
+            <div>
+              <h2 style={{ marginBottom: "6px" }}>
+                {localPhase === "polling"
+                  ? "Confirming Payment Capture..."
+                  : "Processing Payment..."}
+              </h2>
+              <p
+                className="rate-subtext"
+                style={{ color: "var(--color-text-secondary)", margin: 0 }}
+              >
+                {localPhase === "polling"
+                  ? "Awaiting final payment confirmation from Razorpay. This usually completes in a few seconds."
+                  : "We received your payment submission and are confirming your booking with HotelHGrand."}
+              </p>
+            </div>
+
+            <div className="payment-processing-track" aria-hidden="true">
+              <div className="payment-processing-bar" />
+            </div>
+
+            <div className="payment-processing-steps">
+              <div className="payment-processing-step payment-processing-step-done">
+                <CheckCircle2 size={16} aria-hidden="true" />
+                <span>Payment details submitted</span>
+              </div>
+              <div className="payment-processing-step payment-processing-step-active">
+                <span className="btn-spinner" aria-hidden="true" />
+                <span>
+                  {localPhase === "polling"
+                    ? "Waiting for Razorpay capture confirmation"
+                    : "Verifying payment with HotelHGrand"}
+                </span>
+              </div>
+              <div className="payment-processing-step">
+                <span className="payment-processing-step-dot" aria-hidden="true" />
+                <span>Issuing booking confirmation</span>
+              </div>
+            </div>
+
+            <p className="payment-processing-note">
+              Please wait and do not close, refresh, or press Back on this window.
+            </p>
+          </div>
+        </div>
+      ) : null}
+
       <div className="container booking-flow-container">
         <div className="detail-back-row">
           <ButtonLink to="/categories" variant="ghost" size="sm">
@@ -363,17 +443,66 @@ export function GuestPaymentPageView({
                   </div>
                 ) : null}
 
-                {uiState === "pending" ? (
-                  <div className="avail-banner avail-banner-warning" role="status">
-                    <div className="avail-banner-title">
-                      <RefreshCw size={18} aria-hidden="true" />
-                      Payment Processing &amp; Verification
+                {showProcessingBanner ? (
+                  <div
+                    className="payment-processing-banner"
+                    role="status"
+                    aria-live="polite"
+                    aria-busy={isActiveProcessing || undefined}
+                  >
+                    <div className="payment-processing-banner-header">
+                      {isActiveProcessing || hasUnresolvedVerification ? (
+                        <span className="payment-processing-spinner-badge" aria-hidden="true">
+                          <span className="payment-processing-ring" />
+                        </span>
+                      ) : (
+                        <span className="payment-processing-spinner-badge" aria-hidden="true">
+                          <RefreshCw size={18} />
+                        </span>
+                      )}
+                      <div className="avail-banner-title">
+                        {localPhase === "creating_order"
+                          ? "Preparing Secure Razorpay Checkout..."
+                          : localPhase === "checkout_open"
+                            ? "Razorpay Checkout Active"
+                            : localPhase === "polling"
+                              ? "Confirming Payment Capture..."
+                              : checkingStatus
+                                ? "Checking Payment Status..."
+                                : "Payment Processing & Verification"}
+                      </div>
                     </div>
-                    <p style={{ color: "var(--color-text)" }}>
-                      {latestAttempt?.reconciliation_status === "manual_review_required"
-                        ? "This payment attempt requires manual reconciliation by our staff before a new order can be created. Please check status or contact the hotel front desk."
-                        : "Your payment is awaiting final verification from Razorpay. Do not initiate a duplicate payment—use Check Payment Status to confirm."}
+
+                    {isActiveProcessing || hasUnresolvedVerification ? (
+                      <div className="payment-processing-track" aria-hidden="true">
+                        <div className="payment-processing-bar" />
+                      </div>
+                    ) : null}
+
+                    <p style={{ color: "var(--color-text)", margin: 0 }}>
+                      {localPhase === "creating_order"
+                        ? "Connecting to Razorpay and locking your server-verified payment order. Checkout will open shortly..."
+                        : localPhase === "checkout_open"
+                          ? "Complete your payment in the Razorpay window. We will verify and confirm your booking automatically as soon as it is submitted."
+                          : localPhase === "verifying"
+                            ? actionNotice ||
+                              "Payment submitted. Verifying capture and confirming your booking with HotelHGrand..."
+                            : localPhase === "polling"
+                              ? actionNotice ||
+                                "Awaiting final payment confirmation from Razorpay. Do not initiate another payment..."
+                              : checkingStatus
+                                ? actionNotice ||
+                                  "Checking authoritative payment status with HotelHGrand and Razorpay..."
+                                : latestAttempt?.reconciliation_status === "manual_review_required"
+                                  ? "This payment attempt requires manual reconciliation by our staff before a new order can be created. Please check status or contact the hotel front desk."
+                                  : "Your payment is awaiting final verification from Razorpay. Do not initiate a duplicate payment—use Check Payment Status to confirm."}
                     </p>
+
+                    {!isActiveProcessing && uiState === "pending" && actionNotice ? (
+                      <p className="rate-subtext" style={{ color: "var(--color-text)", margin: 0 }}>
+                        {actionNotice}
+                      </p>
+                    ) : null}
                   </div>
                 ) : null}
 
@@ -441,7 +570,7 @@ export function GuestPaymentPageView({
                   </div>
                 ) : null}
 
-                {actionNotice ? (
+                {actionNotice && !showProcessingBanner ? (
                   <div className="avail-banner avail-banner-warning" role="status">
                     <p style={{ color: "var(--color-text)" }}>{actionNotice}</p>
                   </div>
@@ -555,8 +684,13 @@ export function GuestPaymentPageView({
                       variant="secondary"
                       onClick={onCheckStatus}
                       disabled={isBusy}
+                      loading={checkingStatus}
                     >
-                      <RefreshCw size={15} aria-hidden="true" />
+                      {checkingStatus ? (
+                        <span className="btn-spinner" aria-hidden="true" />
+                      ) : (
+                        <RefreshCw size={15} aria-hidden="true" />
+                      )}
                       {checkingStatus ? "Checking Status..." : "Check Payment Status"}
                     </Button>
                   ) : null}
@@ -567,8 +701,13 @@ export function GuestPaymentPageView({
                       variant="gold"
                       onClick={onPayNow}
                       disabled={isBusy}
+                      loading={localPhase !== "idle"}
                     >
-                      <CreditCard size={16} aria-hidden="true" />
+                      {localPhase !== "idle" ? (
+                        <span className="btn-spinner" aria-hidden="true" />
+                      ) : (
+                        <CreditCard size={16} aria-hidden="true" />
+                      )}
                       {getLoadingActionLabel(localPhase, uiState, authoritativeDue)}
                     </Button>
                   ) : null}

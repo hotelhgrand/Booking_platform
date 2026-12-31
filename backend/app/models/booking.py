@@ -79,6 +79,19 @@ class Booking(TimestampMixin, db.Model):
         ),
         Index("ix_bookings_room_schedule", "room_id", "check_in_at", "check_out_at"),
         Index("ix_bookings_branch_status", "branch_id", "status"),
+        Index(
+            "ix_bookings_branch_checkin_id",
+            "branch_id",
+            text("check_in_at DESC"),
+            text("id DESC"),
+        ),
+        Index(
+            "ix_bookings_checkin_id",
+            text("check_in_at DESC"),
+            text("id DESC"),
+        ),
+        Index("ix_bookings_branch_status_checkin", "branch_id", "status", "check_in_at", "id"),
+        Index("ix_bookings_branch_checkout_id", "branch_id", "check_out_at", "id"),
     )
 
     id = db.Column(db.Integer, primary_key=True)

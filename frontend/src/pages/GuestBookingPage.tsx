@@ -1487,6 +1487,7 @@ export function GuestBookingPageView({
                       type="button"
                       variant="gold"
                       onClick={onConfirmBooking}
+                      loading={submitting}
                       disabled={
                         submitting ||
                         (!matchedAvailableRoom && !isRecoveryMode) ||
@@ -1495,6 +1496,9 @@ export function GuestBookingPageView({
                         submissionBlockedByMismatch
                       }
                     >
+                      {submitting ? (
+                        <span className="btn-spinner" aria-hidden="true" />
+                      ) : null}
                       {submitting
                         ? "Confirming Booking..."
                         : isRecoveryMode

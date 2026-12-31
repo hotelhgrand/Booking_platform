@@ -19,6 +19,14 @@ import type { BookingLifecycleActionKind } from "./BookingLifecycleActions.tsx";
 
 export interface OperationalQueuesSectionProps {
   bookings: readonly StaffBooking[];
+  serverQueues?: {
+    dateKey: string;
+    counts?: { arrivals: number; departures: number; pending: number; no_show: number };
+    arrivals: OperationalQueueItem[];
+    departures: OperationalQueueItem[];
+    pending: OperationalQueueItem[];
+    noShow: OperationalQueueItem[];
+  } | null;
   activeTab: OperationalQueueTab;
   loading?: boolean;
   error?: string | null;
@@ -50,6 +58,7 @@ function QueueBadgeIcon(tab: OperationalQueueTab) {
 
 export function OperationalQueuesSection({
   bookings,
+  serverQueues = null,
   activeTab,
   loading = false,
   error = null,
@@ -65,16 +74,25 @@ export function OperationalQueuesSection({
   onCancelBooking,
   onMarkNoShow,
 }: OperationalQueuesSectionProps) {
-  const queues = partitionOperationalQueues(bookings, referenceDate);
+  const queues = serverQueues
+    ? {
+        todayDateKey: serverQueues.dateKey,
+        arrivals: serverQueues.arrivals,
+        departures: serverQueues.departures,
+        pending: serverQueues.pending,
+        noShow: serverQueues.noShow,
+      }
+    : partitionOperationalQueues(bookings, referenceDate);
 
-  const tabs: Array<{ key: OperationalQueueTab; label: string; items: OperationalQueueItem[] }> = [
-    { key: "arrivals", label: "Arrivals & Upcoming", items: queues.arrivals },
-    { key: "departures", label: "Departures & Overdue", items: queues.departures },
-    { key: "pending", label: "Pending Queue", items: queues.pending },
-    { key: "no_show", label: "No-Show Queue", items: queues.noShow },
+  const tabs: Array<{ key: OperationalQueueTab; label: string; items: OperationalQueueItem[]; count: number }> = [
+    { key: "arrivals", label: "Arrivals & Upcoming", items: queues.arrivals, count: serverQueues?.counts?.arrivals ?? queues.arrivals.length },
+    { key: "departures", label: "Departures & Overdue", items: queues.departures, count: serverQueues?.counts?.departures ?? queues.departures.length },
+    { key: "pending", label: "Pending Queue", items: queues.pending, count: serverQueues?.counts?.pending ?? queues.pending.length },
+    { key: "no_show", label: "No-Show Queue", items: queues.noShow, count: serverQueues?.counts?.no_show ?? queues.noShow.length },
   ];
 
   const currentItems = tabs.find((t) => t.key === activeTab)?.items ?? [];
+  const hasAnyQueueData = serverQueues !== null || bookings.length > 0;
 
   return (
     <section className="ops-section-card" aria-labelledby="ops-queues-heading">
@@ -105,8 +123,8 @@ export function OperationalQueuesSection({
             >
               {QueueBadgeIcon(tab.key)}
               <span>{tab.label}</span>
-              <span className={`badge ${tab.items.length > 0 ? "badge-gold" : "badge-neutral"}`}>
-                {tab.items.length}
+              <span className={`badge ${tab.count > 0 ? "badge-gold" : "badge-neutral"}`}>
+                {tab.count}
               </span>
             </Button>
           );
@@ -125,11 +143,11 @@ export function OperationalQueuesSection({
         </div>
       ) : null}
 
-      {loading && bookings.length === 0 ? (
+      {loading && !hasAnyQueueData ? (
         <div className="ops-state-slot">
           <LoadingState label="Loading operational queues..." />
         </div>
-      ) : error && bookings.length === 0 ? (
+      ) : error && !hasAnyQueueData ? (
         <div className="ops-state-slot">
           <ErrorState title="Unable to load operational queues" message={error} onRetry={onRetry} />
         </div>

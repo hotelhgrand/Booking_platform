@@ -20,6 +20,7 @@ import type {
   DashboardNotificationType,
   ExtendBookingPayload,
   NotificationMarkReadResponse,
+  OperationsSummaryResponse,
   PaymentMethod,
   PaymentMutationResponse,
   PaymentRecord,
@@ -165,6 +166,27 @@ export async function fetchBookings(
   return apiGet<BookingsListResponse>("/bookings", {
     auth: true,
     params: buildBookingsFilterParams(filters),
+    signal,
+  });
+}
+
+export async function fetchOperationsSummary(
+  params?: {
+    branch_id?: number | null;
+    date?: string;
+    queue_limit?: number;
+    include_branch_metrics?: boolean;
+  },
+  signal?: AbortSignal
+): Promise<OperationsSummaryResponse> {
+  return apiGet<OperationsSummaryResponse>("/bookings/operations-summary", {
+    auth: true,
+    params: {
+      branch_id: params?.branch_id,
+      date: params?.date?.trim() || undefined,
+      queue_limit: params?.queue_limit,
+      include_branch_metrics: params?.include_branch_metrics,
+    },
     signal,
   });
 }

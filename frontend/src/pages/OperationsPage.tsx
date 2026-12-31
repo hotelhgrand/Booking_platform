@@ -12,6 +12,7 @@ import {
   Phone,
   RefreshCw,
   Users,
+  Wallet,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
@@ -75,6 +76,7 @@ import {
   fetchBookingPayments,
   fetchBookings,
   fetchNotifications,
+  fetchOperationsSummary,
   fetchPaymentSummary,
   fetchUnreadNotificationCount,
   markAllNotificationsRead,
@@ -98,6 +100,7 @@ import type {
   DashboardNotificationRecord,
   DashboardNotificationType,
   ExtendBookingPayload,
+  OperationsSummaryResponse,
   OwnerFeedbackListResponse,
   OwnerFeedbackSummaryResponse,
   PaymentRecord,
@@ -1958,6 +1961,34 @@ export interface OperationsDashboardViewProps {
   onCloseInspectModal?: () => void;
   onJumpToLifecycleFromInspect?: (booking: StaffBooking) => void;
   queueBookings?: readonly StaffBooking[];
+  serverQueues?: {
+    dateKey: string;
+    counts?: { arrivals: number; departures: number; pending: number; no_show: number };
+    arrivals: Array<{
+      booking: StaffBooking;
+      isTodayArrival: boolean;
+      isOverdueDeparture: boolean;
+      isEligibleNoShow: boolean;
+    }>;
+    departures: Array<{
+      booking: StaffBooking;
+      isTodayArrival: boolean;
+      isOverdueDeparture: boolean;
+      isEligibleNoShow: boolean;
+    }>;
+    pending: Array<{
+      booking: StaffBooking;
+      isTodayArrival: boolean;
+      isOverdueDeparture: boolean;
+      isEligibleNoShow: boolean;
+    }>;
+    noShow: Array<{
+      booking: StaffBooking;
+      isTodayArrival: boolean;
+      isOverdueDeparture: boolean;
+      isEligibleNoShow: boolean;
+    }>;
+  } | null;
   queueTab?: OperationalQueueTab;
   queueLoading?: boolean;
   queueError?: string | null;
@@ -2100,6 +2131,7 @@ export function OperationsDashboardView({
   onCloseInspectModal,
   onJumpToLifecycleFromInspect,
   queueBookings = [],
+  serverQueues = null,
   queueTab = "arrivals",
   queueLoading = false,
   queueError = null,
@@ -2143,6 +2175,7 @@ export function OperationsDashboardView({
       "offline",
       "checkin-checkout",
       "payments",
+      "feedback",
     ].includes(activeSection)
       ? activeSection
       : null;
@@ -2200,12 +2233,13 @@ export function OperationsDashboardView({
               </p>
             </div>
 
-            <div className="ops-inline-badges">
+            <div className="ops-inline-badges ops-action-pills">
               {user ? <span className="badge badge-gold">{roleBadgeLabel}</span> : null}
               {onToggleNotifications ? (
                 <Button
                   variant={notificationsOpen ? "primary" : "secondary"}
                   size="sm"
+                  className="ops-action-pill"
                   onClick={onToggleNotifications}
                   aria-expanded={notificationsOpen}
                   aria-label="Toggle alerts and notifications"
@@ -2223,8 +2257,9 @@ export function OperationsDashboardView({
               ) : null}
               {scope.isOwner && !scope.missingAssignedBranch && onOpenCreateBooking ? (
                 <Button
-                  variant="primary"
+                  variant="secondary"
                   size="sm"
+                  className="ops-action-pill"
                   onClick={() => onOpenCreateBooking(null)}
                   disabled={creatingBooking}
                 >
@@ -2235,8 +2270,9 @@ export function OperationsDashboardView({
               {scope.isBranchManager && !scope.missingAssignedBranch && onOpenCreateBooking ? (
                 <>
                   <Button
-                    variant="gold"
+                    variant="secondary"
                     size="sm"
+                    className="ops-action-pill"
                     onClick={() => onOpenCreateBooking("walk_in")}
                     disabled={creatingBooking}
                   >
@@ -2244,8 +2280,9 @@ export function OperationsDashboardView({
                     New Walk-in
                   </Button>
                   <Button
-                    variant="primary"
+                    variant="secondary"
                     size="sm"
+                    className="ops-action-pill"
                     onClick={() => onOpenCreateBooking("offline")}
                     disabled={creatingBooking}
                   >
@@ -2258,6 +2295,7 @@ export function OperationsDashboardView({
                 <Button
                   variant="secondary"
                   size="sm"
+                  className="ops-action-pill"
                   onClick={() => {
                     setQuickOfferSuccess(null);
                     setQuickOfferModalOpen(true);
@@ -2271,8 +2309,9 @@ export function OperationsDashboardView({
               !scope.missingAssignedBranch &&
               onExportCustomersExcel ? (
                 <Button
-                  variant="gold"
+                  variant="secondary"
                   size="sm"
+                  className="ops-action-pill"
                   onClick={onExportCustomersExcel}
                   disabled={scope.missingAssignedBranch || exportingCustomers}
                 >
@@ -2283,27 +2322,54 @@ export function OperationsDashboardView({
               <Button
                 variant="secondary"
                 size="sm"
+                className="ops-action-pill"
                 onClick={onRefreshDashboard}
                 disabled={scope.missingAssignedBranch || refreshingAny}
               >
                 <RefreshCw size={15} aria-hidden="true" />
                 {refreshingAny ? "Refreshing..." : "Refresh Dashboard"}
               </Button>
+            </div>
+            <div className="ops-quick-nav-pills" role="navigation" aria-label="Operations quick links">
               {scope.isOwner ? (
                 <>
-                  <ButtonLink to="/manage/rooms" variant="secondary" size="sm">
-                    Manage Rooms
+                  <ButtonLink
+                    to="/manage/rooms"
+                    variant="secondary"
+                    size="sm"
+                    className="ops-quick-nav-pill"
+                  >
+                    <BedDouble size={15} aria-hidden="true" />
+                    <span>Manage Rooms</span>
                   </ButtonLink>
-                  <ButtonLink to="/manage/finance" variant="secondary" size="sm">
-                    Finance
+                  <ButtonLink
+                    to="/manage/finance"
+                    variant="secondary"
+                    size="sm"
+                    className="ops-quick-nav-pill"
+                  >
+                    <Wallet size={15} aria-hidden="true" />
+                    <span>Finance</span>
                   </ButtonLink>
-                  <ButtonLink to="/manage/team" variant="secondary" size="sm">
-                    Staff &amp; Payroll
+                  <ButtonLink
+                    to="/manage/team"
+                    variant="secondary"
+                    size="sm"
+                    className="ops-quick-nav-pill"
+                  >
+                    <Users size={15} aria-hidden="true" />
+                    <span>Staff &amp; Payroll</span>
                   </ButtonLink>
                 </>
               ) : (
-                <ButtonLink to="/manage/rooms" variant="secondary" size="sm">
-                  Room Availability
+                <ButtonLink
+                  to="/manage/rooms"
+                  variant="secondary"
+                  size="sm"
+                  className="ops-quick-nav-pill"
+                >
+                  <BedDouble size={15} aria-hidden="true" />
+                  <span>Room Availability</span>
                 </ButtonLink>
               )}
             </div>
@@ -2458,12 +2524,13 @@ export function OperationsDashboardView({
                         <strong>{selectedBranch ? selectedBranch.name : "all branches"}</strong>.
                       </span>
                     </div>
-                    <div className="ops-inline-badges" style={{ flexWrap: "wrap" }}>
+                    <div className="ops-inline-badges ops-action-pills" style={{ flexWrap: "wrap" }}>
                       {onOpenCreateBooking ? (
                         <>
                           <Button
-                            variant="gold"
+                            variant="secondary"
                             size="sm"
+                            className="ops-action-pill"
                             onClick={() => onOpenCreateBooking("walk_in")}
                             disabled={creatingBooking}
                           >
@@ -2471,8 +2538,9 @@ export function OperationsDashboardView({
                             New Walk-in
                           </Button>
                           <Button
-                            variant="primary"
+                            variant="secondary"
                             size="sm"
+                            className="ops-action-pill"
                             onClick={() => onOpenCreateBooking("offline")}
                             disabled={creatingBooking}
                           >
@@ -2484,30 +2552,50 @@ export function OperationsDashboardView({
                       {onNavigateSection ? (
                         <>
                           <Button
-                            variant={ownerFocusedSection === "checkin-checkout" ? "secondary" : "ghost"}
+                            variant={ownerFocusedSection === "bookings" ? "primary" : "secondary"}
                             size="sm"
+                            className="ops-action-pill"
+                            onClick={() => onNavigateSection("bookings")}
+                          >
+                            Bookings
+                          </Button>
+                          <Button
+                            variant={ownerFocusedSection === "checkin-checkout" ? "primary" : "secondary"}
+                            size="sm"
+                            className="ops-action-pill"
                             onClick={() => onNavigateSection("checkin-checkout")}
                           >
                             Check-in / Out
                           </Button>
                           <Button
-                            variant={ownerFocusedSection === "payments" ? "secondary" : "ghost"}
+                            variant={ownerFocusedSection === "payments" ? "primary" : "secondary"}
                             size="sm"
+                            className="ops-action-pill"
                             onClick={() => onNavigateSection("payments")}
                           >
                             Payments
                           </Button>
                           <Button
-                            variant={ownerFocusedSection === "customers" ? "secondary" : "ghost"}
+                            variant={ownerFocusedSection === "customers" ? "primary" : "secondary"}
                             size="sm"
+                            className="ops-action-pill"
                             onClick={() => onNavigateSection("customers")}
                           >
                             Customers
                           </Button>
+                          <Button
+                            variant={ownerFocusedSection === "feedback" ? "primary" : "secondary"}
+                            size="sm"
+                            className="ops-action-pill"
+                            onClick={() => onNavigateSection("feedback")}
+                          >
+                            Feedback
+                          </Button>
                           {ownerFocusedSection ? (
                             <Button
-                              variant="ghost"
+                              variant="secondary"
                               size="sm"
+                              className="ops-action-pill"
                               onClick={() => onNavigateSection("dashboard")}
                             >
                               Back to Overview
@@ -2694,17 +2782,13 @@ export function OperationsDashboardView({
                 ) : null}
 
                 {/* Operational Queues (Arrivals, Departures, Pending, No-Show) */}
-                {ownerFocusedSection !== "new-booking" &&
-                ownerFocusedSection !== "customers" &&
-                ownerFocusedSection !== "bookings" &&
-                ownerFocusedSection !== "walk-in" &&
-                ownerFocusedSection !== "offline" &&
-                ownerFocusedSection !== "payments" &&
+                {ownerFocusedSection === "checkin-checkout" &&
                 onQueueTabChange &&
                 onRetryQueue &&
                 onSelectBooking ? (
                   <OperationalQueuesSection
                     bookings={queueBookings}
+                    serverQueues={serverQueues}
                     activeTab={queueTab}
                     loading={queueLoading}
                     error={queueError}
@@ -2731,7 +2815,11 @@ export function OperationsDashboardView({
                 ) : null}
 
                 {/* Bookings Filters + Table */}
-                {ownerFocusedSection !== "new-booking" && ownerFocusedSection !== "customers" ? (
+                {ownerFocusedSection === "bookings" ||
+                ownerFocusedSection === "walk-in" ||
+                ownerFocusedSection === "offline" ||
+                ownerFocusedSection === "checkin-checkout" ||
+                ownerFocusedSection === "payments" ? (
                   <>
                 <BookingOverviewFilters
                   value={filters}
@@ -2823,6 +2911,7 @@ export function OperationsDashboardView({
                     {onQueueTabChange && onRetryQueue && onSelectBooking ? (
                       <OperationalQueuesSection
                         bookings={queueBookings}
+                        serverQueues={serverQueues}
                         activeTab={queueTab}
                         loading={queueLoading}
                         error={queueError}
@@ -2993,6 +3082,7 @@ export function OperationsDashboardView({
                     {onQueueTabChange && onRetryQueue && onSelectBooking ? (
                       <OperationalQueuesSection
                         bookings={queueBookings}
+                        serverQueues={serverQueues}
                         activeTab={queueTab}
                         loading={queueLoading}
                         error={queueError}
@@ -3174,7 +3264,10 @@ export function OperationsDashboardView({
           </div>
         )}
 
-        {scope.isOwner && !scope.missingAssignedBranch && onRefreshOwnerFeedback ? (
+        {scope.isOwner &&
+        !scope.missingAssignedBranch &&
+        onRefreshOwnerFeedback &&
+        ownerFocusedSection === "feedback" ? (
           <div style={{ marginTop: "var(--space-5)" }}>
             <OwnerFeedbackSection
               feedback={ownerFeedbackData?.feedback ?? []}
@@ -3437,42 +3530,85 @@ export function OperationsPage() {
     [canLoadDashboard, scope.effectiveBranchId, todayRange.from, todayRange.to]
   );
 
-  // 5. Server booking counts (using pagination.total with limit: 1)
-  const bookingCountsState = useTrackedAsyncData<OperationsBookingCounts | null>(
+  // 5 & 6 & 8. Consolidated operations summary (KPIs + filtered queues + grouped owner branch metrics)
+  const activeBranches = branchesState.data ?? EMPTY_BRANCHES;
+  const operationsSummaryState = useTrackedAsyncData<OperationsSummaryResponse | null>(
     (signal) =>
       canLoadDashboard
-        ? fetchOperationsBookingCounts({
-            branchId: scope.effectiveBranchId,
-            todayRange,
-            includeTodayCheckIns: scope.isBranchManager,
-            signal,
-          })
+        ? fetchOperationsSummary(
+            {
+              branch_id: scope.effectiveBranchId,
+              date: todayRange.from,
+              queue_limit: 50,
+              include_branch_metrics: scope.isOwner,
+            },
+            signal
+          )
         : Promise.resolve(null),
     [
       canLoadDashboard,
       scope.effectiveBranchId,
-      scope.isBranchManager,
+      scope.isOwner,
       todayRange.from,
-      todayRange.to,
-    ],
-    (data) => data?.error ?? null
+    ]
   );
 
-  // 6. Owner per-branch comparison payment/booking metrics
-  const activeBranches = branchesState.data ?? EMPTY_BRANCHES;
-  const branchMetricsState = useTrackedAsyncData<Record<number, BranchOperationalMetricsInput>>(
-    (signal) => {
-      if (!canLoadDashboard || !scope.isOwner || activeBranches.length === 0) {
-        return Promise.resolve({});
+  const bookingCountsState = useMemo<AsyncState<OperationsBookingCounts | null>>(() => {
+    const kpis = operationsSummaryState.data?.kpis;
+    return {
+      data: kpis
+        ? {
+            checkedInStaysCount: kpis.checked_in,
+            todayCheckInsCount: scope.isBranchManager
+              ? kpis.pending_today + kpis.confirmed_today
+              : null,
+            error: null,
+          }
+        : null,
+      loading: operationsSummaryState.loading,
+      error: operationsSummaryState.error,
+      reload: operationsSummaryState.reload,
+    };
+  }, [
+    operationsSummaryState.data,
+    operationsSummaryState.loading,
+    operationsSummaryState.error,
+    operationsSummaryState.reload,
+    scope.isBranchManager,
+  ]);
+
+  const branchMetricsState = useMemo<AsyncState<Record<number, BranchOperationalMetricsInput>>>(() => {
+    const raw = operationsSummaryState.data?.branch_metrics;
+    const byId: Record<number, BranchOperationalMetricsInput> = {};
+    if (raw) {
+      for (const entry of Object.values(raw)) {
+        byId[entry.branch_id] = {
+          paymentSummary: entry.payment_summary,
+          bookingsResponse: {
+            pagination: {
+              page: 1,
+              limit: 1,
+              total: entry.total_bookings,
+              total_pages: entry.total_bookings > 0 ? 1 : 0,
+              has_next: false,
+              has_prev: false,
+            },
+          },
+        };
       }
-      return fetchOwnerBranchMetrics({
-        branches: activeBranches,
-        todayRange,
-        signal,
-      });
-    },
-    [canLoadDashboard, scope.isOwner, activeBranches, todayRange.from, todayRange.to]
-  );
+    }
+    return {
+      data: byId,
+      loading: operationsSummaryState.loading,
+      error: operationsSummaryState.error,
+      reload: operationsSummaryState.reload,
+    };
+  }, [
+    operationsSummaryState.data,
+    operationsSummaryState.loading,
+    operationsSummaryState.error,
+    operationsSummaryState.reload,
+  ]);
 
   // 7. Paginated booking overview
   const dateRangeValidation = useMemo(
@@ -3512,21 +3648,71 @@ export function OperationsPage() {
     [canLoadDashboard, bookingsQueryFilters]
   );
 
-  // 8. Operational queue snapshot (active-window bookings up to 100 in current scope)
-  const queueBookingsState = useTrackedAsyncData<BookingsListResponse | null>(
-    (signal) =>
-      canLoadDashboard
-        ? fetchBookings(
-            {
-              branch_id: scope.effectiveBranchId,
-              limit: 100,
-              page: 1,
-            },
-            signal
-          )
-        : Promise.resolve(null),
-    [canLoadDashboard, scope.effectiveBranchId]
-  );
+  const serverQueues = useMemo(() => {
+    const summary = operationsSummaryState.data;
+    if (!summary) {
+      return null;
+    }
+    const mapItem = (item: OperationsSummaryResponse["queues"]["arrivals"][number]) => ({
+      booking: item.booking,
+      isTodayArrival: item.is_today_arrival,
+      isOverdueDeparture: item.is_overdue_departure,
+      isEligibleNoShow: item.is_eligible_no_show,
+    });
+    return {
+      dateKey: summary.date,
+      counts: summary.queue_counts,
+      arrivals: summary.queues.arrivals.map(mapItem),
+      departures: summary.queues.departures.map(mapItem),
+      pending: summary.queues.pending.map(mapItem),
+      noShow: summary.queues.no_show.map(mapItem),
+    };
+  }, [operationsSummaryState.data]);
+
+  const queueBookingsState = useMemo<AsyncState<BookingsListResponse | null>>(() => {
+    const summary = operationsSummaryState.data;
+    if (!summary) {
+      return {
+        data: null,
+        loading: operationsSummaryState.loading,
+        error: operationsSummaryState.error,
+        reload: operationsSummaryState.reload,
+      };
+    }
+    const byId = new Map<number, StaffBooking>();
+    for (const bucket of [
+      summary.queues.arrivals,
+      summary.queues.departures,
+      summary.queues.pending,
+      summary.queues.no_show,
+    ]) {
+      for (const item of bucket) {
+        byId.set(item.booking.id, item.booking);
+      }
+    }
+    const list = Array.from(byId.values());
+    return {
+      data: {
+        bookings: list,
+        pagination: {
+          page: 1,
+          limit: list.length || 1,
+          total: list.length,
+          total_pages: list.length > 0 ? 1 : 0,
+          has_next: false,
+          has_prev: false,
+        },
+      },
+      loading: operationsSummaryState.loading,
+      error: operationsSummaryState.error,
+      reload: operationsSummaryState.reload,
+    };
+  }, [
+    operationsSummaryState.data,
+    operationsSummaryState.loading,
+    operationsSummaryState.error,
+    operationsSummaryState.reload,
+  ]);
 
   // 9. Manager notifications (unread count + feed when open)
   const unreadNotificationsState = useAsyncData(
@@ -4029,12 +4215,8 @@ export function OperationsPage() {
         promise: bookingsState.reloadAsync(),
       },
       {
-        label: "Unable to refresh operational queues",
-        promise: queueBookingsState.reloadAsync(),
-      },
-      {
-        label: "Unable to refresh operational booking counts",
-        promise: bookingCountsState.reloadAsync(),
+        label: "Unable to refresh operations summary",
+        promise: operationsSummaryState.reloadAsync(),
       },
     ];
     if (scope.isOwner) {
@@ -4055,12 +4237,6 @@ export function OperationsPage() {
         promise: reloadBookingPaymentsAsync(),
       });
     }
-    if (scope.isOwner) {
-      tasks.push({
-        label: "Unable to refresh branch comparison metrics",
-        promise: branchMetricsState.reloadAsync(),
-      });
-    }
     unreadNotificationsState.reload();
     if (notificationsOpen) {
       notificationsState.reload();
@@ -4069,15 +4245,13 @@ export function OperationsPage() {
     await awaitTrackedReloadTasks(tasks);
   }, [
     bookingsState.reloadAsync,
-    queueBookingsState.reloadAsync,
-    bookingCountsState.reloadAsync,
+    operationsSummaryState.reloadAsync,
     scope.isOwner,
     allRoomsState.reloadAsync,
     needsScopedRoomsFetch,
     scopedRoomsState.reloadAsync,
     resolvedSelectedBooking,
     reloadBookingPaymentsAsync,
-    branchMetricsState.reloadAsync,
     unreadNotificationsState.reload,
     notificationsOpen,
     notificationsState.reload,
@@ -4647,15 +4821,13 @@ export function OperationsPage() {
     if (scope.isOwner) {
       branchesState.reload();
       allRoomsState.reload();
-      branchMetricsState.reload();
     }
     if (needsScopedRoomsFetch) {
       scopedRoomsState.reload();
     }
     paymentSummaryState.reload();
-    bookingCountsState.reload();
+    operationsSummaryState.reload();
     bookingsState.reload();
-    queueBookingsState.reload();
     unreadNotificationsState.reload();
     if (notificationsOpen) {
       notificationsState.reload();
@@ -4670,12 +4842,10 @@ export function OperationsPage() {
     needsScopedRoomsFetch,
     branchesState,
     allRoomsState,
-    branchMetricsState,
     scopedRoomsState,
     paymentSummaryState,
-    bookingCountsState,
+    operationsSummaryState,
     bookingsState,
-    queueBookingsState,
     unreadNotificationsState,
     notificationsOpen,
     notificationsState,
@@ -4942,6 +5112,7 @@ export function OperationsPage() {
       onCloseInspectModal={handleCloseInspectModal}
       onJumpToLifecycleFromInspect={handleJumpToLifecycleFromInspect}
       queueBookings={queueBookingsState.data?.bookings ?? []}
+      serverQueues={serverQueues}
       queueTab={queueTab}
       queueLoading={queueBookingsState.loading}
       queueError={queueBookingsState.error}

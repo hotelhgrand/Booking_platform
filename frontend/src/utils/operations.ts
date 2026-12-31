@@ -3418,6 +3418,9 @@ export function isAvailableRoomPricedForBookingType(
   if (!room || typeof room !== "object") {
     return false;
   }
+  if (room.pricing_error || room.pricing_error_code) {
+    return false;
+  }
   const effectiveRate =
     bookingType === "hourly" ? room.effective_hourly_rate : room.effective_full_day_rate;
   if (typeof effectiveRate === "number" && Number.isFinite(effectiveRate) && effectiveRate >= 0) {

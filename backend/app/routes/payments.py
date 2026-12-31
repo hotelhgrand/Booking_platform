@@ -477,7 +477,16 @@ def payment_summary():
     if range_err is not None:
         return range_err
 
-    stmt = db.select(Payment)
+    stmt = db.select(
+        Payment.status,
+        Payment.payment_method,
+        Payment.post_cancellation,
+        Payment.requires_investigation,
+        Payment.investigation_status,
+        db.func.count(Payment.id).label("cnt"),
+        db.func.coalesce(db.func.sum(Payment.amount), 0).label("sum_amount"),
+        db.func.coalesce(db.func.sum(Payment.refunded_amount), 0).label("sum_refunded"),
+    )
     scoped_branch_id = None
     if current_user.role == "branch_manager":
         scoped_branch_id = current_user.branch_id
@@ -494,7 +503,14 @@ def payment_summary():
         else:
             stmt = stmt.where(Payment.created_at <= end_dt)
 
-    payments = db.session.execute(stmt).scalars().all()
+    stmt = stmt.group_by(
+        Payment.status,
+        Payment.payment_method,
+        Payment.post_cancellation,
+        Payment.requires_investigation,
+        Payment.investigation_status,
+    )
+    rows = db.session.execute(stmt).all()
 
     gross_collected = ZERO_MONEY
     total_refunded = ZERO_MONEY
@@ -503,30 +519,30 @@ def payment_summary():
     counts_by_status = {status: 0 for status in PAYMENT_STATUSES}
     counts_by_method = {method: 0 for method in PAYMENT_METHODS}
 
-    for payment in payments:
-        is_post_cancellation = bool(getattr(payment, "post_cancellation", False))
-        if is_post_cancellation:
+    for row in rows:
+        cnt = int(row.cnt or 0)
+        sum_amount = _to_decimal(row.sum_amount).quantize(CENT)
+        sum_refunded = _to_decimal(row.sum_refunded).quantize(CENT)
+        if bool(row.post_cancellation):
             if (
-                bool(getattr(payment, "requires_investigation", False))
-                and getattr(payment, "investigation_status", None) == "late_payment_review"
+                bool(row.requires_investigation)
+                and row.investigation_status == "late_payment_review"
             ):
-                late_payment_review_count += 1
-                unapplied = (
-                    _to_decimal(payment.amount) - _to_decimal(payment.refunded_amount)
-                ).quantize(CENT)
+                late_payment_review_count += cnt
+                unapplied = (sum_amount - sum_refunded).quantize(CENT)
                 if unapplied > ZERO_MONEY:
                     late_payment_unapplied_amount = (
                         late_payment_unapplied_amount + unapplied
                     ).quantize(CENT)
             continue
 
-        if payment.status in counts_by_status:
-            counts_by_status[payment.status] += 1
-        if payment.payment_method in counts_by_method:
-            counts_by_method[payment.payment_method] += 1
-        if payment.status in SUCCESSFUL_PAYMENT_STATUSES:
-            gross_collected = (gross_collected + _to_decimal(payment.amount)).quantize(CENT)
-            total_refunded = (total_refunded + _to_decimal(payment.refunded_amount)).quantize(CENT)
+        if row.status in counts_by_status:
+            counts_by_status[row.status] += cnt
+        if row.payment_method in counts_by_method:
+            counts_by_method[row.payment_method] += cnt
+        if row.status in SUCCESSFUL_PAYMENT_STATUSES:
+            gross_collected = (gross_collected + sum_amount).quantize(CENT)
+            total_refunded = (total_refunded + sum_refunded).quantize(CENT)
 
     net_collected = (gross_collected - total_refunded).quantize(CENT)
 

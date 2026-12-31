@@ -1638,3 +1638,61 @@ test("Issue 1 regression: GuestPaymentPage shows loading during initial verifica
   );
   assert.equal(abortedCalls, 1);
 });
+
+test("Payment processing loading animations render clearly across order creation, verification, polling, and status checks", () => {
+  // 1) Creating order displays inline banner animation and spinning button without blocking popup
+  const creatingHtml = renderPaymentView({ localPhase: "creating_order" });
+  assert.match(creatingHtml, /payment-processing-banner/);
+  assert.match(creatingHtml, /payment-processing-ring/);
+  assert.match(creatingHtml, /payment-processing-bar/);
+  assert.match(creatingHtml, /Preparing Secure Razorpay Checkout\.\.\./);
+  assert.match(creatingHtml, /btn-spinner/);
+  assert.equal(creatingHtml.includes("payment-processing-overlay"), false);
+
+  // 2) Active checkout modal renders inline active notice without covering Razorpay modal
+  const checkoutOpenHtml = renderPaymentView({ localPhase: "checkout_open" });
+  assert.match(checkoutOpenHtml, /payment-processing-banner/);
+  assert.match(checkoutOpenHtml, /Razorpay Checkout Active/);
+  assert.equal(checkoutOpenHtml.includes("payment-processing-overlay"), false);
+
+  // 3) Verifying payment renders full-focus animated processing overlay and progress steps
+  const verifyingHtml = renderPaymentView({
+    localPhase: "verifying",
+    actionNotice: "Payment submitted. Verifying capture with HotelHGrand server...",
+  });
+  assert.match(verifyingHtml, /payment-processing-overlay/);
+  assert.match(verifyingHtml, /payment-loader-orbit/);
+  assert.match(verifyingHtml, /Processing Payment\.\.\./);
+  assert.match(verifyingHtml, /aria-busy="true"/);
+  assert.match(verifyingHtml, /Verifying payment with HotelHGrand/);
+  assert.match(verifyingHtml, /HGR-PAY77/);
+  assert.match(verifyingHtml, /1,200\.5/);
+
+  // 4) Polling capture confirmation keeps the processing overlay active with capture messaging
+  const pollingHtml = renderPaymentView({
+    localPhase: "polling",
+    verificationUnresolved: true,
+    actionNotice: "Awaiting final capture confirmation from Razorpay. Do not initiate a second payment...",
+  });
+  assert.match(pollingHtml, /payment-processing-overlay/);
+  assert.match(pollingHtml, /Confirming Payment Capture\.\.\./);
+  assert.match(pollingHtml, /Waiting for Razorpay capture confirmation/);
+
+  // 5) Manual Check Payment Status shows inline animated banner and spinning status button
+  const checkingHtml = renderPaymentView({
+    checkingStatus: true,
+    paymentStatus: buildPaymentStatus({
+      latest_attempt: buildAttempt({ attempt_status: "pending" }),
+    }),
+  });
+  assert.match(checkingHtml, /payment-processing-banner/);
+  assert.match(checkingHtml, /Checking Payment Status\.\.\./);
+  assert.match(checkingHtml, /Checking Status\.\.\./);
+  assert.match(checkingHtml, /btn-spinner/);
+  assert.equal(checkingHtml.includes("payment-processing-overlay"), false);
+
+  // 6) Idle unpaid and verified paid views never show processing overlay or processing banner
+  const unpaidHtml = renderPaymentView();
+  assert.equal(unpaidHtml.includes("payment-processing-overlay"), false);
+  assert.equal(unpaidHtml.includes("payment-processing-banner"), false);
+});

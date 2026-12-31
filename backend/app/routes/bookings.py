@@ -4,9 +4,9 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from flask import Blueprint, current_app, jsonify, request
-from sqlalchemy import or_
+from sqlalchemy import case, func, or_
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import joinedload, selectinload
 
 from app.auth.decorators import (
     authenticated_required,
@@ -18,12 +18,14 @@ from app.extensions import db
 from app.models import (
     BOOKING_STATUSES,
     CANCELLATION_INITIATORS,
+    Branch,
     Booking,
     Payment,
     Room,
     User,
 )
 from app.models.base import ensure_utc, utcnow
+from app.models.payment import PAYMENT_METHODS, PAYMENT_STATUSES
 from app.routes.helpers import (
     INT32_MAX,
     build_user_phone_search_clauses,
@@ -40,6 +42,7 @@ from app.routes.helpers import (
 )
 from app.services.availability import (
     BLOCKING_BOOKING_STATUSES,
+    SUCCESSFUL_PAYMENT_STATUSES,
     SUPPORTED_CURRENCY,
     ZERO_MONEY,
     _format_ist_timestamp_label,
@@ -71,7 +74,6 @@ from app.services.booking_service import (
     resolve_booking_cancellation_audit,
     resolve_booking_no_show_audit,
     resolve_or_create_guest_customer,
-    sweep_expired_unpaid_bookings_safely,
     validate_guest_contact,
     validate_idempotency_key_header,
     validate_special_requests as _validate_special_requests,
@@ -777,11 +779,11 @@ def _query_bookings_for_user(
     stmt = (
         db.select(Booking)
         .options(
-            selectinload(Booking.branch),
-            selectinload(Booking.room).selectinload(Room.category),
-            selectinload(Booking.customer),
-            selectinload(Booking.cancelled_by_user),
-            selectinload(Booking.no_show_marked_by_user),
+            joinedload(Booking.branch),
+            joinedload(Booking.room).joinedload(Room.category),
+            joinedload(Booking.customer),
+            joinedload(Booking.cancelled_by_user),
+            joinedload(Booking.no_show_marked_by_user),
             selectinload(Booking.payments),
         )
         .order_by(Booking.check_in_at.desc(), Booking.id.desc())
@@ -980,8 +982,6 @@ def _query_bookings_for_user(
 def list_bookings():
     """List bookings scoped by caller role and optional filters."""
     current_user = get_current_user()
-    if current_user.role in ("owner", "branch_manager"):
-        sweep_expired_unpaid_bookings_safely()
     bookings, pagination, err = _query_bookings_for_user(current_user)
     if err is not None:
         return err
@@ -996,6 +996,413 @@ def list_bookings():
     )
 
 
+def _resolve_ist_day_boundaries(raw_date: str | None) -> tuple[str | None, datetime | None, datetime | None, tuple | None]:
+    """Return (date_key, day_start_utc, day_end_utc, error) in Asia/Kolkata property timezone."""
+    ist_tz = timezone(timedelta(hours=5, minutes=30))
+    if raw_date is not None and raw_date.strip() != "":
+        date_key = raw_date.strip()
+        try:
+            parsed = datetime.strptime(date_key, "%Y-%m-%d").date()
+        except ValueError:
+            return None, None, None, json_error(
+                "validation_error",
+                "date must be a valid YYYY-MM-DD calendar date.",
+                400,
+            )
+    else:
+        parsed = utcnow().astimezone(ist_tz).date()
+        date_key = parsed.isoformat()
+
+    day_start_ist = datetime(parsed.year, parsed.month, parsed.day, 0, 0, 0, tzinfo=ist_tz)
+    day_end_ist = day_start_ist + timedelta(days=1)
+    return date_key, day_start_ist.astimezone(timezone.utc), day_end_ist.astimezone(timezone.utc), None
+
+
+def _build_zero_branch_payment_summary(branch_id: int, date_key: str) -> dict:
+    return {
+        "currency": SUPPORTED_CURRENCY,
+        "branch_id": branch_id,
+        "filters": {"start_date": date_key, "end_date": date_key},
+        "total_payments": 0,
+        "gross_collected_amount": 0.0,
+        "total_refunded_amount": 0.0,
+        "net_collected_amount": 0.0,
+        "late_payment_review_count": 0,
+        "late_payment_unapplied_amount": 0.0,
+        "counts_by_status": {s: 0 for s in PAYMENT_STATUSES},
+        "counts_by_method": {m: 0 for m in PAYMENT_METHODS},
+    }
+
+
+@bookings_bp.route("/operations-summary", methods=["GET"])
+@roles_required("owner", "branch_manager")
+def get_operations_summary():
+    """Return consolidated KPIs, filtered operational queues, and optional branch metrics.
+
+    Eliminates N+1 per-branch HTTP fan-out, limit=1 booking count probes, and unfiltered
+    limit=100 queue scans while strictly enforcing owner/branch_manager isolation.
+    """
+    current_user = get_current_user()
+    limit_err = enforce_operations_read_rate_limit("operations_summary", user_id=current_user.id)
+    if limit_err is not None:
+        return limit_err
+
+    raw_branch_id = request.args.get("branch_id")
+    branch, b_err = resolve_authorized_branch(
+        raw_branch_id,
+        current_user,
+        required_for_owner=False,
+        allow_inactive_for_owner=True,
+    )
+    if b_err is not None:
+        return b_err
+
+    date_key, day_start_utc, day_end_utc, date_err = _resolve_ist_day_boundaries(
+        request.args.get("date")
+    )
+    if date_err is not None:
+        return date_err
+
+    queue_limit, ql_err = parse_int(
+        request.args.get("queue_limit"),
+        "queue_limit",
+        required=False,
+        minimum=1,
+        maximum=100,
+    )
+    if ql_err is not None:
+        return ql_err
+    queue_limit = queue_limit if queue_limit is not None else 50
+
+    raw_include_bm = request.args.get("include_branch_metrics")
+    if raw_include_bm is None or raw_include_bm.strip() == "":
+        include_branch_metrics = current_user.role == "owner" and branch is None
+    else:
+        parsed_ibm, ibm_err = parse_bool(raw_include_bm, "include_branch_metrics")
+        if ibm_err is not None:
+            return ibm_err
+        include_branch_metrics = bool(parsed_ibm) and current_user.role == "owner"
+
+    scoped_branch_id = branch.id if branch is not None else None
+    now_utc = utcnow()
+
+    # 1. Single conditional-aggregate query for KPI cards and queue badge counts
+    kpi_stmt = db.select(
+        func.count(case((Booking.status == "checked_in", 1))).label("checked_in"),
+        func.count(
+            case(
+                (
+                    (Booking.status == "pending")
+                    & (Booking.check_in_at >= day_start_utc)
+                    & (Booking.check_in_at < day_end_utc),
+                    1,
+                )
+            )
+        ).label("pending_today"),
+        func.count(
+            case(
+                (
+                    (Booking.status == "confirmed")
+                    & (Booking.check_in_at >= day_start_utc)
+                    & (Booking.check_in_at < day_end_utc),
+                    1,
+                )
+            )
+        ).label("confirmed_today"),
+        func.count(
+            case(
+                (
+                    Booking.status.in_(("confirmed", "pending"))
+                    & (Booking.check_in_at >= day_start_utc)
+                    & (Booking.check_in_at < day_end_utc),
+                    1,
+                )
+            )
+        ).label("arrivals_today"),
+        func.count(
+            case(
+                (
+                    Booking.status.in_(("confirmed", "pending"))
+                    & (Booking.check_in_at >= day_start_utc),
+                    1,
+                )
+            )
+        ).label("arrivals_total"),
+        func.count(
+            case(
+                (
+                    (Booking.status == "checked_in")
+                    & (Booking.check_out_at < day_end_utc),
+                    1,
+                )
+            )
+        ).label("departures_total"),
+        func.count(case((Booking.status == "pending", 1))).label("pending_total"),
+        func.count(
+            case(
+                (
+                    (Booking.status == "no_show")
+                    | ((Booking.status == "confirmed") & (Booking.check_in_at < now_utc)),
+                    1,
+                )
+            )
+        ).label("no_show_total"),
+    )
+    if scoped_branch_id is not None:
+        kpi_stmt = kpi_stmt.where(Booking.branch_id == scoped_branch_id)
+    kpi_row = db.session.execute(kpi_stmt).one()
+
+    kpis = {
+        "checked_in": int(kpi_row.checked_in or 0),
+        "pending_today": int(kpi_row.pending_today or 0),
+        "confirmed_today": int(kpi_row.confirmed_today or 0),
+        "arrivals_today": int(kpi_row.arrivals_today or 0),
+        "departures_today": int(kpi_row.departures_total or 0),
+    }
+    queue_counts = {
+        "arrivals": int(kpi_row.arrivals_total or 0),
+        "departures": int(kpi_row.departures_total or 0),
+        "pending": int(kpi_row.pending_total or 0),
+        "no_show": int(kpi_row.no_show_total or 0),
+    }
+
+    # 2. Targeted bounded ID lookups per queue (accurate even when >100 bookings exist)
+    def _apply_scope(stmt):
+        return stmt.where(Booking.branch_id == scoped_branch_id) if scoped_branch_id is not None else stmt
+
+    arrival_ids = list(
+        db.session.execute(
+            _apply_scope(
+                db.select(Booking.id).where(
+                    Booking.status.in_(("confirmed", "pending")),
+                    Booking.check_in_at >= day_start_utc,
+                )
+            )
+            .order_by(Booking.check_in_at.asc(), Booking.id.asc())
+            .limit(queue_limit)
+        )
+        .scalars()
+        .all()
+    )
+    departure_ids = list(
+        db.session.execute(
+            _apply_scope(
+                db.select(Booking.id).where(
+                    Booking.status == "checked_in",
+                    Booking.check_out_at < day_end_utc,
+                )
+            )
+            .order_by(Booking.check_out_at.asc(), Booking.id.asc())
+            .limit(queue_limit)
+        )
+        .scalars()
+        .all()
+    )
+    pending_ids = list(
+        db.session.execute(
+            _apply_scope(db.select(Booking.id).where(Booking.status == "pending"))
+            .order_by(Booking.check_in_at.asc(), Booking.id.asc())
+            .limit(queue_limit)
+        )
+        .scalars()
+        .all()
+    )
+    no_show_ids = list(
+        db.session.execute(
+            _apply_scope(
+                db.select(Booking.id).where(
+                    or_(
+                        Booking.status == "no_show",
+                        (Booking.status == "confirmed") & (Booking.check_in_at < now_utc),
+                    )
+                )
+            )
+            .order_by(
+                case((Booking.status == "confirmed", 0), else_=1).asc(),
+                Booking.check_in_at.desc(),
+                Booking.id.desc(),
+            )
+            .limit(queue_limit)
+        )
+        .scalars()
+        .all()
+    )
+
+    unique_ids = list(dict.fromkeys([*arrival_ids, *departure_ids, *pending_ids, *no_show_ids]))
+    serialized_by_id: dict[int, dict] = {}
+    meta_by_id: dict[int, tuple[datetime | None, datetime | None, str]] = {}
+    if unique_ids:
+        queue_bookings = (
+            db.session.execute(
+                db.select(Booking)
+                .options(
+                    joinedload(Booking.branch),
+                    joinedload(Booking.room).joinedload(Room.category),
+                    joinedload(Booking.customer),
+                    selectinload(Booking.payments),
+                )
+                .where(Booking.id.in_(unique_ids))
+            )
+            .scalars()
+            .all()
+        )
+        for b in queue_bookings:
+            serialized_by_id[b.id] = serialize_booking(b)
+            meta_by_id[b.id] = (
+                ensure_utc(b.check_in_at) if b.check_in_at is not None else None,
+                ensure_utc(b.check_out_at) if b.check_out_at is not None else None,
+                b.status,
+            )
+
+    def _build_queue_items(ids: list[int], kind: str) -> list[dict]:
+        items: list[dict] = []
+        for bid in ids:
+            payload = serialized_by_id.get(bid)
+            if payload is None:
+                continue
+            ci_utc, co_utc, b_status = meta_by_id[bid]
+            is_today_arrival = (
+                kind in ("arrivals", "pending")
+                and ci_utc is not None
+                and day_start_utc <= ci_utc < day_end_utc
+            )
+            is_overdue_departure = (
+                kind == "departures"
+                and b_status == "checked_in"
+                and co_utc is not None
+                and co_utc < now_utc
+            )
+            is_eligible_no_show = (
+                kind == "no_show"
+                and b_status == "confirmed"
+                and ci_utc is not None
+                and ci_utc < now_utc
+            )
+            items.append(
+                {
+                    "booking": payload,
+                    "is_today_arrival": is_today_arrival,
+                    "is_overdue_departure": is_overdue_departure,
+                    "is_eligible_no_show": is_eligible_no_show,
+                }
+            )
+        return items
+
+    queues = {
+        "arrivals": _build_queue_items(arrival_ids, "arrivals"),
+        "departures": _build_queue_items(departure_ids, "departures"),
+        "pending": _build_queue_items(pending_ids, "pending"),
+        "no_show": _build_queue_items(no_show_ids, "no_show"),
+    }
+
+    # 3. Constant-query grouped owner branch metrics (zero per-branch HTTP loops)
+    branch_metrics: dict[str, dict] = {}
+    if include_branch_metrics:
+        branch_ids_stmt = db.select(Branch.id).where(Branch.is_active.is_(True))
+        if scoped_branch_id is not None:
+            branch_ids_stmt = db.select(Branch.id).where(Branch.id == scoped_branch_id)
+        target_branch_ids = list(db.session.execute(branch_ids_stmt).scalars().all())
+
+        booking_counts_by_branch: dict[int, int] = {bid: 0 for bid in target_branch_ids}
+        payment_summaries_by_branch: dict[int, dict] = {
+            bid: _build_zero_branch_payment_summary(bid, date_key) for bid in target_branch_ids
+        }
+
+        if target_branch_ids:
+            bk_rows = db.session.execute(
+                db.select(Booking.branch_id, func.count(Booking.id).label("total_bookings"))
+                .where(Booking.branch_id.in_(target_branch_ids))
+                .group_by(Booking.branch_id)
+            ).all()
+            for row in bk_rows:
+                booking_counts_by_branch[int(row.branch_id)] = int(row.total_bookings or 0)
+
+            pay_rows = db.session.execute(
+                db.select(
+                    Payment.branch_id,
+                    Payment.status,
+                    Payment.payment_method,
+                    Payment.post_cancellation,
+                    Payment.requires_investigation,
+                    Payment.investigation_status,
+                    func.count(Payment.id).label("cnt"),
+                    func.coalesce(func.sum(Payment.amount), 0).label("sum_amount"),
+                    func.coalesce(func.sum(Payment.refunded_amount), 0).label("sum_refunded"),
+                )
+                .where(
+                    Payment.branch_id.in_(target_branch_ids),
+                    Payment.created_at >= day_start_utc,
+                    Payment.created_at < day_end_utc,
+                )
+                .group_by(
+                    Payment.branch_id,
+                    Payment.status,
+                    Payment.payment_method,
+                    Payment.post_cancellation,
+                    Payment.requires_investigation,
+                    Payment.investigation_status,
+                )
+            ).all()
+
+            for row in pay_rows:
+                bid = int(row.branch_id)
+                summary = payment_summaries_by_branch.get(bid)
+                if summary is None:
+                    continue
+                cnt = int(row.cnt or 0)
+                sum_amt = to_money_decimal(row.sum_amount or 0)
+                sum_ref = to_money_decimal(row.sum_refunded or 0)
+                if bool(row.post_cancellation):
+                    if (
+                        bool(row.requires_investigation)
+                        and row.investigation_status == "late_payment_review"
+                    ):
+                        summary["late_payment_review_count"] += cnt
+                        unapplied = sum_amt - sum_ref
+                        if unapplied > ZERO_MONEY:
+                            summary["late_payment_unapplied_amount"] = float(
+                                to_money_decimal(summary["late_payment_unapplied_amount"]) + unapplied
+                            )
+                    continue
+                if row.status in summary["counts_by_status"]:
+                    summary["counts_by_status"][row.status] += cnt
+                if row.payment_method in summary["counts_by_method"]:
+                    summary["counts_by_method"][row.payment_method] += cnt
+                if row.status in SUCCESSFUL_PAYMENT_STATUSES:
+                    summary["gross_collected_amount"] = float(
+                        to_money_decimal(summary["gross_collected_amount"]) + sum_amt
+                    )
+                    summary["total_refunded_amount"] = float(
+                        to_money_decimal(summary["total_refunded_amount"]) + sum_ref
+                    )
+
+            for bid, summary in payment_summaries_by_branch.items():
+                summary["total_payments"] = sum(summary["counts_by_status"].values())
+                gross = to_money_decimal(summary["gross_collected_amount"])
+                refunded = to_money_decimal(summary["total_refunded_amount"])
+                summary["net_collected_amount"] = float(gross - refunded)
+                branch_metrics[str(bid)] = {
+                    "branch_id": bid,
+                    "total_bookings": booking_counts_by_branch.get(bid, 0),
+                    "payment_summary": summary,
+                }
+
+    resp = jsonify(
+        {
+            "date": date_key,
+            "timezone": "Asia/Kolkata",
+            "branch_id": scoped_branch_id,
+            "queue_limit": queue_limit,
+            "kpis": kpis,
+            "queue_counts": queue_counts,
+            "queues": queues,
+            "branch_metrics": branch_metrics,
+        }
+    )
+    resp.headers["Cache-Control"] = "no-store"
+    return resp, 200
+
+
 @bookings_bp.route("/history", methods=["GET"])
 @authenticated_required
 def list_booking_history():
@@ -1004,8 +1411,6 @@ def list_booking_history():
     limit_err = enforce_operations_read_rate_limit("booking_history", user_id=current_user.id)
     if limit_err is not None:
         return limit_err
-    if current_user.role in ("owner", "branch_manager"):
-        sweep_expired_unpaid_bookings_safely()
     bookings, pagination, err = _query_bookings_for_user(
         current_user,
         allowed_statuses=HISTORY_BOOKING_STATUSES,
@@ -1029,8 +1434,6 @@ def list_booking_history():
 def get_booking(booking_id: int):
     """Fetch a single booking if authorized."""
     current_user = get_current_user()
-    if current_user.role in ("owner", "branch_manager"):
-        sweep_expired_unpaid_bookings_safely()
     booking, err = _load_authorized_booking(booking_id, current_user)
     if err is not None:
         return err

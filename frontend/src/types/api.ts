@@ -844,6 +844,47 @@ export interface BookingsListResponse {
   pagination: PaginationMeta;
 }
 
+export interface OperationsQueueItemPayload {
+  booking: StaffBooking;
+  is_today_arrival: boolean;
+  is_overdue_departure: boolean;
+  is_eligible_no_show: boolean;
+}
+
+export interface OperationsSummaryResponse {
+  date: string;
+  timezone: string;
+  branch_id: number | null;
+  queue_limit: number;
+  kpis: {
+    checked_in: number;
+    pending_today: number;
+    confirmed_today: number;
+    arrivals_today: number;
+    departures_today: number;
+  };
+  queue_counts: {
+    arrivals: number;
+    departures: number;
+    pending: number;
+    no_show: number;
+  };
+  queues: {
+    arrivals: OperationsQueueItemPayload[];
+    departures: OperationsQueueItemPayload[];
+    pending: OperationsQueueItemPayload[];
+    no_show: OperationsQueueItemPayload[];
+  };
+  branch_metrics: Record<
+    string,
+    {
+      branch_id: number;
+      total_bookings: number;
+      payment_summary: PaymentSummaryResponse;
+    }
+  >;
+}
+
 export interface BookingDetailResponse {
   booking: StaffBooking;
 }

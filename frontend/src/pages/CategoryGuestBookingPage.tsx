@@ -919,6 +919,7 @@ export function CategoryGuestBookingPageView({
                       type="button"
                       variant="gold"
                       onClick={onConfirmBooking}
+                      loading={submitting}
                       disabled={
                         submitting ||
                         !pricingValid ||
@@ -926,8 +927,17 @@ export function CategoryGuestBookingPageView({
                         submissionBlockedByMismatch
                       }
                     >
-                      {submitting ? "Preparing Payment..." : "Confirm & Proceed to Payment"}
-                      <CheckCircle2 size={16} aria-hidden="true" />
+                      {submitting ? (
+                        <>
+                          <span className="btn-spinner" aria-hidden="true" />
+                          Preparing Payment...
+                        </>
+                      ) : (
+                        <>
+                          Confirm &amp; Proceed to Payment
+                          <CheckCircle2 size={16} aria-hidden="true" />
+                        </>
+                      )}
                     </Button>
                   </div>
                 </CardBody>
@@ -1251,6 +1261,12 @@ export function CategoryGuestBookingPage() {
     if (step === "review") {
       void loadRazorpayCheckoutScript().catch(() => {
         // Non-blocking warmup ahead of payment redirect.
+      });
+      void import("./GuestPaymentPage.tsx").catch(() => {
+        // Non-blocking route chunk preload before proceeding to checkout.
+      });
+      void import("./GuestConfirmationPage.tsx").catch(() => {
+        // Non-blocking confirmation chunk preload.
       });
     }
   }, [step]);
